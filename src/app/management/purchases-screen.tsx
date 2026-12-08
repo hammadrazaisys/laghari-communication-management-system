@@ -1,0 +1,669 @@
+/**
+ * Purchases & Suppliers Management Screen
+ * Laghari Communication Management System
+ *
+ * Implements:
+ * 1. Supplier Master list, search & filters (All, Active, Inactive, Outstanding, Advance)
+ * 2. Purchase orders list, search & filters (Payment mode, status)
+ * 3. Purchase Returns list
+ * 4. KPI Summary Cards
+ * 5. Full modal integrations (New Purchase, Add Supplier, Supplier Detail, Returns)
+ */
+
+import React, { useState, useEffect } from 'react';
+import {
+  Supplier,
+  Purchase,
+  PurchaseReturn,
+} from '../../types/purchases';
+import { supplierMockService } from '../../services/purchases/supplierMockService';
+import { supplierLedgerMockService } from '../../services/purchases/supplierLedgerMockService';
+import { purchaseMockService } from '../../services/purchases/purchaseMockService';
+import { purchaseReturnMockService } from '../../services/purchases/purchaseReturnMockService';
+import { supplierPaymentMockService } from '../../services/purchases/supplierPaymentMockService';
+import { useBranch } from '../../store/branchContext';
+import { useAuth } from '../../store/authContext';
+import { CurrencyText } from '../../components/ui/currency-text';
+import { Badge } from '../../components/ui/badge';
+import { Input } from '../../components/ui/input';
+import { Button } from '../../components/ui/button';
+import {
+  Truck,
+  Plus,
+  Search,
+  Building2,
+  ShoppingCart,
+  RotateCcw,
+  Users,
+  Wallet,
+  Phone,
+  ChevronRight,
+  TrendingUp,
+  Receipt,
+  AlertTriangle,
+  ArrowRight,
+  Filter,
+} from 'lucide-react';
+import { cn } from '../../utils/cn';
+
+export const PurchasesScreen: React.FC<{
+  initialTab?: 'purchases' | 'suppliers' | 'ledger' | 'payments' | 'returns';
+}> = ({ initialTab }) => {
+  const { currentBranchId, branches, canSwitchBranch, setCurrentBranch } = useBranch();
+  const { session } = useAuth();
+  const isSuperAdmin = session?.user.role === 'SUPER_ADMIN';
+
+  // 5 Consolidated Tabs (Purchases, Suppliers, Ledger, Payments, Returns)
+  const [activeTab, setActiveTab] = useState<'purchases' | 'suppliers' | 'ledger' | 'payments' | 'returns'>(
+    initialTab || 'purchases'
+  );
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
+
+  // Live Data State
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [purchases, setPurchases] = useState<Purchase[]>([]);
+  const [returns, setReturns] = useState<PurchaseReturn[]>([]);
+  const [totalPayable, setTotalPayable] = useState<number>(0);
+  const [todayPurchasesData, setTodayPurchasesData] = useState<{ count: number; totalAmount: number }>({
+    count: 0,
+    totalAmount: 0,
+  });
+
+  // Search & Filter State
+  const [searchQuery, setSearchQuery] = useState('');
+  const [supplierFilterChip, setSupplierFilterChip] = useState<
+    'ALL' | 'ACTIVE' | 'INACTIVE' | 'OUTSTANDING' | 'ADVANCE'
+  >('ALL');
+  const [purchaseFilterChip, setPurchaseFilterChip] = useState<
+    'ALL' | 'PAID' | 'CREDIT' | 'PARTIAL'
+  >('ALL');
+
+  const openWorkflow = (route: string) => {
+    if (typeof window !== 'undefined') {
+      window.location.hash = `#/management/${route}`;
+    }
+  };
+
+  const refreshData = () => {
+    setSuppliers(supplierMockService.getSuppliers(true));
+    setPurchases(purchaseMockService.getPurchases(currentBranchId));
+    setReturns(purchaseReturnMockService.getReturnsByBranch(currentBranchId));
+    setTotalPayable(supplierLedgerMockService.getTotalOutstandingPayable(currentBranchId));
+    setTodayPurchasesData(purchaseMockService.getTodayPurchases(currentBranchId));
+  };
+
+  useEffect(() => {
+    refreshData();
+    const unsubSup = supplierMockService.subscribe(refreshData);
+    const unsubLedg = supplierLedgerMockService.subscribe(refreshData);
+    const unsubPur = purchaseMockService.subscribe(refreshData);
+    const unsubRet = purchaseReturnMockService.subscribe(refreshData);
+
+    return () => {
+      unsubSup();
+      unsubLedg();
+      unsubPur();
+      unsubRet();
+    };
+  }, [currentBranchId]);
+
+  // Filtered Suppliers
+  const filteredSuppliers = suppliers.filter((s) => {
+    const q = searchQuery.toLowerCase().trim();
+    const matchesSearch =
+      !q ||
+      s.name.toLowerCase().includes(q) ||
+      s.supplierCode.toLowerCase().includes(q) ||
+      s.phone.includes(q) ||
+      s.contactPerson.toLowerCase().includes(q);
+
+    if (!matchesSearch) return false;
+
+    const balance = supplierLedgerMockService.getSupplierBalance(s.id, currentBranchId);
+
+    if (supplierFilterChip === 'ACTIVE' && s.status !== 'ACTIVE') return false;
+    if (supplierFilterChip === 'INACTIVE' && s.status !== 'INACTIVE') return false;
+    if (supplierFilterChip === 'OUTSTANDING' && balance <= 0) return false;
+    if (supplierFilterChip === 'ADVANCE' && balance >= 0) return false;
+
+    return true;
+  });
+
+  // Filtered Purchases
+  const filteredPurchases = purchases.filter((p) => {
+    const q = searchQuery.toLowerCase().trim();
+    const matchesSearch =
+      !q ||
+      p.purchaseNo.toLowerCase().includes(q) ||
+      p.supplierName.toLowerCase().includes(q) ||
+      p.supplierInvoiceNo.toLowerCase().includes(q);
+
+    if (!matchesSearch) return false;
+
+    if (purchaseFilterChip === 'PAID' && p.status !== 'PAID') return false;
+    if (purchaseFilterChip === 'CREDIT' && p.status !== 'CREDIT') return false;
+    if (purchaseFilterChip === 'PARTIAL' && p.status !== 'PARTIALLY_PAID') return false;
+
+    return true;
+  });
+
+  // Filtered Returns
+  const filteredReturns = returns.filter((r) => {
+    const q = searchQuery.toLowerCase().trim();
+    return (
+      !q ||
+      r.returnNo.toLowerCase().includes(q) ||
+      r.purchaseNo.toLowerCase().includes(q) ||
+      r.supplierName.toLowerCase().includes(q) ||
+      r.reason.toLowerCase().includes(q)
+    );
+  });
+
+  return (
+    <div className="space-y-4 pb-12 select-none">
+      {/* 1. TOP HEADER & CONTEXT */}
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <h1 className="text-xl font-semibold text-slate-900 tracking-tight">Purchases & Vendors</h1>
+          <div className="flex items-center gap-1.5 text-xs text-slate-500 font-medium">
+            <Building2 className="h-3.5 w-3.5 text-orange-600 shrink-0" />
+            {canSwitchBranch ? (
+              <select
+                value={currentBranchId}
+                onChange={(e) => setCurrentBranch(e.target.value)}
+                className="bg-transparent font-semibold text-slate-800 border-none p-0 cursor-pointer focus:outline-none"
+              >
+                <option value="ALL">Company-Wide (All Branches)</option>
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} ({b.id})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="font-semibold text-slate-800">
+                {branches.find((b) => b.id === currentBranchId)?.name || 'Selected Branch'}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Quick Actions in Header */}
+        <div className="flex items-center gap-1.5">
+          <Button
+            size="sm"
+            onClick={() => openWorkflow('purchases/new')}
+            className="h-9 px-3 text-xs font-semibold bg-orange-500 hover:bg-orange-600 text-white shadow-2xs gap-1 cursor-pointer"
+          >
+            <Plus className="h-4 w-4" />
+            <span>New Purchase</span>
+          </Button>
+        </div>
+      </div>
+
+      {/* 2. KPI METRICS CARDS */}
+      <div className="grid grid-cols-2 gap-2.5">
+        {/* Supplier Payable Card */}
+        <div className="p-3.5 rounded-xl bg-white border border-amber-200/90 shadow-2xs">
+          <div className="flex items-center justify-between text-amber-800 text-[10px] font-semibold uppercase tracking-wider">
+            <span>Supplier Payable</span>
+            <Wallet className="h-3.5 w-3.5" strokeWidth={1.75} />
+          </div>
+          <span className="text-lg font-semibold text-slate-900 block mt-1 tracking-tight tabular-nums">
+            <CurrencyText amount={totalPayable} size="md" />
+          </span>
+          <span className="text-[10px] text-amber-700 block mt-0.5">
+            {suppliers.filter((s) => supplierLedgerMockService.getSupplierBalance(s.id, currentBranchId) > 0).length} vendors with credit balance
+          </span>
+        </div>
+
+        {/* Today Purchases Card */}
+        <div className="p-3.5 rounded-xl bg-[#FCFBF9] border border-slate-200/90 shadow-2xs">
+          <div className="flex items-center justify-between text-slate-600 text-[10px] font-semibold uppercase tracking-wider">
+            <span>Today Purchases</span>
+            <ShoppingCart className="h-3.5 w-3.5 text-orange-600" strokeWidth={1.75} />
+          </div>
+          <span className="text-lg font-semibold text-slate-900 block mt-1 tracking-tight tabular-nums">
+            <CurrencyText amount={todayPurchasesData.totalAmount} size="md" />
+          </span>
+          <span className="text-[10px] text-slate-500 block mt-0.5">
+            {todayPurchasesData.count} purchase invoice(s) today
+          </span>
+        </div>
+      </div>
+
+      {/* 3. FIVE-WAY SEGMENTED TABS (Purchases, Suppliers, Ledger, Payments, Returns) */}
+      <div className="flex rounded-xl bg-slate-100 p-1 border border-slate-200/80 overflow-x-auto no-scrollbar gap-1">
+        {[
+          { id: 'purchases', label: `Purchases (${purchases.length})` },
+          { id: 'suppliers', label: `Suppliers (${suppliers.length})` },
+          { id: 'ledger', label: 'Supplier Ledger' },
+          { id: 'payments', label: 'Payments' },
+          { id: 'returns', label: `Product Returns (${returns.length})` },
+        ].map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => {
+              setActiveTab(tab.id as any);
+              setSearchQuery('');
+            }}
+            className={cn(
+              'px-2.5 py-2 text-[11px] font-medium whitespace-nowrap rounded-xl transition-all cursor-pointer text-center flex-1 shrink-0',
+              activeTab === tab.id
+                ? 'bg-white text-slate-900 font-semibold shadow-2xs'
+                : 'text-slate-500 hover:text-slate-800'
+            )}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* 4. SEARCH & FILTER BAR */}
+      <div className="space-y-2">
+        <div className="relative">
+          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+          <Input
+            placeholder={
+              activeTab === 'purchases'
+                ? 'Search purchase #, vendor, invoice...'
+                : activeTab === 'suppliers'
+                ? 'Search vendor name, code, phone...'
+                : 'Search return #, voucher, reason...'
+            }
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className="pl-10 h-10 text-xs bg-white shadow-2xs"
+          />
+        </div>
+
+        {/* Filter Chips based on active tab */}
+        {activeTab === 'suppliers' && (
+          <div className="flex gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+            {[
+              { id: 'ALL', label: 'All Vendors' },
+              { id: 'OUTSTANDING', label: 'With Payable' },
+              { id: 'ADVANCE', label: 'Advance Deposited' },
+              { id: 'ACTIVE', label: 'Active' },
+              { id: 'INACTIVE', label: 'Inactive' },
+            ].map((chip) => (
+              <button
+                key={chip.id}
+                type="button"
+                onClick={() => setSupplierFilterChip(chip.id as any)}
+                className={cn(
+                  'px-3 py-1.5 rounded-full text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer border',
+                  supplierFilterChip === chip.id
+                    ? 'bg-orange-500 text-white border-orange-600 shadow-2xs'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                )}
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {activeTab === 'purchases' && (
+          <div className="flex gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+            {[
+              { id: 'ALL', label: 'All Invoices' },
+              { id: 'CREDIT', label: 'Credit Purchases' },
+              { id: 'PARTIAL', label: 'Partially Paid' },
+              { id: 'PAID', label: 'Fully Paid' },
+            ].map((chip) => (
+              <button
+                key={chip.id}
+                type="button"
+                onClick={() => setPurchaseFilterChip(chip.id as any)}
+                className={cn(
+                  'px-3 py-1.5 rounded-full text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer border',
+                  purchaseFilterChip === chip.id
+                    ? 'bg-orange-500 text-white border-orange-600 shadow-2xs'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                )}
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* 5. TAB CONTENT LISTINGS */}
+      {/* ================================================== */}
+      {/* PURCHASES LIST */}
+      {/* ================================================== */}
+      {activeTab === 'purchases' && (
+        <div className="space-y-2">
+          {filteredPurchases.length === 0 ? (
+            <div className="p-8 text-center bg-white rounded-xl border border-slate-200 text-slate-400 text-xs space-y-2">
+              <ShoppingCart className="h-8 w-8 mx-auto text-slate-300" />
+              <p>No purchase records found matching your filters.</p>
+              <Button
+                size="sm"
+                onClick={() => openWorkflow('purchases/new')}
+                className="mt-2 text-xs bg-orange-500 text-white"
+              >
+                Record First Purchase
+              </Button>
+            </div>
+          ) : (
+            filteredPurchases.map((pur) => (
+              <div
+                key={pur.id}
+                onClick={() => openWorkflow(`purchases/${encodeURIComponent(pur.id)}`)}
+                className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs hover:border-orange-300 active:scale-98 transition-all cursor-pointer space-y-2.5"
+              >
+                <div className="flex justify-between items-start">
+                  <div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-semibold text-slate-900 text-xs font-mono">
+                        {pur.purchaseNo}
+                      </span>
+                      <Badge
+                        variant={
+                          pur.status === 'PAID'
+                            ? 'success'
+                            : pur.status === 'CREDIT'
+                            ? 'warning'
+                            : 'info'
+                        }
+                        size="sm"
+                      >
+                        {pur.status}
+                      </Badge>
+                    </div>
+                    <span className="text-xs font-semibold text-slate-800 block mt-0.5">
+                      {pur.supplierName}
+                    </span>
+                    <span className="text-[10px] text-slate-400 font-mono block">
+                      Inv: {pur.supplierInvoiceNo} • {new Date(pur.purchaseDate).toLocaleDateString()}
+                    </span>
+                  </div>
+
+                  <div className="text-right">
+                    <span className="font-semibold text-slate-900 text-sm block">
+                      <CurrencyText amount={pur.grandTotal} size="sm" />
+                    </span>
+                    <span className="text-[10px] text-slate-400 font-medium block">
+                      {pur.paymentMode} • {pur.items.length} product(s)
+                    </span>
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+                  <span>Paid: <CurrencyText amount={pur.paidAmount} size="sm" /></span>
+                  <span className={cn('font-semibold', pur.outstandingAmount > 0 ? 'text-amber-700' : 'text-slate-400')}>
+                    {pur.outstandingAmount > 0
+                      ? `Outstanding: Rs ${pur.outstandingAmount.toLocaleString()}`
+                      : 'Settled'}
+                  </span>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* ================================================== */}
+      {/* SUPPLIERS LIST */}
+      {/* ================================================== */}
+      {activeTab === 'suppliers' && (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between px-0.5">
+            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+              Vendor Directory ({filteredSuppliers.length})
+            </span>
+            <button
+              type="button"
+              onClick={() => openWorkflow('purchases/supplier/new')}
+              className="text-[11px] font-semibold text-orange-600 flex items-center gap-1 cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Vendor
+            </button>
+          </div>
+
+          {filteredSuppliers.length === 0 ? (
+            <div className="p-8 text-center bg-white rounded-xl border border-slate-200 text-slate-400 text-xs space-y-2">
+              <Building2 className="h-8 w-8 mx-auto text-slate-300" />
+              <p>No supplier records found.</p>
+              <Button
+                size="sm"
+                onClick={() => openWorkflow('purchases/supplier/new')}
+                className="mt-2 text-xs bg-orange-500 text-white"
+              >
+                Register First Supplier
+              </Button>
+            </div>
+          ) : (
+            filteredSuppliers.map((s) => {
+              const balance = supplierLedgerMockService.getSupplierBalance(s.id, currentBranchId);
+
+              return (
+                <div
+                  key={s.id}
+                  onClick={() => openWorkflow(`purchases/suppliers/${encodeURIComponent(s.id)}`)}
+                  className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs hover:border-orange-300 active:scale-98 transition-all cursor-pointer space-y-2.5"
+                >
+                  <div className="flex justify-between items-start">
+                    <div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-semibold text-slate-900 text-xs">{s.name}</span>
+                        <span className="text-[10px] bg-slate-100 text-slate-700 px-1.5 py-0.2 rounded font-mono font-semibold">
+                          {s.supplierCode}
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-slate-500 block mt-0.5">
+                        {s.contactPerson} • {s.city}
+                      </span>
+                      <span className="text-[10px] text-slate-400 font-mono block mt-0.5">
+                        {s.phone}
+                      </span>
+                    </div>
+
+                    <div className="text-right">
+                      <span
+                        className={cn(
+                          'text-sm font-semibold block',
+                          balance > 0 ? 'text-amber-700' : balance < 0 ? 'text-emerald-600' : 'text-slate-800'
+                        )}
+                      >
+                        <CurrencyText amount={Math.abs(balance)} size="sm" />
+                      </span>
+                      <span
+                        className={cn(
+                          'text-[10px] font-semibold uppercase block',
+                          balance > 0 ? 'text-amber-600' : balance < 0 ? 'text-emerald-600' : 'text-slate-400'
+                        )}
+                      >
+                        {balance > 0 ? 'Payable' : balance < 0 ? 'Advance' : 'Cleared'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+                    <span className="text-[10px] text-slate-400">Tap to view ledger & statement</span>
+                    <Badge variant={s.status === 'ACTIVE' ? 'success' : 'default'} size="sm">
+                      {s.status}
+                    </Badge>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {/* ================================================== */}
+      {/* RETURNS LIST */}
+      {/* ================================================== */}
+      {activeTab === 'returns' && (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between px-0.5">
+            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+              Purchase Returns ({filteredReturns.length})
+            </span>
+            <button
+              type="button"
+              onClick={() => openWorkflow('purchases/return?from=purchases')}
+              className="text-[11px] font-semibold text-rose-600 flex items-center gap-1 cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              New Return
+            </button>
+          </div>
+
+          {filteredReturns.length === 0 ? (
+            <div className="p-8 text-center bg-white rounded-xl border border-slate-200 text-slate-400 text-xs space-y-2">
+              <RotateCcw className="h-8 w-8 mx-auto text-slate-300" />
+              <p>No purchase return records.</p>
+              <Button
+                size="sm"
+                onClick={() => openWorkflow('purchases/return?from=purchases')}
+                className="mt-2 text-xs bg-rose-600 text-white"
+              >
+                Record Return
+              </Button>
+            </div>
+          ) : (
+            filteredReturns.map((r) => (
+              <div
+                key={r.id}
+                className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-2 text-xs"
+              >
+                <div className="flex justify-between items-start">
+                  <div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-semibold text-slate-900">{r.returnNo}</span>
+                      <Badge
+                        variant={r.resolutionMode === 'SUPPLIER_CREDIT' ? 'warning' : 'success'}
+                        size="sm"
+                      >
+                        {r.resolutionMode}
+                      </Badge>
+                    </div>
+                    <span className="font-semibold text-slate-800 block mt-0.5">
+                      {r.supplierName}
+                    </span>
+                    <span className="text-[10px] text-slate-400 font-mono block">
+                      Against: {r.purchaseNo} • {new Date(r.createdAt).toLocaleDateString()}
+                    </span>
+                  </div>
+
+                  <div className="text-right">
+                    <span className="font-semibold text-rose-600 block text-sm">
+                      <CurrencyText amount={r.totalReturnValue} size="sm" />
+                    </span>
+                    <span className="text-[10px] text-slate-400">
+                      {r.items.length} item(s) returned
+                    </span>
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-slate-100 text-[11px] text-slate-600">
+                  <span className="font-semibold text-slate-800">Reason: </span>
+                  {r.reason}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* TAB D: SUPPLIER LEDGER */}
+      {activeTab === 'ledger' && (
+        <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden shadow-2xs">
+          {(() => {
+            const entries = supplierLedgerMockService
+              .getAllEntries()
+              .filter((e) => (currentBranchId === 'ALL' || e.branchId === currentBranchId))
+              .filter((e) =>
+                !searchQuery.trim()
+                  ? true
+                  : e.reference.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                    e.entryType.toLowerCase().includes(searchQuery.toLowerCase())
+              );
+            if (entries.length === 0) {
+              return (
+                <div className="p-8 text-center text-xs text-slate-400">
+                  No supplier ledger movements match your filter.
+                </div>
+              );
+            }
+            return entries.map((e) => {
+              const sup = suppliers.find((s) => s.id === e.supplierId);
+              return (
+                <div
+                  key={e.id}
+                  onClick={() => sup && openWorkflow(`purchases/suppliers/${encodeURIComponent(sup.id)}`)}
+                  className="p-3 flex items-center justify-between text-xs hover:bg-slate-50 cursor-pointer"
+                >
+                  <div>
+                    <span className="font-medium text-slate-900 block">
+                      {sup?.name || e.supplierId} · {e.entryType}
+                    </span>
+                    <span className="text-[10px] text-slate-400 font-mono">
+                      {e.reference} · {e.branchId} · {new Date(e.createdAt).toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="text-right font-mono tabular-nums">
+                    {e.credit > 0 && <span className="text-rose-700 block">+Cr Rs {e.credit.toLocaleString()}</span>}
+                    {e.debit > 0 && <span className="text-emerald-700 block">-Dr Rs {e.debit.toLocaleString()}</span>}
+                    <span className="text-[10px] text-slate-500">Bal: Rs {e.runningBalance.toLocaleString()}</span>
+                  </div>
+                </div>
+              );
+            });
+          })()}
+        </div>
+      )}
+
+      {/* TAB E: SUPPLIER PAYMENTS */}
+      {activeTab === 'payments' && (
+        <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden shadow-2xs">
+          {(() => {
+            const payments = supplierPaymentMockService
+              .getPaymentsByBranch(currentBranchId)
+              .filter((p) =>
+                !searchQuery.trim()
+                  ? true
+                  : p.supplierName.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                    p.paymentNo.toLowerCase().includes(searchQuery.toLowerCase())
+              );
+            if (payments.length === 0) {
+              return (
+                <div className="p-8 text-center text-xs text-slate-400">
+                  No supplier payments posted yet.
+                </div>
+              );
+            }
+            return payments.map((pay) => (
+              <div key={pay.id} className="p-3.5 flex items-center justify-between text-xs hover:bg-slate-50">
+                <div>
+                  <span className="font-medium text-slate-900 block">
+                    {pay.paymentNo} · {pay.supplierName}
+                  </span>
+                  <span className="text-[10px] text-slate-500 font-mono block">
+                    {pay.paymentAccountName} · {pay.reference} · Paid by {pay.userName}
+                  </span>
+                  <span className="text-[10px] text-slate-400 font-mono">
+                    {new Date(pay.paymentDate).toLocaleString()}
+                  </span>
+                </div>
+                <CurrencyText amount={pay.amount} size="sm" className="text-slate-700" />
+              </div>
+            ));
+          })()}
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,6 @@
+{
+  "name": "Laghari Communication Management System",
+  "description": "Multi-branch communication and mobile-shop management system with role-based Management and Sales portals.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

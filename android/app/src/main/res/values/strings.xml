@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Laghari Communication</string>
+    <string name="title_activity_main">Laghari Communication</string>
+    <string name="package_name">com.lagharicommunication.app</string>
+    <string name="custom_url_scheme">com.lagharicommunication.app</string>
+</resources>

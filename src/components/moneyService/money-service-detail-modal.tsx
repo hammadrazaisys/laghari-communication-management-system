@@ -1,0 +1,418 @@
+import React, { useState } from 'react';
+import {
+  MoneyServiceTransaction,
+  ReversalReasonCode,
+} from '../../types/moneyService';
+import { moneyServiceMockService } from '../../services/moneyService/moneyServiceMockService';
+import { StatusBadge } from '../ui/status-badge';
+import { CurrencyText } from '../ui/currency-text';
+import { useAuth } from '../../store/authContext';
+import { useBranch } from '../../store/branchContext';
+import { WorkflowPageLayout } from '../layout/workflow-page-layout';
+import { Button } from '../ui/button';
+import {
+  X,
+  Send,
+  ArrowDownLeft,
+  ArrowRightLeft,
+  Building2,
+  Clock,
+  User,
+  Layers,
+  Banknote,
+  Wallet,
+  ShieldCheck,
+  AlertCircle,
+  CheckCircle2,
+  Receipt,
+  RotateCcw,
+  Sparkles,
+  Info,
+  ScanLine,
+} from 'lucide-react';
+import { cn } from '../../utils/cn';
+
+export interface MoneyServiceDetailModalProps {
+  transaction: MoneyServiceTransaction | null;
+  isOpen?: boolean;
+  onClose: () => void;
+  canRequestReversal?: boolean;
+}
+
+export const MoneyServiceDetailModal: React.FC<MoneyServiceDetailModalProps> = ({
+  transaction,
+  isOpen = true,
+  onClose,
+  canRequestReversal = true,
+}) => {
+  const { session } = useAuth();
+  const { currentBranchId, branches } = useBranch();
+  const isSuperAdmin = session?.user.role === 'SUPER_ADMIN';
+  const [showReversalForm, setShowReversalForm] = useState(false);
+  const [reasonCode, setReasonCode] = useState<ReversalReasonCode>('WRONG_NUMBER');
+  const [reasonDescription, setReasonDescription] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successNotice, setSuccessNotice] = useState<string | null>(null);
+
+  if (!isOpen) return null;
+
+  const branchLabel = transaction
+    ? branches.find((b) => b.id === transaction.branchId)?.name || transaction.branchName || transaction.branchId
+    : currentBranchId === 'ALL'
+      ? 'All Branches'
+      : branches.find((b) => b.id === currentBranchId)?.name || currentBranchId;
+
+  if (!transaction) {
+    return (
+      <WorkflowPageLayout
+        title="Money Service Detail"
+        subtitle="Record Not Found"
+        branchLabel={branchLabel}
+        isBranchLocked={!isSuperAdmin}
+        isAllBranches={currentBranchId === 'ALL'}
+        onBack={onClose}
+        testId="money-service-detail-page"
+      >
+        <div className="p-8 text-center bg-white rounded-xl border border-slate-200 space-y-3">
+          <Receipt className="h-8 w-8 mx-auto text-slate-300" />
+          <p className="text-xs font-semibold text-slate-700">Money service transaction not found.</p>
+          <Button size="sm" variant="outline" onClick={onClose}>
+            Back to Money Services
+          </Button>
+        </div>
+      </WorkflowPageLayout>
+    );
+  }
+
+  const getTransactionTypeIcon = () => {
+    switch (transaction.transactionType) {
+      case 'SEND_MONEY':
+        return <Send className="h-5 w-5 text-slate-600" />;
+      case 'CASH_OUT':
+        return <ArrowDownLeft className="h-5 w-5 text-emerald-600" />;
+      default:
+        return <ArrowRightLeft className="h-5 w-5 text-slate-600" />;
+    }
+  };
+
+  const handleOpenReversal = () => {
+    setShowReversalForm(true);
+    setReasonCode('WRONG_NUMBER');
+    setReasonDescription('');
+    setErrorMsg(null);
+    setSuccessNotice(null);
+  };
+
+  const handleSubmitReversal = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reasonDescription.trim()) {
+      setErrorMsg('Please enter a detailed explanation for this reversal request.');
+      return;
+    }
+
+    setSubmitting(true);
+    setErrorMsg(null);
+
+    const userId = session?.user.id || 'USR-SL-001';
+    const userName = session?.user.fullName || 'Counter Staff';
+
+    const res = moneyServiceMockService.requestReversal({
+      transactionId: transaction.id,
+      reasonCode,
+      reasonDescription: reasonDescription.trim(),
+      userId,
+      userName,
+    });
+
+    setSubmitting(false);
+
+    if (!res.success) {
+      setErrorMsg(res.error || 'Failed to submit reversal request.');
+      return;
+    }
+
+    setSuccessNotice('Reversal request submitted. Awaiting manager approval.');
+    setShowReversalForm(false);
+  };
+
+  return (
+    <WorkflowPageLayout
+      title={transaction.transactionNo}
+      subtitle={`${transaction.providerName} · ${transaction.transactionType.replace('_', ' ')}`}
+      branchLabel={branchLabel}
+      isBranchLocked={!isSuperAdmin}
+      onBack={onClose}
+      testId="money-service-detail-page"
+      footer={
+        <>
+          {transaction.status === 'POSTED' &&
+          transaction.reversalStatus === 'NONE' &&
+          canRequestReversal &&
+          !showReversalForm ? (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleOpenReversal}
+              className="flex-1 h-10 text-xs font-semibold border-rose-200 text-rose-700 hover:bg-rose-50 flex items-center justify-center gap-1.5"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Request Reversal</span>
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            variant="outline"
+            onClick={onClose}
+            className="flex-1 h-10 text-xs font-semibold border-stone-300 text-stone-700"
+          >
+            Back
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+          {successNotice && (
+            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center gap-2 text-xs text-emerald-800">
+              <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+              <span>{successNotice}</span>
+            </div>
+          )}
+
+          {/* Reversal Status Banner if requested/reversed */}
+          {transaction.reversalStatus === 'REQUESTED' && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs space-y-1">
+              <div className="flex items-center gap-1.5 font-semibold text-amber-900">
+                <AlertCircle className="h-4 w-4 text-amber-600" />
+                <span>Reversal Requested (Pending Approval)</span>
+              </div>
+              <p className="text-[11px] text-amber-800 leading-snug">
+                {transaction.reversalReason || 'Transaction flagged for reversal by counter staff.'}
+              </p>
+            </div>
+          )}
+
+          {transaction.status === 'REVERSED' && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs space-y-1">
+              <div className="flex items-center gap-1.5 font-semibold text-rose-900">
+                <RotateCcw className="h-4 w-4 text-rose-600" />
+                <span>Transaction Reversed</span>
+              </div>
+              <p className="text-[11px] text-rose-700">
+                Linked Reversal: <strong>{transaction.reversalTransactionId}</strong>
+              </p>
+              <p className="text-[10px] text-rose-600">
+                Approved by {transaction.reversedBy} at {transaction.reversedAt}
+              </p>
+            </div>
+          )}
+
+          {/* Primary Amount Card */}
+          <div className="p-4 rounded-xl bg-[#FCFBF9] border border-slate-200 shadow-2xs">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-slate-500 font-medium">Service Principal Amount</span>
+              <CurrencyText amount={transaction.serviceAmount} size="lg" className="font-semibold text-slate-900" />
+            </div>
+
+            <div className="mt-3 pt-3 border-t border-slate-200/80 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between text-slate-600">
+                <span>Service Fee ({transaction.feeSnapshot?.feeRuleName || 'Standard'}):</span>
+                <span className="font-semibold text-slate-900">Rs {transaction.feeAmount.toLocaleString()}</span>
+              </div>
+              <div className="flex items-center justify-between text-slate-600">
+                <span>Customer Cash Handled:</span>
+                <span className="font-semibold text-orange-600">
+                  {transaction.transactionType === 'SEND_MONEY'
+                    ? `Paid: Rs ${transaction.customerPays.toLocaleString()}`
+                    : `Received: Rs ${transaction.customerReceives.toLocaleString()}`}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-slate-500 text-[11px]">
+                <span>Classified Fee Income:</span>
+                <span className="font-semibold text-emerald-700">+Rs {transaction.feeIncome.toLocaleString()}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Account Effects Card */}
+          <div className="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-2.5">
+            <h4 className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+              Account Ledger Impacts
+            </h4>
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-100 space-y-1">
+                <div className="flex items-center gap-1.5 text-slate-500 text-[10px] font-semibold">
+                  <Banknote className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>Physical Cash Till</span>
+                </div>
+                <p className="font-semibold text-slate-900 truncate text-[11px]">
+                  {transaction.cashAccountName}
+                </p>
+                <p className={cn('text-xs font-semibold', transaction.cashEffect >= 0 ? 'text-emerald-700' : 'text-rose-600')}>
+                  {transaction.cashEffect >= 0 ? '+' : ''}Rs {transaction.cashEffect.toLocaleString()}
+                </p>
+              </div>
+
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-100 space-y-1">
+                <div className="flex items-center gap-1.5 text-slate-500 text-[10px] font-semibold">
+                  <Wallet className="h-3.5 w-3.5 text-slate-600" />
+                  <span>Digital Float</span>
+                </div>
+                <p className="font-semibold text-slate-900 truncate text-[11px]">
+                  {transaction.sourceAccountName}
+                </p>
+                <p className={cn('text-xs font-semibold', transaction.walletEffect >= 0 ? 'text-emerald-700' : 'text-rose-600')}>
+                  {transaction.walletEffect >= 0 ? '+' : ''}Rs {transaction.walletEffect.toLocaleString()}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Customer & Reference Details */}
+          <div className="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-2 text-xs">
+            <h4 className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+              Reference & Counterparty
+            </h4>
+            <div className="divide-y divide-slate-100 space-y-1.5 pt-1">
+              <div className="flex items-center justify-between pt-1">
+                <span className="text-slate-500">Official Provider TRX ID:</span>
+                <span className="font-mono font-semibold text-slate-900 bg-slate-100 px-2 py-0.5 rounded-md">
+                  {transaction.officialReference}
+                </span>
+              </div>
+              <div className="flex items-center justify-between pt-1.5">
+                <span className="text-slate-500">Customer Mobile:</span>
+                <span className="font-mono font-semibold text-slate-800">
+                  {transaction.customerMobile || 'Not provided'}
+                </span>
+              </div>
+              {transaction.destinationReference && (
+                <div className="flex items-center justify-between pt-1.5">
+                  <span className="text-slate-500">Recipient Account / Mobile:</span>
+                  <span className="font-mono font-semibold text-slate-800">
+                    {transaction.destinationReference}
+                  </span>
+                </div>
+              )}
+              {transaction.senderReference && (
+                <div className="flex items-center justify-between pt-1.5">
+                  <span className="text-slate-500">Sender Reference / CNIC:</span>
+                  <span className="font-mono font-semibold text-slate-800">
+                    {transaction.senderReference}
+                  </span>
+                </div>
+              )}
+              {transaction.scanId && (
+                <div className="flex items-center justify-between pt-1.5 border-t border-slate-100 mt-1">
+                  <span className="text-slate-500">Optical Scan Ingestion:</span>
+                  <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-orange-700 bg-orange-50 border border-orange-200 px-2 py-0.5 rounded">
+                    <ScanLine className="h-3 w-3 text-orange-600" />
+                    {transaction.scanId}
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Audit Attribution */}
+          <div className="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-2 text-xs">
+            <h4 className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+              Audit Attribution
+            </h4>
+            <div className="grid grid-cols-2 gap-2 text-[11px]">
+              <div>
+                <span className="text-slate-400 block">Branch & Counter:</span>
+                <span className="font-medium text-slate-800">{transaction.branchName} · {transaction.counterName}</span>
+              </div>
+              <div>
+                <span className="text-slate-400 block">Shift Reference:</span>
+                <span className="font-medium font-mono text-slate-800">{transaction.shiftId}</span>
+              </div>
+              <div>
+                <span className="text-slate-400 block">Posted By:</span>
+                <span className="font-medium text-slate-800">{transaction.userName} ({transaction.userRole})</span>
+              </div>
+              <div>
+                <span className="text-slate-400 block">Posted At:</span>
+                <span className="font-medium text-slate-800">{transaction.postedAt}</span>
+              </div>
+            </div>
+            {transaction.notes && (
+              <div className="pt-2 border-t border-slate-100">
+                <span className="text-slate-400 block text-[10px]">Notes:</span>
+                <p className="text-slate-700 italic text-[11px]">{transaction.notes}</p>
+              </div>
+            )}
+          </div>
+
+          {/* REVERSAL REQUEST FORM (In-line Drawer) */}
+          {showReversalForm && (
+            <form onSubmit={handleSubmitReversal} className="p-4 rounded-xl bg-amber-50/80 border border-amber-300 space-y-3">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-semibold text-amber-900 flex items-center gap-1.5">
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Request Transaction Reversal</span>
+                </h4>
+                <button
+                  type="button"
+                  onClick={() => setShowReversalForm(false)}
+                  className="text-amber-700 hover:text-amber-900 text-xs"
+                >
+                  Cancel
+                </button>
+              </div>
+
+              {errorMsg && (
+                <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs">
+                  {errorMsg}
+                </div>
+              )}
+
+              <div>
+                <label className="text-[11px] font-semibold text-amber-900 block mb-1">
+                  Reason Code <span className="text-red-500">*</span>
+                </label>
+                <select
+                  value={reasonCode}
+                  onChange={(e) => setReasonCode(e.target.value as ReversalReasonCode)}
+                  className="w-full h-10 px-3 rounded-lg border border-amber-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-amber-500"
+                >
+                  <option value="WRONG_NUMBER">Wrong Mobile / Account Number</option>
+                  <option value="INCORRECT_AMOUNT">Incorrect Amount Charged</option>
+                  <option value="CUSTOMER_CANCELLED">Customer Cancelled at Counter</option>
+                  <option value="DUPLICATE_ENTRY">Accidental Duplicate Entry</option>
+                  <option value="FRAUD_SUSPECT">Suspected Fraudulent Attempt</option>
+                  <option value="OTHER">Other Operational Discrepancy</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="text-[11px] font-semibold text-amber-900 block mb-1">
+                  Detailed Explanation <span className="text-red-500">*</span>
+                </label>
+                <textarea
+                  required
+                  rows={2}
+                  placeholder="Provide specific reason for supervisor verification..."
+                  value={reasonDescription}
+                  onChange={(e) => setReasonDescription(e.target.value)}
+                  className="w-full p-2.5 rounded-lg border border-amber-300 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-amber-500"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full h-10 rounded-xl bg-amber-600 hover:bg-amber-700 active:scale-98 text-white font-semibold text-xs shadow-xs transition-all cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>{submitting ? 'Submitting...' : 'Submit Reversal Request'}</span>
+              </button>
+            </form>
+          )}
+        </div>
+    </WorkflowPageLayout>
+  );
+};
+
+export const MoneyServiceDetailPage = MoneyServiceDetailModal;

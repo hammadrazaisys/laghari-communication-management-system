@@ -1,0 +1,16 @@
+node_modules/
+build/
+dist/
+coverage/
+scratch/
+.DS_Store
+Thumbs.db
+*.log
+*.orig
+*.rej
+*.bak
+*~
+*.apk
+release/
+.env*
+!.env.example

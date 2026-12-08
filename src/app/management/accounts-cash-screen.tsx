@@ -1,0 +1,497 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { useBranch } from '../../store/branchContext';
+import { PaymentAccountsScreen } from './payment-accounts-screen';
+import { AccountTransferScreen } from './account-transfer-screen';
+import { accountReportService } from '../../services/reports/accountReportService';
+import { reportDateRangeService } from '../../services/reports/reportDateRangeService';
+import { paymentAccountMockService } from '../../services/account/paymentAccountMockService';
+import { settlementMockService } from '../../services/settlement/settlementMockService';
+import { generalLedgerReportService } from '../../services/reports/generalLedgerReportService';
+import { InterBranchCashTransferPanel } from '../../components/accounts/inter-branch-cash-transfer-modal';
+import { SettlementsOperationsPanel } from '../../components/accounts/settlements-operations-panel';
+import { ChartOfAccountsPanel } from '../../components/accounts/chart-of-accounts-panel';
+import { CurrencyText } from '../../components/ui/currency-text';
+import { Badge } from '../../components/ui/badge';
+import { cn } from '../../utils/cn';
+import {
+  LayoutGrid,
+  WalletCards,
+  ArrowLeftRight,
+  ShieldCheck,
+  BookOpen,
+  CheckCircle2,
+  ChevronRight,
+  ScrollText,
+} from 'lucide-react';
+
+export type AccountsCashTab =
+  | 'overview'
+  | 'custody'
+  | 'accounts'
+  | 'transfers'
+  | 'settlements'
+  | 'accounting'
+  | 'ledger'
+  | 'cash-transfers';
+
+export interface AccountsCashScreenProps {
+  initialTab?: AccountsCashTab;
+}
+
+export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
+  initialTab = 'overview',
+}) => {
+  const { currentBranchId } = useBranch();
+  const [activeTab, setActiveTab] = useState<AccountsCashTab>(() =>
+    initialTab === 'cash-transfers' ? 'transfers' : initialTab
+  );
+  const [transferMode, setTransferMode] = useState<'account' | 'cash'>(() =>
+    initialTab === 'cash-transfers' ? 'cash' : 'account'
+  );
+  const [custodyLevel, setCustodyLevel] = useState<'tiers' | 'users'>('tiers');
+  const [ledgerRange] = useState(() => reportDateRangeService.getDateRange('THIS_MONTH'));
+
+  useEffect(() => {
+    if (initialTab === 'cash-transfers') {
+      setActiveTab('transfers');
+      setTransferMode('cash');
+    } else {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
+
+  const custodyBreakdown = useMemo(
+    () => accountReportService.getPhysicalCashCustodyBreakdown(currentBranchId),
+    [currentBranchId, activeTab]
+  );
+
+  const userCashRows = useMemo(
+    () => generalLedgerReportService.getUserCashOverview(currentBranchId),
+    [currentBranchId, activeTab]
+  );
+
+  const ledgerEntries = useMemo(
+    () => accountReportService.getAccountLedgerEntries(currentBranchId, ledgerRange),
+    [currentBranchId, ledgerRange, activeTab]
+  );
+
+  const overviewStats = useMemo(() => {
+    const accounts = paymentAccountMockService
+      .getAccounts(currentBranchId)
+      .filter((a) => a.status === 'ACTIVE');
+    const digitalBalance = accounts
+      .filter(
+        (a) =>
+          a.type === 'JAZZCASH' ||
+          a.type === 'EASYPAISA' ||
+          a.type === 'BANK' ||
+          a.type === 'ONLINE_ACCOUNT' ||
+          a.type === 'OTHER'
+      )
+      .reduce((s, a) => s + a.currentBalance, 0);
+    const loadFaceValue = accounts
+      .filter((a) => a.type === 'LOAD_WALLET')
+      .reduce((s, a) => s + a.currentBalance, 0);
+    const pendingSettlements = settlementMockService
+      .getSettlements(currentBranchId)
+      .filter(
+        (s) =>
+          s.status === 'SUBMITTED' ||
+          s.status === 'PENDING_APPROVAL' ||
+          s.status === 'PARTIALLY_ACCEPTED'
+      );
+    const pendingSetAmt = pendingSettlements.reduce(
+      (s, it) => s + (it.remainingAmount ?? it.submittedAmount ?? it.handoverAmount),
+      0
+    );
+    const bs = generalLedgerReportService.getBalanceSheet(currentBranchId);
+    return {
+      physicalCash: custodyBreakdown.totalPhysicalCash,
+      digitalBalance,
+      loadFaceValue,
+      loadCostBasis: bs.assets.easyLoadCostBasis,
+      pendingSettlementCount: pendingSettlements.length,
+      pendingSetAmt,
+      totalAssets: bs.assets.totalAssets,
+      totalLiabilities: bs.liabilities.totalLiabilities,
+      customerReceivables: bs.assets.customerReceivables,
+      supplierPayables: bs.liabilities.supplierPayables,
+      loadVendorPayables: bs.liabilities.loadVendorPayables,
+      netEquity: bs.equity.totalEquity,
+    };
+  }, [currentBranchId, custodyBreakdown, activeTab]);
+
+  const tabs: Array<{ id: AccountsCashTab; label: string; icon: React.ReactNode }> = [
+    { id: 'overview', label: 'Overview', icon: <LayoutGrid className="h-3.5 w-3.5" /> },
+    { id: 'custody', label: 'Cash & Custody', icon: <ShieldCheck className="h-3.5 w-3.5" /> },
+    { id: 'accounts', label: 'Accounts', icon: <WalletCards className="h-3.5 w-3.5" /> },
+    { id: 'transfers', label: 'Transfers', icon: <ArrowLeftRight className="h-3.5 w-3.5" /> },
+    { id: 'settlements', label: 'Settlements', icon: <CheckCircle2 className="h-3.5 w-3.5" /> },
+    { id: 'accounting', label: 'Accounting', icon: <BookOpen className="h-3.5 w-3.5" /> },
+  ];
+
+  return (
+    <div className="space-y-3 pb-4">
+      <div className="flex gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200/80 overflow-x-auto no-scrollbar">
+        {tabs.map((tab) => {
+          const isSelected = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={cn(
+                'flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap transition-all cursor-pointer shrink-0',
+                isSelected
+                  ? 'bg-white text-slate-900 font-semibold shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              )}
+            >
+              {tab.icon}
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* SECTION 1: OVERVIEW (Max 5 compact drillable cards) */}
+      {activeTab === 'overview' && (
+        <div className="space-y-2.5">
+          <div className="grid grid-cols-1 gap-2.5">
+            <button
+              type="button"
+              onClick={() => setActiveTab('custody')}
+              className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs text-left hover:border-orange-300 transition-colors cursor-pointer flex items-center justify-between gap-2"
+            >
+              <div>
+                <span className="text-[11px] font-medium text-slate-500 block">
+                  Physical Cash & Transit
+                </span>
+                <CurrencyText amount={overviewStats.physicalCash} size="lg" className="text-slate-900 mt-0.5 block" />
+                <span className="text-[10.5px] text-slate-500">
+                  Safe + Super Admin + Admin + Sales Tills
+                </span>
+              </div>
+              <ChevronRight className="h-4 w-4 text-slate-400 shrink-0" />
+            </button>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setActiveTab('accounts')}
+                className="bg-white rounded-xl border border-slate-200 p-3 shadow-2xs text-left hover:border-orange-300 transition-colors cursor-pointer"
+              >
+                <span className="text-[11px] font-medium text-slate-500 block">
+                  Bank & Digital Wallets
+                </span>
+                <CurrencyText amount={overviewStats.digitalBalance} size="md" className="text-slate-900 mt-0.5 block" />
+                <span className="text-[10px] text-slate-400">JazzCash · Easypaisa · Bank</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('accounts')}
+                className="bg-white rounded-xl border border-slate-200 p-3 shadow-2xs text-left hover:border-orange-300 transition-colors cursor-pointer"
+              >
+                <span className="text-[11px] font-medium text-slate-500 block">
+                  Load Float (Face Value)
+                </span>
+                <CurrencyText amount={overviewStats.loadFaceValue} size="md" className="text-amber-700 mt-0.5 block" />
+                <span className="text-[10px] text-slate-400">
+                  Cost: Rs {overviewStats.loadCostBasis.toLocaleString()}
+                </span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('settlements')}
+              className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs text-left hover:border-orange-300 transition-colors cursor-pointer flex items-center justify-between gap-2"
+            >
+              <div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] font-medium text-slate-500">Pending Settlements</span>
+                  <Badge variant={overviewStats.pendingSettlementCount > 0 ? 'warning' : 'outline'} className="text-[9.5px]">
+                    {overviewStats.pendingSettlementCount}
+                  </Badge>
+                </div>
+                <CurrencyText amount={overviewStats.pendingSetAmt} size="md" className="text-slate-900 mt-0.5 block" />
+              </div>
+              <ChevronRight className="h-4 w-4 text-slate-400 shrink-0" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (typeof window !== 'undefined') {
+                  window.location.hash = '#/management/reports/FINANCIAL?tab=bs';
+                }
+              }}
+              className="bg-slate-50 rounded-xl border border-slate-200 p-3.5 shadow-2xs text-left hover:border-orange-300 transition-colors cursor-pointer flex items-center justify-between gap-2"
+            >
+              <div>
+                <span className="text-[11px] font-medium text-slate-600 block">
+                  Balance Sheet Snapshot
+                </span>
+                <span className="text-xs font-semibold text-slate-900 tabular-nums mt-0.5 block">
+                  Assets Rs {overviewStats.totalAssets.toLocaleString()} · Liab Rs {overviewStats.totalLiabilities.toLocaleString()}
+                </span>
+                <span className="text-[10.5px] text-slate-600 tabular-nums block mt-0.5">
+                  Receivables Rs {overviewStats.customerReceivables.toLocaleString()} · Suppliers Rs {overviewStats.supplierPayables.toLocaleString()} · Load Vendors Rs {overviewStats.loadVendorPayables.toLocaleString()}
+                </span>
+                <span className="text-[10px] text-orange-700 font-medium">
+                  Open P&amp;L, Cash Book, Trial Balance &amp; Balance Sheet
+                </span>
+              </div>
+              <ChevronRight className="h-4 w-4 text-slate-400 shrink-0" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* SECTION 2: CASH & CUSTODY (Progressive disclosure: Tiers -> User Cash) */}
+      {activeTab === 'custody' && (
+        <div className="space-y-3">
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold text-slate-900">Physical Cash Custody</h2>
+                <p className="text-[11px] text-slate-500">
+                  Branch &amp; custodian cash distribution
+                </p>
+              </div>
+              <CurrencyText amount={custodyBreakdown.totalPhysicalCash} size="lg" />
+            </div>
+
+            <div className="flex gap-1 bg-slate-100 p-1 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setCustodyLevel('tiers')}
+                className={cn(
+                  'flex-1 py-1.5 text-xs font-semibold rounded-lg cursor-pointer transition-colors',
+                  custodyLevel === 'tiers' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+                )}
+              >
+                By Custody Tier
+              </button>
+              <button
+                type="button"
+                onClick={() => setCustodyLevel('users')}
+                className={cn(
+                  'flex-1 py-1.5 text-xs font-semibold rounded-lg cursor-pointer transition-colors',
+                  custodyLevel === 'users' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+                )}
+              >
+                By User ({userCashRows.length})
+              </button>
+            </div>
+
+            {custodyLevel === 'tiers' ? (
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="p-3 rounded-xl bg-orange-50/70 border border-orange-200/70">
+                  <span className="text-[11px] text-orange-800 font-medium block">Management Safe</span>
+                  <CurrencyText amount={custodyBreakdown.managementSafeCash} size="md" className="text-slate-900 mt-0.5 block" />
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+                  <span className="text-[11px] text-slate-600 font-medium block">Super Admin</span>
+                  <CurrencyText amount={custodyBreakdown.superAdminCustodyCash} size="md" className="text-slate-900 mt-0.5 block" />
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+                  <span className="text-[11px] text-slate-600 font-medium block">Admin Custody</span>
+                  <CurrencyText amount={custodyBreakdown.adminCustodyCash} size="md" className="text-slate-900 mt-0.5 block" />
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+                  <span className="text-[11px] text-slate-600 font-medium block">Sales Tills</span>
+                  <CurrencyText amount={custodyBreakdown.salesCustodyCash} size="md" className="text-slate-900 mt-0.5 block" />
+                </div>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 border border-slate-100 rounded-xl overflow-hidden">
+                {userCashRows.map((u) => (
+                  <div key={`${u.accountId}-${u.userId}`} className="p-2.5 flex items-center justify-between text-xs bg-white">
+                    <div className="min-w-0 pr-2">
+                      <span className="font-semibold text-slate-900 block truncate">{u.userName}</span>
+                      <span className="text-[10px] text-slate-500 block truncate">
+                        {u.role} · {u.branchName} · {u.accountName}
+                      </span>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <CurrencyText amount={u.currentCashHeld} size="sm" className="font-semibold text-slate-900 block" />
+                      {u.pendingSettlement > 0 && (
+                        <span className="text-[9.5px] text-amber-700 font-medium">
+                          Pending Set: Rs {u.pendingSettlement.toLocaleString()}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200/80 flex items-center justify-between text-xs tabular-nums">
+              <span className="font-medium text-amber-900">
+                {currentBranchId === 'ALL' ? 'Company Cash In Transit' : 'Branch In Transit'}
+              </span>
+              <span className="font-semibold text-amber-950">
+                {currentBranchId === 'ALL'
+                  ? `Rs ${custodyBreakdown.cashInTransit.toLocaleString()}`
+                  : `Out Rs ${custodyBreakdown.cashInTransitOutbound.toLocaleString()} · In Rs ${custodyBreakdown.cashInTransitInbound.toLocaleString()}`}
+              </span>
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (typeof window !== 'undefined') {
+                    window.location.hash = '#/management/accounts/cash-breakdown?from=accounts';
+                  }
+                }}
+                className="flex-1 h-10 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold cursor-pointer"
+              >
+                Open Full Branch &amp; User Breakdown
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('transfers');
+                  setTransferMode('cash');
+                }}
+                className="px-3.5 h-10 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 cursor-pointer"
+              >
+                Cash Transfers
+              </button>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('ledger')}
+            className="w-full bg-white rounded-xl border border-slate-200 p-3 flex items-center justify-between text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            <span className="flex items-center gap-2">
+              <ScrollText className="h-4 w-4 text-orange-500" />
+              View Payment Account Ledger ({ledgerEntries.length} rows)
+            </span>
+            <ChevronRight className="h-4 w-4 text-slate-400" />
+          </button>
+        </div>
+      )}
+
+      {/* SECTION 3: ACCOUNTS */}
+      {activeTab === 'accounts' && <PaymentAccountsScreen />}
+
+      {/* SECTION 4: TRANSFERS (Account Transfer | Cash Transfer) */}
+      {activeTab === 'transfers' && (
+        <div className="space-y-3">
+          <div className="flex gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200/80">
+            <button
+              type="button"
+              onClick={() => setTransferMode('account')}
+              className={cn(
+                'flex-1 py-1.5 text-xs font-semibold rounded-lg cursor-pointer transition-colors',
+                transferMode === 'account' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+              )}
+            >
+              Account Transfer
+            </button>
+            <button
+              type="button"
+              onClick={() => setTransferMode('cash')}
+              className={cn(
+                'flex-1 py-1.5 text-xs font-semibold rounded-lg cursor-pointer transition-colors',
+                transferMode === 'cash' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+              )}
+            >
+              Cash Transfer (Inter-Branch)
+            </button>
+          </div>
+
+          {transferMode === 'account' ? (
+            <AccountTransferScreen />
+          ) : (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between bg-white rounded-xl border border-slate-200 p-3 shadow-2xs">
+                <div>
+                  <h2 className="text-xs font-semibold text-slate-900">Inter-Branch Cash Transfers</h2>
+                  <p className="text-[10.5px] text-slate-500">Dispatch, transit &amp; branch custody receipt</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (typeof window !== 'undefined') {
+                      window.location.hash = '#/management/accounts/cash-transfer';
+                    }
+                  }}
+                  className="h-9 px-3 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold cursor-pointer shrink-0"
+                >
+                  Open Transfer Page
+                </button>
+              </div>
+              <InterBranchCashTransferPanel embedded />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* SECTION 5: SETTLEMENTS */}
+      {activeTab === 'settlements' && <SettlementsOperationsPanel />}
+
+      {/* SECTION 6: ACCOUNTING (System-Managed Chart of Accounts & Financial Links) */}
+      {activeTab === 'accounting' && <ChartOfAccountsPanel />}
+
+      {/* PRESERVED LEGACY LEDGER SUB-VIEW */}
+      {activeTab === 'ledger' && (
+        <div className="space-y-2.5">
+          <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs flex items-center justify-between">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">Canonical Payment Account Ledger</h2>
+              <p className="text-[11px] text-slate-500">
+                Append-only cash, bank, digital wallet &amp; load float history ({ledgerRange.label})
+              </p>
+            </div>
+            <span className="text-[11px] font-mono tabular-nums text-slate-500">
+              {ledgerEntries.length} rows
+            </span>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden shadow-2xs">
+            {ledgerEntries.length > 0 ? (
+              ledgerEntries.map((entry) => (
+                <div key={entry.id} className="p-3 flex items-center justify-between text-xs hover:bg-slate-50">
+                  <div className="min-w-0 pr-2">
+                    <span className="font-medium text-slate-900 block truncate">
+                      {entry.accountName} · {entry.type}
+                    </span>
+                    <span className="text-[10px] text-slate-500 font-mono block">
+                      {entry.reference} · {entry.userName} · {new Date(entry.timestamp).toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="text-right font-mono tabular-nums shrink-0">
+                    {entry.moneyIn > 0 && (
+                      <span className="text-emerald-700 font-medium block">
+                        +Rs {entry.moneyIn.toLocaleString()}
+                      </span>
+                    )}
+                    {entry.moneyOut > 0 && (
+                      <span className="text-rose-700 font-medium block">
+                        -Rs {entry.moneyOut.toLocaleString()}
+                      </span>
+                    )}
+                    <span className="text-[10px] text-slate-400">
+                      Bal: Rs {entry.balanceAfter.toLocaleString()}
+                    </span>
+                  </div>
+                </div>
+              ))
+            ) : (
+              <div className="p-8 text-center text-xs text-slate-400">
+                No ledger entries recorded in selected date range.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
