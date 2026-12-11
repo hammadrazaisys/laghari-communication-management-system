@@ -18,7 +18,10 @@ import { SettlementRecord } from '../../services/settlement/settlementMockServic
 import { UserCashOverviewRow } from '../../types/accounting';
 import { MoneyServiceTransaction } from '../../types/moneyService';
 import { EasyLoadTransaction } from '../../services/easyLoad/easyLoadMockService';
-import { LoadVendorReturnRecord } from '../../services/easyLoad/loadVendorLedgerMockService';
+import {
+  LoadPurchaseRecord,
+  LoadVendorReturnRecord,
+} from '../../services/easyLoad/loadVendorLedgerMockService';
 import { ReportKpiCard } from './report-kpi-card';
 import { CurrencyText } from '../ui/currency-text';
 import { Badge } from '../ui/badge';
@@ -133,8 +136,8 @@ export const MoneyServicesFamilyView: React.FC<MoneyServicesFamilyProps> = ({
 );
 
 export interface EasyLoadFamilyProps {
-  subTab: 'providers' | 'transactions' | 'vendors' | 'returns';
-  onSubTabChange: (t: 'providers' | 'transactions' | 'vendors' | 'returns') => void;
+  subTab: 'providers' | 'purchases' | 'transactions' | 'packages' | 'vendors';
+  onSubTabChange: (t: 'providers' | 'purchases' | 'transactions' | 'packages' | 'vendors') => void;
   summary: {
     faceValue: number;
     totalIncome: number;
@@ -150,6 +153,22 @@ export interface EasyLoadFamilyProps {
     branchName: string;
     currentBalance: number;
     estimatedCostValue: number;
+  }>;
+  purchases?: LoadPurchaseRecord[];
+  packages?: Array<{
+    packageId: string;
+    packageName: string;
+    packageCode: string;
+    providerName: string;
+    faceValue: number;
+    purchaseCost?: number;
+    defaultSellingPrice: number;
+    tracksQuantity: boolean;
+    availableQuantity?: number;
+    soldUnitsInPeriod: number;
+    totalCharged: number;
+    totalMargin: number;
+    status: string;
   }>;
   transactions: EasyLoadTransaction[];
   vendorRows: Array<{
@@ -169,6 +188,8 @@ export const EasyLoadFamilyView: React.FC<EasyLoadFamilyProps> = ({
   summary,
   providers,
   loadBalances,
+  purchases = [],
+  packages = [],
   transactions,
   vendorRows,
   vendorReturns,
@@ -178,9 +199,10 @@ export const EasyLoadFamilyView: React.FC<EasyLoadFamilyProps> = ({
     <div className="flex gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200/80 overflow-x-auto no-scrollbar">
       {[
         { id: 'providers', label: `Providers (${providers.length})` },
+        { id: 'purchases', label: `Purchases (${purchases.length})` },
+        { id: 'packages', label: `Packages (${packages.length})` },
         { id: 'transactions', label: `Transactions (${transactions.length})` },
         { id: 'vendors', label: `Vendors (${vendorRows.length})` },
-        { id: 'returns', label: 'Returns' },
       ].map((t) => (
         <button
           key={t.id}
@@ -241,6 +263,69 @@ export const EasyLoadFamilyView: React.FC<EasyLoadFamilyProps> = ({
       </div>
     )}
 
+    {subTab === 'purchases' && (
+      <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 shadow-2xs overflow-hidden">
+        {purchases.length > 0 ? (
+          purchases.map((p) => (
+            <div key={p.id} className="p-3 flex items-center justify-between gap-2 text-xs">
+              <div className="min-w-0">
+                <span className="font-semibold text-slate-900 block">
+                  {p.purchaseNo} · {p.providerName}
+                  {p.purchaseType === 'PACKAGE' && p.packageName
+                    ? ` (${p.packageName} ×${p.packageQuantity || 1})`
+                    : ''}
+                </span>
+                <p className="text-[10.5px] text-slate-500">
+                  Vendor: {p.vendorName} · {p.branchName} · Paid Rs {p.paidAmount.toLocaleString()}
+                </p>
+              </div>
+              <div className="text-right shrink-0 tabular-nums">
+                <CurrencyText amount={p.purchaseCost} size="sm" className="font-semibold text-slate-900 block" />
+                <span className="text-[10px] text-amber-700 font-medium">
+                  {p.creditPayable > 0 ? `Payable Rs ${p.creditPayable.toLocaleString()}` : `Face Rs ${p.faceValue.toLocaleString()}`}
+                </span>
+              </div>
+            </div>
+          ))
+        ) : (
+          <div className="p-6 text-center text-xs text-slate-400">No Easy Load purchases in selected range.</div>
+        )}
+      </div>
+    )}
+
+    {subTab === 'packages' && (
+      <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 shadow-2xs overflow-hidden">
+        {packages.length > 0 ? (
+          packages.map((pkg) => (
+            <div key={pkg.packageId} className="p-3 flex items-center justify-between gap-2 text-xs">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-semibold text-slate-900 truncate">{pkg.packageName}</span>
+                  <Badge variant={pkg.status === 'ACTIVE' ? 'success' : 'default'} className="text-[9.5px]">
+                    {pkg.tracksQuantity ? `Avail: ${pkg.availableQuantity ?? 0}` : pkg.status}
+                  </Badge>
+                </div>
+                <p className="text-[10.5px] text-slate-500 mt-0.5">
+                  {pkg.providerName} · {pkg.packageCode} · Cost Rs {(pkg.purchaseCost ?? pkg.faceValue).toLocaleString()} · Sale Rs{' '}
+                  {pkg.defaultSellingPrice.toLocaleString()}
+                </p>
+              </div>
+              <div className="text-right shrink-0 tabular-nums">
+                <span className="font-semibold text-slate-900 block">
+                  {pkg.soldUnitsInPeriod} sold
+                </span>
+                <span className="text-[10px] text-emerald-700 font-medium">
+                  Margin Rs {pkg.totalMargin.toLocaleString()}
+                </span>
+              </div>
+            </div>
+          ))
+        ) : (
+          <div className="p-6 text-center text-xs text-slate-400">No Easy Load packages configured yet.</div>
+        )}
+      </div>
+    )}
+
     {subTab === 'transactions' && (
       <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 shadow-2xs overflow-hidden">
         {transactions.length > 0 ? (
@@ -282,38 +367,39 @@ export const EasyLoadFamilyView: React.FC<EasyLoadFamilyProps> = ({
     )}
 
     {subTab === 'vendors' && (
-      <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 shadow-2xs overflow-hidden">
-        {vendorRows.map((v) => (
-          <div key={v.vendorId} className="p-3 flex items-center justify-between text-xs">
-            <div>
-              <span className="font-semibold text-slate-900 block">{v.vendorName}</span>
-              <span className="text-[10.5px] text-slate-500">{v.providerName}</span>
-            </div>
-            <div className="text-right">
-              {v.payableBalance > 0 && (
-                <span className="text-rose-700 font-semibold block">
-                  Payable: Rs {v.payableBalance.toLocaleString()}
-                </span>
-              )}
-              {v.advanceBalance > 0 && (
-                <span className="text-emerald-700 font-semibold block">
-                  Advance: Rs {v.advanceBalance.toLocaleString()}
-                </span>
-              )}
-              {v.payableBalance === 0 && v.advanceBalance === 0 && (
-                <span className="text-slate-400">Settled (Rs 0)</span>
-              )}
-            </div>
-          </div>
-        ))}
-      </div>
-    )}
-
-    {subTab === 'returns' && (
-      <div className="space-y-2">
+      <div className="space-y-2.5">
         <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 shadow-2xs overflow-hidden">
-          {vendorReturns.length > 0 ? (
-            vendorReturns.map((r) => (
+          {vendorRows.map((v) => (
+            <div key={v.vendorId} className="p-3 flex items-center justify-between text-xs">
+              <div>
+                <span className="font-semibold text-slate-900 block">{v.vendorName}</span>
+                <span className="text-[10.5px] text-slate-500">{v.providerName}</span>
+              </div>
+              <div className="text-right">
+                {v.payableBalance > 0 && (
+                  <span className="text-rose-700 font-semibold block">
+                    Payable: Rs {v.payableBalance.toLocaleString()}
+                  </span>
+                )}
+                {v.advanceBalance > 0 && (
+                  <span className="text-emerald-700 font-semibold block">
+                    Advance: Rs {v.advanceBalance.toLocaleString()}
+                  </span>
+                )}
+                {v.payableBalance === 0 && v.advanceBalance === 0 && (
+                  <span className="text-slate-400">Settled (Rs 0)</span>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {vendorReturns.length > 0 && (
+          <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 shadow-2xs overflow-hidden">
+            <div className="px-3 py-2 bg-slate-50 text-[11px] font-semibold text-slate-600">
+              Vendor Load Returns &amp; Credits ({vendorReturns.length})
+            </div>
+            {vendorReturns.map((r) => (
               <div key={r.id} className="p-3 flex items-center justify-between text-xs">
                 <div>
                   <span className="font-semibold text-slate-900 block">{r.returnNo} · {r.vendorName}</span>
@@ -325,13 +411,9 @@ export const EasyLoadFamilyView: React.FC<EasyLoadFamilyProps> = ({
                   <span className="text-[10px] text-slate-500">Face {r.returnedFaceValue.toLocaleString()}</span>
                 </div>
               </div>
-            ))
-          ) : (
-            <div className="p-6 text-center text-xs text-slate-400">
-              No Easy Load vendor returns recorded in selected period.
-            </div>
-          )}
-        </div>
+            ))}
+          </div>
+        )}
       </div>
     )}
   </div>

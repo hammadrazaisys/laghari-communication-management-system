@@ -64,12 +64,24 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
     'overview'
   );
 
-  const [supplier, setSupplier] = useState<Supplier | null>(null);
-  const [purchases, setPurchases] = useState<Purchase[]>([]);
-  const [payments, setPayments] = useState<SupplierPayment[]>([]);
-  const [returns, setReturns] = useState<PurchaseReturn[]>([]);
-  const [ledgerEntries, setLedgerEntries] = useState<SupplierLedgerEntry[]>([]);
-  const [currentBalance, setCurrentBalance] = useState<number>(0);
+  const [supplier, setSupplier] = useState<Supplier | null>(() =>
+    supplierId ? supplierMockService.getSupplierById(supplierId) || null : null
+  );
+  const [purchases, setPurchases] = useState<Purchase[]>(() =>
+    supplierId ? purchaseMockService.getPurchasesBySupplier(supplierId, currentBranchId) : []
+  );
+  const [payments, setPayments] = useState<SupplierPayment[]>(() =>
+    supplierId ? supplierPaymentMockService.getPaymentsBySupplier(supplierId, currentBranchId) : []
+  );
+  const [returns, setReturns] = useState<PurchaseReturn[]>(() =>
+    supplierId ? purchaseReturnMockService.getReturnsBySupplier(supplierId, currentBranchId) : []
+  );
+  const [ledgerEntries, setLedgerEntries] = useState<SupplierLedgerEntry[]>(() =>
+    supplierId ? supplierLedgerMockService.getEntriesForSupplier(supplierId, currentBranchId) : []
+  );
+  const [currentBalance, setCurrentBalance] = useState<number>(() =>
+    supplierId ? supplierLedgerMockService.getSupplierBalance(supplierId, currentBranchId) : 0
+  );
 
   // Manual Adjustment Sheet
   const [adjOpen, setAdjOpen] = useState(false);
@@ -215,7 +227,7 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
             { id: 'overview', label: 'Overview' },
             { id: 'purchases', label: `Purchases (${purchases.length})` },
             { id: 'payments', label: `Payments (${payments.length})` },
-            { id: 'returns', label: `Returns (${returns.length})` },
+            { id: 'returns', label: `Product Returns (${returns.length})` },
             { id: 'ledger', label: 'Ledger' },
           ].map((tab) => (
             <button
@@ -606,84 +618,156 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
           )}
 
           {/* TAB 5: LEDGER */}
-          {activeTab === 'ledger' && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between px-0.5">
-                <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                  Audited Supplier Ledger
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setAdjOpen(true)}
-                  className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 px-2 py-0.5 rounded cursor-pointer"
-                >
-                  Adjust Balance
-                </button>
-              </div>
+          {activeTab === 'ledger' && (() => {
+            const roundVal = (n: number) => Math.round(n * 100) / 100;
+            const openingBal = roundVal(
+              ledgerEntries
+                .filter((e) => e.entryType === 'OPENING_BALANCE')
+                .reduce((s, e) => s + (e.credit - e.debit), 0)
+            );
+            const totalPurchasesCredit = roundVal(
+              ledgerEntries
+                .filter((e) => e.entryType === 'CREDIT_PURCHASE')
+                .reduce((s, e) => s + e.credit, 0)
+            );
+            const totalPaymentsDebit = roundVal(
+              ledgerEntries
+                .filter((e) => e.entryType === 'SUPPLIER_PAYMENT')
+                .reduce((s, e) => s + e.debit, 0)
+            );
+            const totalReturnsCredit = roundVal(
+              ledgerEntries
+                .filter((e) => e.entryType === 'PURCHASE_RETURN')
+                .reduce((s, e) => s + e.debit, 0)
+            );
+            const formatEntryLabel = (type: string) => {
+              switch (type) {
+                case 'OPENING_BALANCE':
+                  return 'Opening Balance';
+                case 'CREDIT_PURCHASE':
+                  return 'Credit Purchase';
+                case 'SUPPLIER_PAYMENT':
+                  return 'Supplier Payment';
+                case 'PURCHASE_RETURN':
+                  return 'Product Return';
+                case 'ADJUSTMENT_DEBIT':
+                case 'ADJUSTMENT_CREDIT':
+                  return 'Adjustment';
+                default:
+                  return type.replace(/_/g, ' ');
+              }
+            };
 
-              {ledgerEntries.length === 0 ? (
-                <div className="p-8 text-center bg-white rounded-xl border border-slate-200 text-slate-400 text-xs">
-                  No ledger entries recorded.
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {ledgerEntries.map((e) => (
-                    <div
-                      key={e.id}
-                      className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-1.5 text-xs"
+            return (
+              <div className="space-y-3">
+                {/* 5-Metric Compact Supplier Formula Summary */}
+                <div className="bg-white rounded-xl border border-slate-200/90 p-3.5 shadow-2xs space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-900">Supplier Ledger Summary</span>
+                    <button
+                      type="button"
+                      onClick={() => setAdjOpen(true)}
+                      className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 px-2.5 py-1 rounded-lg cursor-pointer"
                     >
-                      <div className="flex justify-between items-start">
-                        <div>
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-semibold text-slate-900">
-                              {e.entryType.replace(/_/g, ' ')}
-                            </span>
-                            <Badge
-                              variant={
-                                e.debit > 0
-                                  ? 'success'
-                                  : e.entryType === 'CREDIT_PURCHASE'
-                                  ? 'warning'
-                                  : 'default'
-                              }
-                              size="sm"
-                            >
-                              {e.debit > 0 ? 'DEBIT' : 'CREDIT'}
-                            </Badge>
-                          </div>
-                          <span className="text-[10px] text-slate-400 block font-mono mt-0.5">
-                            Ref: {e.reference} • {new Date(e.createdAt).toLocaleDateString()}
-                          </span>
-                        </div>
+                      Adjust Balance
+                    </button>
+                  </div>
 
-                        <div className="text-right shrink-0">
-                          <span
-                            className={cn(
-                              'font-semibold block',
-                              e.debit > 0 ? 'text-emerald-600' : 'text-slate-900'
-                            )}
-                          >
-                            {e.debit > 0
-                              ? `- Rs ${e.debit.toLocaleString()}`
-                              : `+ Rs ${e.credit.toLocaleString()}`}
-                          </span>
-                          <span className="text-[10px] text-slate-400 block font-mono">
-                            Bal: Rs {e.runningBalance.toLocaleString()}
-                          </span>
-                        </div>
-                      </div>
-
-                      {e.notes && (
-                        <p className="text-[11px] text-slate-600 pt-1 border-t border-slate-100">
-                          {e.notes}
-                        </p>
-                      )}
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
+                    <div className="p-2 rounded-lg bg-slate-50 border border-slate-200/70">
+                      <span className="text-slate-500 block">Opening Balance</span>
+                      <span className="font-semibold text-slate-900 tabular-nums">
+                        Rs {openingBal.toLocaleString()}
+                      </span>
                     </div>
-                  ))}
+                    <div className="p-2 rounded-lg bg-slate-50 border border-slate-200/70">
+                      <span className="text-slate-500 block">Purchases</span>
+                      <span className="font-semibold text-slate-900 tabular-nums">
+                        Rs {totalPurchasesCredit.toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="p-2 rounded-lg bg-slate-50 border border-slate-200/70">
+                      <span className="text-slate-500 block">Payments</span>
+                      <span className="font-semibold text-emerald-700 tabular-nums">
+                        Rs {totalPaymentsDebit.toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="p-2 rounded-lg bg-slate-50 border border-slate-200/70">
+                      <span className="text-slate-500 block">Product Returns</span>
+                      <span className="font-semibold text-slate-900 tabular-nums">
+                        Rs {totalReturnsCredit.toLocaleString()}
+                      </span>
+                    </div>
+                    <div className={cn(
+                      'p-2 rounded-lg border col-span-2 sm:col-span-1',
+                      currentBalance > 0 ? 'bg-amber-50 border-amber-200' : 'bg-emerald-50 border-emerald-200'
+                    )}>
+                      <span className="text-slate-600 block">
+                        {currentBalance > 0 ? 'Supplier Payable' : currentBalance < 0 ? 'Supplier Advance' : 'Closing Balance'}
+                      </span>
+                      <span className="font-semibold text-slate-900 tabular-nums">
+                        Rs {Math.abs(currentBalance).toLocaleString()}
+                      </span>
+                    </div>
+                  </div>
                 </div>
-              )}
-            </div>
-          )}
+
+                {ledgerEntries.length === 0 ? (
+                  <div className="p-8 text-center bg-white rounded-xl border border-slate-200 text-slate-400 text-xs">
+                    No ledger entries recorded.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {ledgerEntries.map((e) => (
+                      <div
+                        key={e.id}
+                        className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-1.5 text-xs"
+                      >
+                        <div className="flex justify-between items-start gap-2">
+                          <div>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-semibold text-slate-900">
+                                {formatEntryLabel(e.entryType)}
+                              </span>
+                              <span className="text-[11px] font-mono text-slate-600">
+                                {e.reference}
+                              </span>
+                            </div>
+                            <span className="text-[10.5px] text-slate-500 block mt-0.5">
+                              {new Date(e.createdAt).toLocaleDateString()}
+                              {e.userName ? ` · Processed By: ${e.userName}` : ''}
+                            </span>
+                          </div>
+
+                          <div className="text-right shrink-0 tabular-nums">
+                            {e.debit > 0 && (
+                              <span className="font-semibold text-emerald-700 block">
+                                Debit Rs {e.debit.toLocaleString()}
+                              </span>
+                            )}
+                            {e.credit > 0 && (
+                              <span className="font-semibold text-slate-900 block">
+                                Credit Rs {e.credit.toLocaleString()}
+                              </span>
+                            )}
+                            <span className="text-[10.5px] text-slate-500 block font-mono">
+                              Bal: Rs {e.runningBalance.toLocaleString()}
+                            </span>
+                          </div>
+                        </div>
+
+                        {e.notes && (
+                          <p className="text-[11px] text-slate-600 pt-1 border-t border-slate-100">
+                            {e.notes}
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
 
         {/* COMPACT MANUAL ADJUSTMENT DIALOG */}

@@ -18,6 +18,10 @@ export interface ShiftAccountBalance {
 
 export interface ShiftRecord {
   id: string;
+  shiftName?: string;
+  startTimeLabel?: string;
+  endTimeLabel?: string;
+  assignedUserIds?: string[];
   userId: string;
   userName: string;
   branchId: string;
@@ -73,6 +77,10 @@ export interface ShiftRecord {
 }
 
 export interface StartShiftParams {
+  shiftName?: string;
+  startTimeLabel?: string;
+  endTimeLabel?: string;
+  assignedUserIds?: string[];
   userId: string;
   userName: string;
   branchId: string;
@@ -233,6 +241,10 @@ class ShiftMockService {
 
     const newShift: ShiftRecord = {
       id: shiftId,
+      shiftName: params.shiftName?.trim() || 'Day Shift',
+      startTimeLabel: params.startTimeLabel?.trim() || '12:00 AM',
+      endTimeLabel: params.endTimeLabel?.trim() || '12:00 PM',
+      assignedUserIds: params.assignedUserIds?.length ? params.assignedUserIds : [params.userId],
       userId: params.userId,
       userName: params.userName,
       branchId: params.branchId,
@@ -384,6 +396,14 @@ class ShiftMockService {
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  toggleShiftMasterStatus(shiftId: string): { success: boolean; shift?: ShiftRecord; error?: string } {
+    const shift = this.shifts.find((s) => s.id === shiftId);
+    if (!shift) return { success: false, error: 'Shift not found.' };
+    shift.status = shift.status === 'ACTIVE' ? 'CLOSED' : 'ACTIVE';
+    this.notify();
+    return { success: true, shift };
   }
 
   private notify() {

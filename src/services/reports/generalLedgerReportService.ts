@@ -28,6 +28,7 @@ import { financialReportService } from './financialReportService';
 import { customerLedgerMockService } from '../customer/customerLedgerMockService';
 import { supplierLedgerMockService } from '../purchases/supplierLedgerMockService';
 import { loadAccountMockService } from '../easyLoad/loadAccountMockService';
+import { loadPackageMockService } from '../easyLoad/loadPackageMockService';
 import { loadVendorLedgerMockService } from '../easyLoad/loadVendorLedgerMockService';
 import { easyLoadMockService } from '../easyLoad/easyLoadMockService';
 import { expenseMockService } from '../expense/expenseMockService';
@@ -68,10 +69,19 @@ class GeneralLedgerReportService {
   }
 
   private computeDeterministicOpeningTransactions(branchId: string): number {
+    const loadOpenCostByAcc = loadAccountMockService.getOpeningLoadCostMap(branchId);
     const accOpen = accountLedgerMockService
       .getAllEntries()
       .filter((e) => e.branchId === branchId && e.type === 'OPENING_BALANCE')
-      .reduce((s, e) => s + (e.moneyIn - e.moneyOut), 0);
+      .reduce((s, e) => {
+        const acc = paymentAccountMockService.getAccountById(e.accountId);
+        if (acc?.type === 'LOAD_WALLET' && loadOpenCostByAcc.has(e.accountId)) {
+          return s + (loadOpenCostByAcc.get(e.accountId) || 0);
+        }
+        return s + (e.moneyIn - e.moneyOut);
+      }, 0);
+
+    const pkgOpen = loadPackageMockService.getOpeningPackageInventoryCostValue(branchId);
 
     const stockOpen = stockMovementMockService
       .getAllMovements()
@@ -101,7 +111,7 @@ class GeneralLedgerReportService {
       .filter((e) => e.entryType === 'OPENING_BALANCE')
       .reduce((s, e) => s + (e.credit - e.debit), 0);
 
-    return roundMoney(accOpen + stockOpen + custOpen - supOpen - loadVendorOpen);
+    return roundMoney(accOpen + stockOpen + pkgOpen + custOpen - supOpen - loadVendorOpen);
   }
 
   /**
@@ -228,7 +238,8 @@ class GeneralLedgerReportService {
     );
 
     const loadVal = loadAccountMockService.getTotalLoadCostValue(branchId);
-    const easyLoadCostBasis = roundMoney(loadVal.totalCostBasis);
+    const discretePkgCost = loadPackageMockService.getTotalPackageInventoryCostValue(branchId);
+    const easyLoadCostBasis = roundMoney(loadVal.totalCostBasis + discretePkgCost);
     const easyLoadOperationalFaceValue = roundMoney(loadVal.totalFaceValue);
 
     const inventoryCostValue = roundMoney(

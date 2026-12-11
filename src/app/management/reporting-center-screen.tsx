@@ -3,7 +3,7 @@
  * Laghari Communication Management System
  *
  * Strictly 7 top-level Report Families on Reporting Home:
- * 1. Financial (Income & Expense, Detailed Income, Detailed Expenses, Profit & Loss, Cash Book, Trial Balance, Balance Sheet)
+ * 1. Financial (Income & Expense, Detailed Income, Detailed Expenses, Profit & Loss, Trial Balance, Balance Sheet)
  * 2. Sales & Customers (Sales, Receivables, Collections, Voids)
  * 3. Inventory & Stock (Stock + Reconciliation, Movement, FIFO / IMEI, Damage / Loss, Voids & Product Returns)
  * 4. Purchases & Suppliers (Purchases, Suppliers, Payments, Product Returns)
@@ -132,7 +132,7 @@ export const ReportingCenterScreen: React.FC<ReportingCenterScreenProps> = ({
 
   // Focused sub-tabs inside each of the 7 families
   const [financialTab, setFinancialTab] = useState<FinancialSubTab>(() => {
-    if (initialSubTab && ['income-expense', 'detailed-income', 'detailed-expenses', 'pnl', 'cashbook', 'trial', 'bs'].includes(initialSubTab)) {
+    if (initialSubTab && ['income-expense', 'detailed-income', 'detailed-expenses', 'pnl', 'trial', 'bs'].includes(initialSubTab)) {
       return initialSubTab as FinancialSubTab;
     }
     if (initialCategory === 'EXPENSES') return 'detailed-expenses';
@@ -150,15 +150,17 @@ export const ReportingCenterScreen: React.FC<ReportingCenterScreenProps> = ({
   const [invTab, setInvTab] = useState<'stock' | 'movement' | 'fifo-imei' | 'damage-loss' | 'returns'>('stock');
   const [purTab, setPurTab] = useState<'purchases' | 'suppliers' | 'payments' | 'returns'>('purchases');
   const [msTab, setMsTab] = useState<'transactions' | 'accounts'>('transactions');
-  const [elTab, setElTab] = useState<'providers' | 'transactions' | 'vendors' | 'returns'>('providers');
+  const [elTab, setElTab] = useState<'providers' | 'purchases' | 'transactions' | 'packages' | 'vendors'>('providers');
   const [cashTab, setCashTab] = useState<'cash-position' | 'accounts' | 'transfers' | 'settlements' | 'user-cash'>(
     initialCategory === 'SHIFTS_SETTLEMENTS' ? 'settlements' : 'cash-position'
   );
 
   useEffect(() => {
     setActiveFamily(normalizeInitialCategory(initialCategory));
-    if (initialSubTab && ['income-expense', 'detailed-income', 'detailed-expenses', 'pnl', 'cashbook', 'trial', 'bs'].includes(initialSubTab)) {
+    if (initialSubTab && ['income-expense', 'detailed-income', 'detailed-expenses', 'pnl', 'trial', 'bs'].includes(initialSubTab)) {
       setFinancialTab(initialSubTab as FinancialSubTab);
+    } else if (initialSubTab === 'cashbook') {
+      setFinancialTab('income-expense');
     } else if (initialCategory === 'EXPENSES') {
       setFinancialTab('detailed-expenses');
     } else if (initialCategory === 'BRANCH_COMPARISON') {
@@ -210,7 +212,6 @@ export const ReportingCenterScreen: React.FC<ReportingCenterScreenProps> = ({
   const incomeStatement = financialReportService.getIncomeStatement(currentBranchId, dateRange, selectedUserId);
   const detailedIncome = generalLedgerReportService.getDetailedIncomeLines(currentBranchId, dateRange, selectedUserId);
   const detailedExpenses = generalLedgerReportService.getDetailedExpenseLines(currentBranchId, dateRange, selectedUserId);
-  const cashBook = generalLedgerReportService.getCashBook(currentBranchId, dateRange, selectedUserId);
   const trialBalance = generalLedgerReportService.getTrialBalance(currentBranchId, dateRange);
   const balanceSheet = generalLedgerReportService.getBalanceSheet(currentBranchId, dateRange.endDate);
   const branchComparisons = isSuperAdmin ? branchComparisonService.getBranchComparisonRows(dateRange) : [];
@@ -325,6 +326,12 @@ export const ReportingCenterScreen: React.FC<ReportingCenterScreenProps> = ({
   const elLoadBalances = easyLoadReportService
     .getLoadBalanceRows(currentBranchId)
     .filter((b) => selectedProviderFilter === 'ALL' || b.providerId === selectedProviderFilter);
+  const elPurchases = easyLoadReportService
+    .getPurchaseRows(currentBranchId, dateRange, selectedUserId)
+    .filter((p) => selectedProviderFilter === 'ALL' || p.providerId === selectedProviderFilter);
+  const elPackages = easyLoadReportService
+    .getPackageRows(currentBranchId, dateRange, selectedUserId)
+    .filter((p) => selectedProviderFilter === 'ALL' || p.providerId === selectedProviderFilter);
   const elTransactions = easyLoadReportService
     .getTransactionRows(currentBranchId, dateRange, selectedUserId)
     .filter((t) => selectedProviderFilter === 'ALL' || t.providerId === selectedProviderFilter);
@@ -364,7 +371,6 @@ export const ReportingCenterScreen: React.FC<ReportingCenterScreenProps> = ({
     switch (activeFamily) {
       case 'FINANCIAL':
         if (financialTab === 'detailed-expenses') return filterSearch<Record<string, unknown>>(detailedExpenses as unknown as Record<string, unknown>[]);
-        if (financialTab === 'cashbook') return filterSearch<Record<string, unknown>>(cashBook.entries as unknown as Record<string, unknown>[]);
         if (financialTab === 'trial') return filterSearch<Record<string, unknown>>(trialBalance.rows as unknown as Record<string, unknown>[]);
         if (financialTab === 'bs') {
           return [
@@ -396,9 +402,10 @@ export const ReportingCenterScreen: React.FC<ReportingCenterScreenProps> = ({
           (msTab === 'accounts' ? msProviders : msTransactions) as unknown as Record<string, unknown>[]
         );
       case 'EASY_LOAD':
+        if (elTab === 'purchases') return filterSearch(elPurchases as unknown as Record<string, unknown>[]);
+        if (elTab === 'packages') return filterSearch(elPackages as unknown as Record<string, unknown>[]);
         if (elTab === 'transactions') return filterSearch(elTransactions as unknown as Record<string, unknown>[]);
         if (elTab === 'vendors') return filterSearch(elVendors as unknown as Record<string, unknown>[]);
-        if (elTab === 'returns') return filterSearch(elReturns as unknown as Record<string, unknown>[]);
         return filterSearch(elProviders as unknown as Record<string, unknown>[]);
       case 'CASH_SETTLEMENTS':
         if (cashTab === 'accounts') return filterSearch(accountItems as unknown as Record<string, unknown>[]);
@@ -421,7 +428,7 @@ export const ReportingCenterScreen: React.FC<ReportingCenterScreenProps> = ({
       {
         id: 'FINANCIAL',
         title: 'Financial',
-        subtitle: 'Income & Expense · P&L · Cash Book · Trial Balance · Balance Sheet',
+        subtitle: 'Income & Expense · P&L · Trial Balance · Balance Sheet',
         icon: <TrendingUp className="h-4.5 w-4.5 text-orange-600" />,
       },
       {
@@ -696,7 +703,6 @@ export const ReportingCenterScreen: React.FC<ReportingCenterScreenProps> = ({
               incomeStatement={incomeStatement}
               detailedIncome={detailedIncome}
               detailedExpenses={filterSearch(detailedExpenses)}
-              cashBook={{ ...cashBook, entries: filterSearch(cashBook.entries) }}
               trialBalance={{ ...trialBalance, rows: filterSearch(trialBalance.rows) }}
               balanceSheet={balanceSheet}
               branchComparisons={branchComparisons}
@@ -768,6 +774,8 @@ export const ReportingCenterScreen: React.FC<ReportingCenterScreenProps> = ({
               summary={elSummary}
               providers={filterSearch(elProviders)}
               loadBalances={filterSearch(elLoadBalances)}
+              purchases={filterSearch(elPurchases)}
+              packages={filterSearch(elPackages)}
               transactions={filterSearch(elTransactions)}
               vendorRows={filterSearch(elVendors)}
               vendorReturns={filterSearch(elReturns)}

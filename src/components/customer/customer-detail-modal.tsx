@@ -8,6 +8,7 @@ import { Customer } from '../../types/sales';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
 import { salesMockService } from '../../services/sales/salesMockService';
+import { salesReturnMockService } from '../../services/sales/salesReturnMockService';
 import { customerLedgerMockService } from '../../services/customer/customerLedgerMockService';
 import { CurrencyText } from '../ui/currency-text';
 import { Badge } from '../ui/badge';
@@ -41,15 +42,17 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
   const { session } = useAuth();
   const { currentBranchId, branches } = useBranch();
   const isSuperAdmin = session?.user.role === 'SUPER_ADMIN';
-  const [activeTab, setActiveTab] = useState<'ledger' | 'invoices' | 'devices'>('ledger');
+  const [activeTab, setActiveTab] = useState<'ledger' | 'invoices' | 'collections' | 'voids' | 'devices'>('ledger');
   const [, setTick] = useState(0);
 
   useEffect(() => {
     const unsub1 = customerLedgerMockService.subscribe(() => setTick((t) => t + 1));
     const unsub2 = salesMockService.subscribe(() => setTick((t) => t + 1));
+    const unsub3 = salesReturnMockService.subscribe(() => setTick((t) => t + 1));
     return () => {
       unsub1();
       unsub2();
+      unsub3();
     };
   }, []);
 
@@ -85,7 +88,45 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
 
   const invoices = salesMockService.getInvoicesByCustomer(customer.id, branchScope);
   const ledgerEntries = customerLedgerMockService.getEntriesForCustomer(customer.id, branchScope);
+  const voidsForCustomer = salesReturnMockService
+    .getAllReturns(branchScope)
+    .filter((v) => v.customerId === customer.id);
+  const collectionsForCustomer = invoices.flatMap((inv) =>
+    inv.payments
+      .filter((p) => p.appliedAmount > 0)
+      .map((p) => ({
+        id: p.id,
+        invoiceNo: inv.invoiceNo,
+        invoiceId: inv.id,
+        amount: p.appliedAmount,
+        method: p.paymentMethod,
+        accountName: p.paymentAccountName,
+        receivedAt: p.collectedAt || p.timestamp,
+        receivedBy: p.actorUserName,
+      }))
+  );
   const currentReceivable = customerLedgerMockService.getCustomerBalance(customer.id, branchScope);
+  const roundVal = (n: number) => Math.round(n * 100) / 100;
+  const openingBal = roundVal(
+    ledgerEntries
+      .filter((e) => e.entryType === 'OPENING_RECEIVABLE')
+      .reduce((s, e) => s + (e.debit - e.credit), 0)
+  );
+  const creditSalesTotal = roundVal(
+    ledgerEntries
+      .filter((e) => e.entryType === 'SALE_INVOICE')
+      .reduce((s, e) => s + e.debit, 0)
+  );
+  const collectionsTotal = roundVal(
+    ledgerEntries
+      .filter((e) => e.entryType === 'PAYMENT_RECEIVED')
+      .reduce((s, e) => s + e.credit, 0)
+  );
+  const voidCreditsTotal = roundVal(
+    ledgerEntries
+      .filter((e) => e.entryType === 'RETURN_CREDIT')
+      .reduce((s, e) => s + e.credit, 0)
+  );
   const totalSpend = invoices
     .filter((i) => i.status !== 'REVERSED')
     .reduce((sum, inv) => sum + inv.grandTotal, 0);
@@ -120,9 +161,9 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
       case 'SALE_INVOICE':
         return 'Invoice';
       case 'PAYMENT_RECEIVED':
-        return 'Payment';
+        return 'Collection';
       case 'RETURN_CREDIT':
-        return 'Return Credit';
+        return 'Void Credit';
       case 'REFUND_PAID':
         return 'Refund';
       case 'CUSTOMER_ADVANCE':
@@ -228,6 +269,8 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
           {[
             { id: 'ledger', label: `Ledger (${ledgerEntries.length})` },
             { id: 'invoices', label: `Invoices (${invoices.length})` },
+            { id: 'collections', label: `Collections (${collectionsForCustomer.length})` },
+            { id: 'voids', label: `Voids (${voidsForCustomer.length})` },
             { id: 'devices', label: `IMEIs (${purchasedDevices.length})` },
           ].map((t) => (
             <button
@@ -249,52 +292,167 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
         {/* CONTENT */}
         <div className="space-y-2">
           {activeTab === 'ledger' && (
-            ledgerEntries.length === 0 ? (
-              <div className="p-8 text-center text-slate-400 text-xs">
-                No customer ledger entries yet.
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {ledgerEntries.map((entry) => (
+            <div className="space-y-2.5">
+              {/* 5-Metric Customer Ledger Summary */}
+              <div className="bg-white rounded-xl border border-slate-200 p-3 shadow-2xs">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
+                  <div className="p-2 rounded-lg bg-slate-50 border border-slate-200/70">
+                    <span className="text-slate-500 block">Opening Balance</span>
+                    <span className="font-semibold text-slate-900 tabular-nums">
+                      Rs {openingBal.toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="p-2 rounded-lg bg-slate-50 border border-slate-200/70">
+                    <span className="text-slate-500 block">Credit Sales</span>
+                    <span className="font-semibold text-slate-900 tabular-nums">
+                      Rs {creditSalesTotal.toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="p-2 rounded-lg bg-slate-50 border border-slate-200/70">
+                    <span className="text-slate-500 block">Collections</span>
+                    <span className="font-semibold text-emerald-700 tabular-nums">
+                      Rs {collectionsTotal.toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="p-2 rounded-lg bg-slate-50 border border-slate-200/70">
+                    <span className="text-slate-500 block">Voids / Credits</span>
+                    <span className="font-semibold text-slate-900 tabular-nums">
+                      Rs {voidCreditsTotal.toLocaleString()}
+                    </span>
+                  </div>
                   <div
-                    key={entry.id}
-                    className="p-3 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-1.5 text-xs"
+                    className={cn(
+                      'p-2 rounded-lg border col-span-2 sm:col-span-1',
+                      currentReceivable > 0
+                        ? 'bg-amber-50 border-amber-200'
+                        : 'bg-emerald-50 border-emerald-200'
+                    )}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="flex items-center gap-1.5">
-                          <Badge
-                            variant={entry.debit > 0 ? 'warning' : 'success'}
-                            size="sm"
-                          >
-                            {entryLabel(entry.entryType)}
-                          </Badge>
-                          <span className="font-mono text-[11px] font-semibold text-slate-800">
-                            {entry.referenceNo}
+                    <span className="text-slate-600 block">
+                      {currentReceivable < 0 ? 'Customer Advance' : 'Customer Receivable'}
+                    </span>
+                    <span className="font-semibold text-slate-900 tabular-nums">
+                      Rs {Math.abs(currentReceivable).toLocaleString()}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {ledgerEntries.length === 0 ? (
+                <div className="p-8 text-center text-slate-400 text-xs bg-white rounded-xl border border-slate-200">
+                  No customer ledger entries yet.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {ledgerEntries.map((entry) => (
+                    <div
+                      key={entry.id}
+                      className="p-3 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-1.5 text-xs"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <Badge variant={entry.debit > 0 ? 'warning' : 'success'} size="sm">
+                              {entryLabel(entry.entryType)}
+                            </Badge>
+                            <span className="font-mono text-[11px] font-semibold text-slate-800">
+                              {entry.referenceNo}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-600 mt-1">{entry.description}</p>
+                          <span className="text-[10.5px] text-slate-400 block">
+                            {new Date(entry.timestamp).toLocaleDateString()}
+                            {entry.actorUserName ? ` · Processed By: ${entry.actorUserName}` : ''}
                           </span>
                         </div>
-                        <p className="text-[11px] text-slate-600 mt-1">{entry.description}</p>
-                        <span className="text-[10px] text-slate-400 block">
-                          {new Date(entry.timestamp).toLocaleString()} • {entry.actorUserName}
-                        </span>
-                      </div>
 
-                      <div className="text-right tabular-nums shrink-0">
-                        {entry.debit > 0 && (
-                          <div className="text-xs font-semibold text-amber-700">
-                            + Rs {entry.debit.toLocaleString()} Debit
+                        <div className="text-right tabular-nums shrink-0">
+                          {entry.debit > 0 && (
+                            <div className="text-xs font-semibold text-amber-700">
+                              Debit Rs {entry.debit.toLocaleString()}
+                            </div>
+                          )}
+                          {entry.credit > 0 && (
+                            <div className="text-xs font-semibold text-emerald-700">
+                              Credit Rs {entry.credit.toLocaleString()}
+                            </div>
+                          )}
+                          <div className="text-[10.5px] font-medium text-slate-500 mt-0.5 font-mono">
+                            Bal: Rs {entry.runningBalance.toLocaleString()}
                           </div>
-                        )}
-                        {entry.credit > 0 && (
-                          <div className="text-xs font-semibold text-emerald-700">
-                            - Rs {entry.credit.toLocaleString()} Credit
-                          </div>
-                        )}
-                        <div className="text-[10px] font-medium text-slate-500 mt-0.5">
-                          Bal: Rs {entry.runningBalance.toLocaleString()}
                         </div>
                       </div>
                     </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'collections' && (
+            collectionsForCustomer.length === 0 ? (
+              <div className="p-8 text-center text-slate-400 text-xs bg-white rounded-xl border border-slate-200">
+                No payment collections recorded for this customer.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {collectionsForCustomer.map((col) => (
+                  <div
+                    key={col.id}
+                    onClick={() => onSelectInvoice?.(col.invoiceId)}
+                    className="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs flex items-center justify-between text-xs cursor-pointer hover:border-orange-300"
+                  >
+                    <div>
+                      <span className="font-semibold text-slate-900 font-mono block">
+                        {col.invoiceNo} · {col.method}
+                      </span>
+                      <span className="text-[10.5px] text-slate-500 block mt-0.5">
+                        {col.accountName} · {new Date(col.receivedAt).toLocaleDateString()}
+                        {col.receivedBy ? ` · Processed By: ${col.receivedBy}` : ''}
+                      </span>
+                    </div>
+                    <span className="font-semibold text-emerald-700 tabular-nums">
+                      Rs {col.amount.toLocaleString()}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )
+          )}
+
+          {activeTab === 'voids' && (
+            voidsForCustomer.length === 0 ? (
+              <div className="p-8 text-center text-slate-400 text-xs bg-white rounded-xl border border-slate-200">
+                No voided sales recorded for this customer.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {voidsForCustomer.map((v) => (
+                  <div
+                    key={v.id}
+                    onClick={() => onSelectInvoice?.(v.invoiceId)}
+                    className="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-1 text-xs cursor-pointer hover:border-orange-300"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <span className="font-semibold text-slate-900 font-mono block">
+                          {v.voidRef || v.returnNo} · Invoice {v.invoiceNo}
+                        </span>
+                        <span className="text-[10.5px] text-slate-500 block">
+                          {v.voidReasonType?.replace(/_/g, ' ') || 'VOID SALE'} ·{' '}
+                          {new Date(v.createdAt).toLocaleDateString()} · Voided By:{' '}
+                          {v.voidedByName || v.userName}
+                        </span>
+                      </div>
+                      <span className="font-semibold text-slate-900 tabular-nums shrink-0">
+                        Rs {v.totalReturnValue.toLocaleString()}
+                      </span>
+                    </div>
+                    {v.reason && (
+                      <p className="text-[11px] text-slate-600 pt-1 border-t border-slate-100">
+                        Narration: {v.reason}
+                      </p>
+                    )}
                   </div>
                 ))}
               </div>

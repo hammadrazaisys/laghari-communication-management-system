@@ -35,39 +35,45 @@ import {
 import {
   Zap,
   Search,
-  CheckCircle2,
   RotateCcw,
   Plus,
   X,
   Users,
-  Package,
   Wallet,
-  ArrowDownLeft,
+  Package,
   Radio,
+  ArrowDownLeft,
+  ArrowLeft,
+  History,
+  FileText,
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
 import { useToast } from '../../components/ui/toast';
 
 type ManagementEasyLoadTab =
-  | 'TRANSACTIONS'
-  | 'PURCHASE'
-  | 'VENDORS'
-  | 'WALLETS'
-  | 'PACKAGES'
   | 'PROVIDERS'
-  | 'REVERSALS';
+  | 'PURCHASE'
+  | 'PACKAGES'
+  | 'TRANSACTIONS'
+  | 'VENDORS';
+
+const todayIsoDate = () => new Date().toISOString().split('T')[0];
 
 export const ManagementEasyLoadScreen: React.FC = () => {
   const { session } = useAuth();
+  const { currentBranchId, branches } = useBranch();
   const toast = useToast();
-  const { currentBranchId } = useBranch();
   const isSuperAdmin = session?.user.role === 'SUPER_ADMIN';
+  const canManage = isSuperAdmin || session?.user.role === 'ADMIN';
+  const actorUserId = session?.user.id || 'USR-SA-001';
+
   const branchFilter = isSuperAdmin ? currentBranchId : session?.assignedBranch || '';
   const actionBranchId =
     branchFilter === 'ALL' ? session?.assignedBranch || '' : branchFilter;
-  const actorUserId = session?.user.id || 'USR-SA-001';
 
-  const [activeTab, setActiveTab] = useState<ManagementEasyLoadTab>('TRANSACTIONS');
+  const [activeTab, setActiveTab] = useState<ManagementEasyLoadTab>('PROVIDERS');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [txnFilterMode, setTxnFilterMode] = useState<'ALL' | 'REVERSALS'>('ALL');
 
   const [transactions, setTransactions] = useState<EasyLoadTransaction[]>(() =>
     easyLoadMockService.getTransactions(branchFilter)
@@ -82,7 +88,7 @@ export const ManagementEasyLoadScreen: React.FC = () => {
     loadAccountMockService.getLoadAccounts(branchFilter)
   );
   const [vendors, setVendors] = useState<LoadVendor[]>(() =>
-    loadVendorMockService.getVendors(true)
+    loadVendorMockService.getVendors(true, branchFilter)
   );
   const [purchases, setPurchases] = useState<LoadPurchaseRecord[]>(() =>
     loadVendorLedgerMockService.getPurchases(branchFilter)
@@ -91,69 +97,112 @@ export const ManagementEasyLoadScreen: React.FC = () => {
     loadVendorLedgerMockService.getEntries(branchFilter)
   );
   const [payAccounts, setPayAccounts] = useState<PaymentAccount[]>(() =>
-    paymentAccountMockService
-      .getAccounts(actionBranchId)
-      .filter((a) => a.type !== 'LOAD_WALLET' && a.status === 'ACTIVE')
+    actionBranchId && actionBranchId !== 'ALL'
+      ? paymentAccountMockService
+          .getAccounts(actionBranchId)
+          .filter((a) => a.type !== 'LOAD_WALLET' && a.status === 'ACTIVE')
+      : []
   );
 
-  const [searchQuery, setSearchQuery] = useState('');
+  // Detail & Reversal review dialogs
   const [selectedTxn, setSelectedTxn] = useState<EasyLoadTransaction | null>(null);
-
-  // Reversal review modal
   const [reviewModalTxn, setReviewModalTxn] = useState<EasyLoadTransaction | null>(null);
   const [reviewAction, setReviewAction] = useState<'APPROVE' | 'REJECT'>('APPROVE');
   const [resolutionNotes, setResolutionNotes] = useState('');
 
-  // Quick Add Provider Form
+  // Tab 1: Providers & Branch Load Wallet setup
+  const [providerFormMode, setProviderFormMode] = useState<'NONE' | 'ADD_PROVIDER' | 'OPENING_WALLET'>('NONE');
   const [newProvName, setNewProvName] = useState('');
   const [newProvCode, setNewProvCode] = useState('');
+  const [newProvNotes, setNewProvNotes] = useState('');
+  const [openingProviderId, setOpeningProviderId] = useState('');
+  const [openingLoadAmount, setOpeningLoadAmount] = useState('');
+  const [openingCostAmount, setOpeningCostAmount] = useState('');
+  const [openingDate, setOpeningDate] = useState(todayIsoDate);
+  const [openingStatus, setOpeningStatus] = useState<'ACTIVE' | 'INACTIVE'>('ACTIVE');
+  const [selectedProviderDetailId, setSelectedProviderDetailId] = useState<string | null>(null);
 
-  // Quick Add Package Form
-  const [pkgProviderId, setPkgProviderId] = useState(() => providers[0]?.id || '');
-  const [pkgName, setPkgName] = useState('');
-  const [pkgCode, setPkgCode] = useState('');
-  const [pkgType, setPkgType] = useState<LoadPackageType>('HYBRID');
-  const [pkgFaceValue, setPkgFaceValue] = useState('');
-  const [pkgSellPrice, setPkgSellPrice] = useState('');
-
-  // Load Purchase / Top-Up Form
-  const [purVendorId, setPurVendorId] = useState(() => vendors[0]?.id || '');
-  const [purProviderId, setPurProviderId] = useState(() => providers[0]?.id || '');
+  // Tab 2: Purchases (Load Refill vs Discrete Package Units)
+  const [purchaseMode, setPurchaseMode] = useState<'LOAD' | 'PACKAGE'>('LOAD');
+  const [purVendorId, setPurVendorId] = useState('');
+  const [purProviderId, setPurProviderId] = useState('');
   const [purFaceValue, setPurFaceValue] = useState('');
   const [purCost, setPurCost] = useState('');
   const [purPaid, setPurPaid] = useState('');
-  const [purPayAccId, setPurPayAccId] = useState(() => payAccounts[0]?.id || '');
+  const [purPayAccId, setPurPayAccId] = useState('');
   const [purRef, setPurRef] = useState('');
+  const [purPkgId, setPurPkgId] = useState('');
+  const [purPkgQty, setPurPkgQty] = useState('');
+  const [purPkgUnitCost, setPurPkgUnitCost] = useState('');
 
-  // Quick Vendor & Payment Forms
+  // Tab 3: Packages
+  const [showAddPkgForm, setShowAddPkgForm] = useState(false);
+  const [pkgProviderId, setPkgProviderId] = useState('');
+  const [pkgName, setPkgName] = useState('');
+  const [pkgType, setPkgType] = useState<LoadPackageType>('HYBRID');
+  const [pkgFaceValue, setPkgFaceValue] = useState('');
+  const [pkgPurchaseCost, setPkgPurchaseCost] = useState('');
+  const [pkgSellPrice, setPkgSellPrice] = useState('');
+  const [pkgOpeningQty, setPkgOpeningQty] = useState('');
+  const [pkgCode, setPkgCode] = useState('');
+
+  // Tab 5: Vendors & Vendor Ledger
+  const [vendorActionMode, setVendorActionMode] = useState<
+    'NONE' | 'ADD_VENDOR' | 'PAY_VENDOR' | 'RETURN_LOAD'
+  >('NONE');
+  const [selectedVendorId, setSelectedVendorId] = useState('');
   const [newVendorName, setNewVendorName] = useState('');
   const [newVendorPhone, setNewVendorPhone] = useState('');
-  const [payVendorId, setPayVendorId] = useState(() => vendors[0]?.id || '');
+  const [newVendorAddress, setNewVendorAddress] = useState('');
+  const [newVendorOpenBal, setNewVendorOpenBal] = useState('');
+  const [payVendorId, setPayVendorId] = useState('');
   const [payVendorAmount, setPayVendorAmount] = useState('');
-  const [payVendorAccId, setPayVendorAccId] = useState(() => payAccounts[0]?.id || '');
-
-  // Category B Vendor Return Form
-  const [retVendorId, setRetVendorId] = useState(() => vendors[0]?.id || '');
-  const [retProviderId, setRetProviderId] = useState(() => providers[0]?.id || '');
+  const [payVendorAccId, setPayVendorAccId] = useState('');
+  const [payVendorRef, setPayVendorRef] = useState('');
+  const [payVendorNotes, setPayVendorNotes] = useState('');
+  const [retVendorId, setRetVendorId] = useState('');
+  const [retProviderId, setRetProviderId] = useState('');
   const [retFaceValue, setRetFaceValue] = useState('');
   const [retReason, setRetReason] = useState('');
 
   useEffect(() => {
     const syncAll = () => {
-      setTransactions(easyLoadMockService.getTransactions(branchFilter));
-      setProviders(loadProviderMockService.getProviders());
-      setPackages(loadPackageMockService.getPackages(undefined, true));
-      setLoadAccounts(loadAccountMockService.getLoadAccounts(branchFilter));
-      setVendors(loadVendorMockService.getVendors(true));
-      setPurchases(loadVendorLedgerMockService.getPurchases(branchFilter));
-      setVendorLedgerEntries(loadVendorLedgerMockService.getEntries(branchFilter));
-      setPayAccounts(
-        paymentAccountMockService
-          .getAccounts(actionBranchId)
-          .filter((a) => a.type !== 'LOAD_WALLET' && a.status === 'ACTIVE')
-      );
+      const nextTxns = easyLoadMockService.getTransactions(branchFilter);
+      const nextProvs = loadProviderMockService.getProviders();
+      const nextPkgs = loadPackageMockService.getPackages(undefined, true);
+      const nextAccs = loadAccountMockService.getLoadAccounts(branchFilter);
+      const nextVendors = loadVendorMockService.getVendors(true, branchFilter);
+      const nextPurch = loadVendorLedgerMockService.getPurchases(branchFilter);
+      const nextEntries = loadVendorLedgerMockService.getEntries(branchFilter);
+      const nextPayAccs =
+        actionBranchId && actionBranchId !== 'ALL'
+          ? paymentAccountMockService
+              .getAccounts(actionBranchId)
+              .filter((a) => a.type !== 'LOAD_WALLET' && a.status === 'ACTIVE')
+          : [];
+
+      setTransactions(nextTxns);
+      setProviders(nextProvs);
+      setPackages(nextPkgs);
+      setLoadAccounts(nextAccs);
+      setVendors(nextVendors);
+      setPurchases(nextPurch);
+      setVendorLedgerEntries(nextEntries);
+      setPayAccounts(nextPayAccs);
+
+      if (!purVendorId && nextVendors[0]) setPurVendorId(nextVendors[0].id);
+      if (!payVendorId && nextVendors[0]) setPayVendorId(nextVendors[0].id);
+      if (!retVendorId && nextVendors[0]) setRetVendorId(nextVendors[0].id);
+      if (!selectedVendorId && nextVendors[0]) setSelectedVendorId(nextVendors[0].id);
+      if (!purProviderId && nextProvs[0]) setPurProviderId(nextProvs[0].id);
+      if (!pkgProviderId && nextProvs[0]) setPkgProviderId(nextProvs[0].id);
+      if (!retProviderId && nextProvs[0]) setRetProviderId(nextProvs[0].id);
+      if (!openingProviderId && nextProvs[0]) setOpeningProviderId(nextProvs[0].id);
+      if (!purPayAccId && nextPayAccs[0]) setPurPayAccId(nextPayAccs[0].id);
+      if (!payVendorAccId && nextPayAccs[0]) setPayVendorAccId(nextPayAccs[0].id);
     };
 
+    syncAll();
     const unsubs = [
       easyLoadMockService.subscribe(syncAll),
       loadProviderMockService.subscribe(syncAll),
@@ -163,37 +212,24 @@ export const ManagementEasyLoadScreen: React.FC = () => {
       loadVendorLedgerMockService.subscribe(syncAll),
       paymentAccountMockService.subscribe(syncAll),
     ];
-
     return () => unsubs.forEach((u) => u());
-  }, [branchFilter, actionBranchId]);
+  }, [
+    branchFilter,
+    actionBranchId,
+    purVendorId,
+    payVendorId,
+    retVendorId,
+    selectedVendorId,
+    purProviderId,
+    pkgProviderId,
+    retProviderId,
+    openingProviderId,
+    purPayAccId,
+    payVendorAccId,
+  ]);
 
-  useEffect(() => {
-    if (payAccounts.length > 0 && !payAccounts.some((a) => a.id === purPayAccId)) {
-      setPurPayAccId(payAccounts[0].id);
-      setPayVendorAccId(payAccounts[0].id);
-    }
-  }, [payAccounts, purPayAccId]);
-
-  const totalVolume = useMemo(
-    () =>
-      transactions
-        .filter((t) => t.status === 'SUCCESS' && t.reversalStatus !== 'REVERSED')
-        .reduce((sum, t) => sum + t.faceValue, 0),
-    [transactions]
-  );
-
-  const totalMarginProfit = useMemo(
-    () =>
-      transactions
-        .filter((t) => t.status === 'SUCCESS' && t.reversalStatus !== 'REVERSED')
-        .reduce((sum, t) => sum + (t.marginProfit ?? t.serviceFee), 0),
-    [transactions]
-  );
-
-  const totalVendorPayables = useMemo(
-    () => loadVendorLedgerMockService.getTotalVendorPayables(branchFilter),
-    [branchFilter, vendorLedgerEntries]
-  );
+  const branchNameFor = (bId: string) =>
+    branches.find((b) => b.id === bId)?.name || bId || '-';
 
   const pendingReversals = useMemo(
     () => transactions.filter((t) => t.reversalStatus === 'REVERSAL_REQUESTED'),
@@ -201,28 +237,343 @@ export const ManagementEasyLoadScreen: React.FC = () => {
   );
 
   const filteredTransactions = useMemo(() => {
-    return transactions.filter((t) => {
-      if (!searchQuery) return true;
-      const q = searchQuery.toLowerCase();
+    const base =
+      txnFilterMode === 'REVERSALS'
+        ? transactions.filter((t) => t.reversalStatus === 'REVERSAL_REQUESTED')
+        : transactions;
+    return base.filter((t) => {
+      if (!searchQuery.trim()) return true;
+      const q = searchQuery.trim().toLowerCase();
       return (
-        t.transactionNo.toLowerCase().includes(q) ||
         t.customerMobile.includes(q) ||
-        t.officialReference.toLowerCase().includes(q) ||
+        t.transactionNo.toLowerCase().includes(q) ||
         t.providerName.toLowerCase().includes(q) ||
         (t.packageName || '').toLowerCase().includes(q) ||
+        t.officialReference.toLowerCase().includes(q) ||
         t.userName.toLowerCase().includes(q)
       );
     });
-  }, [transactions, searchQuery]);
+  }, [transactions, txnFilterMode, searchQuery]);
+
+  const totalLoadBalance = useMemo(
+    () => loadAccounts.reduce((s, a) => s + a.currentBalance, 0),
+    [loadAccounts]
+  );
+
+  const totalVendorPayables = useMemo(
+    () => loadVendorLedgerMockService.getTotalVendorPayables(branchFilter),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [branchFilter, vendorLedgerEntries, vendors]
+  );
+
+  const selectedVendor = useMemo(
+    () => vendors.find((v) => v.id === selectedVendorId) || vendors[0] || null,
+    [vendors, selectedVendorId]
+  );
+
+  const selectedVendorSummary = useMemo(() => {
+    if (!selectedVendor) return null;
+    return loadVendorLedgerMockService.getVendorLedgerSummary(selectedVendor.id, branchFilter);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedVendor, branchFilter, vendorLedgerEntries]);
+
+  const providerFilteredPackages = useMemo(
+    () => packages.filter((p) => p.status === 'ACTIVE' && (!purProviderId || p.providerId === purProviderId)),
+    [packages, purProviderId]
+  );
+
+  const handleAddProvider = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canManage) {
+      toast.error('Only Super Admin or Admin can create providers.');
+      return;
+    }
+    const res = loadProviderMockService.createProvider(
+      {
+        name: newProvName,
+        providerCode: newProvCode || newProvName.toUpperCase().slice(0, 6),
+        notes: newProvNotes.trim() || undefined,
+      },
+      { actorUserId, actorRole: session?.user.role }
+    );
+    if (!res.success) {
+      toast.error(res.error || 'Unable to add provider.');
+      return;
+    }
+    toast.success(`Provider "${res.provider?.name}" added.`);
+    setNewProvName('');
+    setNewProvCode('');
+    setNewProvNotes('');
+    setProviderFormMode('NONE');
+    if (res.provider) {
+      setOpeningProviderId(res.provider.id);
+      setPurProviderId(res.provider.id);
+      setPkgProviderId(res.provider.id);
+    }
+  };
+
+  const handleInitializeOpeningLoad = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canManage) {
+      toast.error('Only Super Admin or Admin can initialize load balances.');
+      return;
+    }
+    if (!actionBranchId || actionBranchId === 'ALL') {
+      toast.error('Select a concrete branch before setting Opening Load Balance.');
+      return;
+    }
+    if (!openingProviderId) {
+      toast.error('Select a provider first.');
+      return;
+    }
+    const face = Math.max(0, Number(openingLoadAmount) || 0);
+    const cost = openingCostAmount.trim() ? Math.max(0, Number(openingCostAmount) || 0) : face;
+    const res = loadAccountMockService.ensureBranchLoadWallet(openingProviderId, actionBranchId, [], {
+      openingLoadBalance: face,
+      openingCostValue: cost,
+      openingDate: openingDate || todayIsoDate(),
+      status: openingStatus,
+      actorUserId: session?.user.id,
+      actorUserName: session?.user.fullName,
+      actorRole: session?.user.role,
+    });
+    if (!res.success) {
+      toast.error(res.error || 'Unable to setup branch load account.');
+      return;
+    }
+    toast.success(
+      `Branch Load Account initialized (${res.loadAccount?.providerName}: Rs ${face.toLocaleString()}).`
+    );
+    setOpeningLoadAmount('');
+    setOpeningCostAmount('');
+    setProviderFormMode('NONE');
+  };
+
+  const handleRecordPurchase = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canManage) {
+      toast.error('Sales users cannot record load or package purchases.');
+      return;
+    }
+    if (!actionBranchId || actionBranchId === 'ALL') {
+      toast.error('Select a concrete branch before recording a purchase.');
+      return;
+    }
+
+    if (purchaseMode === 'LOAD') {
+      const costVal = Number(purCost) || 0;
+      const paidVal = purPaid.trim() === '' ? costVal : Number(purPaid) || 0;
+      const res = loadVendorLedgerMockService.recordLoadPurchase({
+        branchId: actionBranchId,
+        vendorId: purVendorId,
+        providerId: purProviderId,
+        faceValue: Number(purFaceValue) || 0,
+        purchaseCost: costVal,
+        paidAmount: paidVal,
+        paymentAccountId: paidVal > 0 ? purPayAccId : undefined,
+        reference: purRef,
+        actorUserId,
+      });
+      if (!res.success) {
+        toast.error(res.error || 'Failed to record load purchase.');
+        return;
+      }
+      toast.success(`Load Purchase ${res.purchase?.purchaseNo} recorded!`);
+      setPurFaceValue('');
+      setPurCost('');
+      setPurPaid('');
+      setPurRef('');
+      return;
+    }
+
+    // Discrete Package Unit Purchase
+    const qty = Math.floor(Number(purPkgQty) || 0);
+    const unitCost = Number(purPkgUnitCost) || 0;
+    const totalCost = Math.round(qty * unitCost * 100) / 100;
+    const paidVal = purPaid.trim() === '' ? totalCost : Number(purPaid) || 0;
+    const res = loadVendorLedgerMockService.recordPackagePurchase({
+      branchId: actionBranchId,
+      vendorId: purVendorId,
+      providerId: purProviderId,
+      packageId: purPkgId,
+      quantity: qty,
+      unitCost,
+      paidAmount: paidVal,
+      paymentAccountId: paidVal > 0 ? purPayAccId : undefined,
+      reference: purRef,
+      actorUserId,
+    });
+    if (!res.success) {
+      toast.error(res.error || 'Failed to record package purchase.');
+      return;
+    }
+    toast.success(`Package Purchase ${res.purchase?.purchaseNo} (+${qty} units) recorded!`);
+    setPurPkgQty('');
+    setPurPkgUnitCost('');
+    setPurPaid('');
+    setPurRef('');
+  };
+
+  const handleAddPackage = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canManage) {
+      toast.error('Only Super Admin or Admin can create packages.');
+      return;
+    }
+    const hasQty = pkgOpeningQty.trim() !== '';
+    const openQty = hasQty ? Math.max(0, Math.floor(Number(pkgOpeningQty) || 0)) : undefined;
+    const hasCost = pkgPurchaseCost.trim() !== '';
+    const res = loadPackageMockService.createPackage(
+      {
+        providerId: pkgProviderId,
+        packageName: pkgName,
+        packageCode: pkgCode,
+        packageType: pkgType,
+        faceValue: Number(pkgFaceValue) || 0,
+        purchaseCost: hasCost ? Number(pkgPurchaseCost) : undefined,
+        defaultSellingPrice: Number(pkgSellPrice) || 0,
+        openingQuantity: openQty,
+        availableQuantity: openQty,
+        branchId: actionBranchId && actionBranchId !== 'ALL' ? actionBranchId : undefined,
+      },
+      { actorUserId, actorRole: session?.user.role }
+    );
+    if (!res.success) {
+      toast.error(res.error || 'Unable to create package.');
+      return;
+    }
+    toast.success(`Package "${res.loadPackage?.packageName}" saved.`);
+    setPkgName('');
+    setPkgCode('');
+    setPkgFaceValue('');
+    setPkgPurchaseCost('');
+    setPkgSellPrice('');
+    setPkgOpeningQty('');
+    setShowAddPkgForm(false);
+  };
+
+  const handleCreateVendor = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canManage) {
+      toast.error('Sales users cannot create Easy Load vendors.');
+      return;
+    }
+    const res = loadVendorMockService.createVendor(
+      {
+        vendorName: newVendorName,
+        phone: newVendorPhone,
+        branchId: actionBranchId && actionBranchId !== 'ALL' ? actionBranchId : undefined,
+        address: newVendorAddress.trim() || undefined,
+      },
+      { actorUserId, actorRole: session?.user.role }
+    );
+    if (!res.success || !res.vendor) {
+      toast.error(res.error || 'Unable to create vendor.');
+      return;
+    }
+    const openAmt = Number(newVendorOpenBal) || 0;
+    if (openAmt !== 0 && actionBranchId && actionBranchId !== 'ALL') {
+      loadVendorLedgerMockService.recordOpeningBalance({
+        branchId: actionBranchId,
+        vendorId: res.vendor.id,
+        amount: Math.abs(openAmt),
+        isAdvance: openAmt < 0,
+        actorUserId,
+      });
+    }
+    toast.success(`Vendor "${res.vendor.vendorName}" added.`);
+    setSelectedVendorId(res.vendor.id);
+    setNewVendorName('');
+    setNewVendorPhone('');
+    setNewVendorAddress('');
+    setNewVendorOpenBal('');
+    setVendorActionMode('NONE');
+  };
+
+  const handlePayVendor = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canManage) {
+      toast.error('Sales users cannot pay Easy Load vendors.');
+      return;
+    }
+    if (!actionBranchId || actionBranchId === 'ALL') {
+      toast.error('Select a concrete branch before paying a vendor.');
+      return;
+    }
+    const res = loadVendorLedgerMockService.recordVendorPayment({
+      branchId: actionBranchId,
+      vendorId: payVendorId,
+      amount: Number(payVendorAmount) || 0,
+      paymentAccountId: payVendorAccId,
+      reference: payVendorRef.trim() || undefined,
+      notes: payVendorNotes.trim() || undefined,
+      actorUserId,
+    });
+    if (!res.success) {
+      toast.error(res.error || 'Vendor payment failed.');
+      return;
+    }
+    const updatedBal = loadVendorLedgerMockService.getVendorBalance(payVendorId, actionBranchId);
+    toast.success(`Vendor payment recorded. Closing balance: Rs ${updatedBal.toLocaleString()}`);
+    setPayVendorAmount('');
+    setPayVendorRef('');
+    setPayVendorNotes('');
+    setSelectedVendorId(payVendorId);
+    setVendorActionMode('NONE');
+  };
+
+  const handleVendorReturn = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!actionBranchId || actionBranchId === 'ALL') {
+      toast.error('Select a concrete branch before recording a vendor return.');
+      return;
+    }
+    const res = loadVendorLedgerMockService.recordVendorReturn({
+      branchId: actionBranchId,
+      vendorId: retVendorId,
+      providerId: retProviderId,
+      returnedFaceValue: Number(retFaceValue) || 0,
+      reason: retReason || 'Vendor load return',
+      actorUserId,
+    });
+    if (!res.success) {
+      toast.error(res.error || 'Vendor return failed.');
+      return;
+    }
+    toast.success(
+      `Returned Rs ${(Number(retFaceValue) || 0).toLocaleString()} face load to vendor.`
+    );
+    setRetFaceValue('');
+    setRetReason('');
+    setSelectedVendorId(retVendorId);
+    setVendorActionMode('NONE');
+  };
+
+  const formatLedgerEntryType = (entryType: LoadVendorLedgerEntry['entryType']) => {
+    switch (entryType) {
+      case 'OPENING_BALANCE':
+        return 'Opening Balance';
+      case 'CREDIT_LOAD_PURCHASE':
+        return 'Purchase';
+      case 'VENDOR_PAYMENT':
+        return 'Vendor Payment';
+      case 'VENDOR_RETURN':
+        return 'Return / Credit';
+      case 'APPROVED_ADJUSTMENT':
+        return 'Adjustment';
+      default:
+        return 'Transaction';
+    }
+  };
 
   const handleExecuteReversalDecision = () => {
-    if (!reviewModalTxn) return;
-    const reviewer = session?.user
-      ? { id: session.user.id, fullName: session.user.fullName, role: session.user.role }
-      : 'Supervisor';
-
+    if (!reviewModalTxn || !session?.user) return;
     if (reviewAction === 'APPROVE') {
-      const res = easyLoadMockService.approveReversal(reviewModalTxn.id, reviewer, resolutionNotes);
+      const res = easyLoadMockService.approveReversal(
+        reviewModalTxn.id,
+        { id: session.user.id, fullName: session.user.fullName, role: session.user.role },
+        resolutionNotes.trim() || undefined
+      );
       if (!res.success) {
         toast.error(res.error || 'Failed to approve reversal.');
         return;
@@ -231,217 +582,340 @@ export const ManagementEasyLoadScreen: React.FC = () => {
     } else {
       const res = easyLoadMockService.rejectReversal(
         reviewModalTxn.id,
-        resolutionNotes || 'Rejected by supervisor'
+        resolutionNotes.trim() || 'Rejected by supervisor'
       );
       if (!res.success) {
         toast.error(res.error || 'Failed to reject reversal.');
         return;
       }
+      toast.success(`Rejected reversal for ${reviewModalTxn.transactionNo}`);
     }
-
     setReviewModalTxn(null);
     setResolutionNotes('');
   };
 
-  const handleAddProvider = (e: React.FormEvent) => {
-    e.preventDefault();
-    const res = loadProviderMockService.createProvider(
-      { name: newProvName, providerCode: newProvCode || undefined },
-      { actorUserId, actorRole: session?.user.role }
+  const tabs: Array<{ id: ManagementEasyLoadTab; label: string }> = [
+    { id: 'PROVIDERS', label: `Providers (${providers.length})` },
+    { id: 'PURCHASE', label: 'Purchases' },
+    { id: 'PACKAGES', label: `Packages (${packages.length})` },
+    { id: 'TRANSACTIONS', label: 'Transactions' },
+    { id: 'VENDORS', label: 'Vendor Ledger' },
+  ];
+
+  const loadPurchasePayablePreview = Math.max(
+    0,
+    (Number(purCost) || 0) -
+      (purPaid.trim() === '' ? Number(purCost) || 0 : Number(purPaid) || 0)
+  );
+  const pkgTotalCostPreview =
+    Math.round((Math.floor(Number(purPkgQty) || 0) * (Number(purPkgUnitCost) || 0)) * 100) / 100;
+  const pkgPayablePreview = Math.max(
+    0,
+    pkgTotalCostPreview - (purPaid.trim() === '' ? pkgTotalCostPreview : Number(purPaid) || 0)
+  );
+
+  const selectedProviderDetail = selectedProviderDetailId
+    ? providers.find((p) => p.id === selectedProviderDetailId) || null
+    : null;
+
+  if (selectedProviderDetail) {
+    const provAccounts = loadAccounts.filter((a) => a.providerId === selectedProviderDetail.id);
+    const easyLoadBalance = provAccounts.reduce((s, a) => s + a.currentBalance, 0);
+    const pkgSummary = loadPackageMockService.getProviderPackageSummary(
+      selectedProviderDetail.id,
+      branchFilter
     );
-    if (!res.success) {
-      toast.error(res.error || 'Failed to add provider.');
-      return;
-    }
-    toast.success(`Provider "${res.provider?.name}" added.`);
-    setNewProvName('');
-    setNewProvCode('');
-  };
-
-  const handleAddPackage = (e: React.FormEvent) => {
-    e.preventDefault();
-    const res = loadPackageMockService.createPackage(
-      {
-        providerId: pkgProviderId,
-        packageName: pkgName,
-        packageCode: pkgCode || undefined,
-        packageType: pkgType,
-        faceValue: Number(pkgFaceValue),
-        defaultSellingPrice: Number(pkgSellPrice || pkgFaceValue),
-      },
-      { actorUserId, actorRole: session?.user.role }
+    const vendorPayableSummary = loadVendorLedgerMockService.getProviderRelatedVendorPayable(
+      selectedProviderDetail.id,
+      branchFilter
     );
-    if (!res.success) {
-      toast.error(res.error || 'Failed to create package.');
-      return;
-    }
-    toast.success(`Package "${res.loadPackage?.packageName}" saved.`);
-    setPkgName('');
-    setPkgCode('');
-    setPkgFaceValue('');
-    setPkgSellPrice('');
-  };
+    const recentPurchases = purchases
+      .filter((p) => p.providerId === selectedProviderDetail.id)
+      .slice(0, 5);
+    const recentTxns = transactions
+      .filter((t) => t.providerId === selectedProviderDetail.id)
+      .slice(0, 5);
 
-  const handleRecordPurchase = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isSuperAdmin && currentBranchId === 'ALL') {
-      toast.error('Select a specific branch in the top bar before recording a Load Purchase.');
-      return;
-    }
-    const res = loadVendorLedgerMockService.recordLoadPurchase({
-      branchId: actionBranchId,
-      vendorId: purVendorId,
-      providerId: purProviderId,
-      faceValue: Number(purFaceValue),
-      purchaseCost: Number(purCost),
-      paidAmount: purPaid.trim() === '' ? Number(purCost) : Number(purPaid),
-      paymentAccountId: purPayAccId,
-      reference: purRef || undefined,
-      actorUserId,
-    });
-    if (!res.success) {
-      toast.error(res.error || 'Failed to record load purchase.');
-      return;
-    }
-    toast.success(`Top-up ${res.purchase?.purchaseNo} posted (+Rs ${res.purchase?.faceValue.toLocaleString()}).`);
-    setPurFaceValue('');
-    setPurCost('');
-    setPurPaid('');
-    setPurRef('');
-  };
+    return (
+      <div className="space-y-3.5 pb-6 select-none">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setSelectedProviderDetailId(null)}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 hover:text-slate-900 cursor-pointer"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            <span>Back to Providers</span>
+          </button>
+          <span
+            className={cn(
+              'text-[10px] font-semibold px-2 py-0.5 rounded',
+              selectedProviderDetail.status === 'ACTIVE'
+                ? 'bg-emerald-100 text-emerald-800'
+                : 'bg-slate-100 text-slate-600'
+            )}
+          >
+            {selectedProviderDetail.status}
+          </span>
+        </div>
 
-  const handleCreateVendor = (e: React.FormEvent) => {
-    e.preventDefault();
-    const res = loadVendorMockService.createVendor(
-      { vendorName: newVendorName, phone: newVendorPhone },
-      { actorUserId, actorRole: session?.user.role }
+        {/* Provider Detail Header Summary */}
+        <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                {selectedProviderDetail.name}
+              </h2>
+              <p className="text-[11px] text-slate-500">
+                {branchFilter === 'ALL' ? 'All Branches' : branchNameFor(branchFilter)}
+              </p>
+            </div>
+            <div className="text-right">
+              <span className="text-[10px] text-slate-400 block">Easy Load Balance</span>
+              <CurrencyText
+                amount={easyLoadBalance}
+                size="md"
+                className="font-semibold text-emerald-700"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 text-xs">
+            <div>
+              <span className="text-[10px] text-slate-400 block">Packages</span>
+              <strong className="text-slate-900">{pkgSummary.activeCount} Active</strong>
+            </div>
+            <div>
+              <span className="text-[10px] text-slate-400 block">Units Available</span>
+              <strong className="text-slate-900">{pkgSummary.totalAvailableUnits}</strong>
+            </div>
+            <div className="text-right">
+              <span className="text-[10px] text-slate-400 block">Vendor Payable</span>
+              <strong
+                className={cn(
+                  'font-mono',
+                  vendorPayableSummary.totalPayable > 0 ? 'text-amber-700' : 'text-slate-700'
+                )}
+              >
+                Rs {vendorPayableSummary.totalPayable.toLocaleString()}
+              </strong>
+            </div>
+          </div>
+
+          {canManage && (
+            <div className="flex flex-wrap gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setPurProviderId(selectedProviderDetail.id);
+                  setPurchaseMode('LOAD');
+                  setSelectedProviderDetailId(null);
+                  setActiveTab('PURCHASE');
+                }}
+                className="px-3.5 h-9 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold text-xs cursor-pointer"
+              >
+                + Purchase / Refill
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPurProviderId(selectedProviderDetail.id);
+                  setPurchaseMode('PACKAGE');
+                  setSelectedProviderDetailId(null);
+                  setActiveTab('PURCHASE');
+                }}
+                className="px-3.5 h-9 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-semibold text-xs cursor-pointer"
+              >
+                + Add Package Qty
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Packages Summary */}
+        <div className="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-2">
+          <h3 className="text-xs font-semibold text-slate-800">
+            Packages ({pkgSummary.activeCount} Active · {pkgSummary.totalAvailableUnits} Units Available)
+          </h3>
+          {pkgSummary.packages.length === 0 ? (
+            <p className="text-xs text-slate-400 py-2">
+              No packages configured for {selectedProviderDetail.name} yet.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {pkgSummary.packages.map((pkg) => (
+                <div
+                  key={pkg.id}
+                  className="py-2 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div>
+                    <span className="font-semibold text-slate-900 block">{pkg.packageName}</span>
+                    <span className="text-[10.5px] text-slate-500">
+                      {pkg.tracksQuantity ? `${pkg.availableQuantity} available` : 'On-demand load'} ·{' '}
+                      {pkg.status}
+                    </span>
+                  </div>
+                  <div className="text-right">
+                    <span className="font-semibold text-slate-900 font-mono block">
+                      Rs {pkg.defaultSellingPrice.toLocaleString()}
+                    </span>
+                    {canManage && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPurProviderId(selectedProviderDetail.id);
+                          setPurPkgId(pkg.id);
+                          setPurchaseMode('PACKAGE');
+                          setSelectedProviderDetailId(null);
+                          setActiveTab('PURCHASE');
+                        }}
+                        className="text-[10.5px] text-orange-600 font-semibold cursor-pointer"
+                      >
+                        + Add Qty
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Vendor Payable Summary */}
+        {vendorPayableSummary.vendors.length > 0 && (
+          <div className="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-2">
+            <h3 className="text-xs font-semibold text-slate-800">Vendor Payable Summary</h3>
+            <div className="divide-y divide-slate-100">
+              {vendorPayableSummary.vendors.map((v) => (
+                <div
+                  key={v.vendorId}
+                  className="py-1.5 flex items-center justify-between text-xs"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedVendorId(v.vendorId);
+                      setSelectedProviderDetailId(null);
+                      setActiveTab('VENDORS');
+                    }}
+                    className="font-semibold text-orange-700 hover:underline cursor-pointer text-left"
+                  >
+                    {v.vendorName}
+                  </button>
+                  <span className="font-mono font-semibold text-amber-700">
+                    Rs {v.attributablePayable.toLocaleString()}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Recent Purchases */}
+        <div className="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-2">
+          <h3 className="text-xs font-semibold text-slate-800">Recent Purchases</h3>
+          {recentPurchases.length === 0 ? (
+            <p className="text-xs text-slate-400 py-1">No recent purchases.</p>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {recentPurchases.map((p) => (
+                <div key={p.id} className="py-1.5 flex items-center justify-between text-xs">
+                  <div>
+                    <span className="font-semibold text-slate-800 block">
+                      {p.purchaseNo} · {p.vendorName}
+                    </span>
+                    <span className="text-[10px] text-slate-400">
+                      {new Date(p.timestamp).toLocaleDateString()} · Cost Rs {p.purchaseCost.toLocaleString()}
+                    </span>
+                  </div>
+                  <span className="font-mono font-semibold text-emerald-700">
+                    {p.purchaseType === 'PACKAGE'
+                      ? `+${p.packageQuantity} units`
+                      : `Rs ${p.faceValue.toLocaleString()}`}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Recent Transactions */}
+        <div className="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-2">
+          <h3 className="text-xs font-semibold text-slate-800">Recent Transactions</h3>
+          {recentTxns.length === 0 ? (
+            <p className="text-xs text-slate-400 py-1">No recent transactions.</p>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {recentTxns.map((t) => (
+                <div key={t.id} className="py-1.5 flex items-center justify-between text-xs">
+                  <div>
+                    <span className="font-semibold text-slate-800 block">
+                      {t.customerMobile} ·{' '}
+                      {t.saleType === 'PACKAGE' ? t.packageName || 'Package' : 'Normal Load'}
+                    </span>
+                    <span className="text-[10px] text-slate-400">
+                      {new Date(t.postedAt || t.createdAt).toLocaleDateString()} · {t.userName}
+                    </span>
+                  </div>
+                  <span className="font-mono font-semibold text-slate-900">
+                    Rs {t.customerCharged.toLocaleString()}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
     );
-    if (!res.success) {
-      toast.error(res.error || 'Failed to create vendor.');
-      return;
-    }
-    toast.success(`Vendor "${res.vendor?.vendorName}" added.`);
-    setNewVendorName('');
-    setNewVendorPhone('');
-  };
-
-  const handlePayVendor = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isSuperAdmin && currentBranchId === 'ALL') {
-      toast.error('Select a specific branch before paying a vendor.');
-      return;
-    }
-    const res = loadVendorLedgerMockService.recordVendorPayment({
-      branchId: actionBranchId,
-      vendorId: payVendorId,
-      paymentAccountId: payVendorAccId,
-      amount: Number(payVendorAmount),
-      actorUserId,
-    });
-    if (!res.success) {
-      toast.error(res.error || 'Vendor payment failed.');
-      return;
-    }
-    toast.success(`Vendor payment ${res.payment?.paymentNo} recorded.`);
-    setPayVendorAmount('');
-  };
-
-  const handleVendorReturn = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isSuperAdmin && currentBranchId === 'ALL') {
-      toast.error('Select a specific branch before returning load.');
-      return;
-    }
-    const res = loadVendorLedgerMockService.recordVendorReturn({
-      branchId: actionBranchId,
-      vendorId: retVendorId,
-      providerId: retProviderId,
-      returnedFaceValue: Number(retFaceValue),
-      reason: retReason || 'Distributor load return',
-      actorUserId,
-    });
-    if (!res.success) {
-      toast.error(res.error || 'Vendor return failed.');
-      return;
-    }
-    toast.success(`Vendor return ${res.vendorReturn?.returnNo} recorded.`);
-    setRetFaceValue('');
-    setRetReason('');
-  };
+  }
 
   return (
-    <div className="space-y-4">
-      {/* 1. Header */}
-      <div className="flex items-center justify-between">
+    <div className="space-y-3.5 pb-6 select-none">
+      {/* Compact Header */}
+      <div className="flex items-start justify-between gap-2">
         <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-lg font-semibold text-slate-900 leading-tight">Easy Load Management</h2>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-900 border border-amber-200">
-              No Tax
-            </span>
-          </div>
+          <h2 className="text-lg font-semibold text-slate-900 leading-tight">Easy Load</h2>
           <p className="text-xs text-slate-500">
-            Providers, packages, branch load wallets, top-up purchases & vendor payables
+            Providers, load purchases, packages &amp; vendor payables
           </p>
         </div>
+        <span className="px-2.5 py-1 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-900 border border-amber-200 shrink-0">
+          Margin Model · No Tax
+        </span>
       </div>
 
-      {/* 2. Top Summary KPI Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-        <div className="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-1">
-          <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block">
-            Load Volume (Non-Rev)
+      {/* Strictly Minimal 2-Card Summary (Total Available Load + Vendor Payable) */}
+      <div className="grid grid-cols-2 gap-2">
+        <div className="p-3 rounded-xl bg-white border border-slate-200/90 shadow-2xs">
+          <span className="text-[10px] font-semibold text-slate-500 uppercase block">
+            Total Available Load
           </span>
-          <CurrencyText amount={totalVolume} size="md" className="font-semibold text-slate-900" />
-          <span className="text-[10px] text-slate-400 block">{transactions.length} sales</span>
+          <CurrencyText amount={totalLoadBalance} size="md" className="font-semibold text-slate-900" />
+          <span className="text-[10px] text-slate-400 block mt-0.5">
+            Separate from Cash &amp; Bank
+          </span>
         </div>
 
-        <div className="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-1">
-          <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block">
-            Easy Load Margin Profit
-          </span>
-          <CurrencyText amount={totalMarginProfit} size="md" className="font-semibold text-emerald-700" />
-          <span className="text-[10px] text-emerald-600 block">Selling - Cost Basis</span>
-        </div>
-
-        <div className="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-1">
-          <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block">
+        <div className="p-3 rounded-xl bg-white border border-slate-200/90 shadow-2xs">
+          <span className="text-[10px] font-semibold text-slate-500 uppercase block">
             Vendor Payable
           </span>
-          <CurrencyText amount={totalVendorPayables} size="md" className="font-semibold text-rose-700" />
-          <span className="text-[10px] text-slate-500 block">{vendors.length} vendors</span>
-        </div>
-
-        <div className="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-1">
-          <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block">
-            Reversals Pending
+          <CurrencyText amount={totalVendorPayables} size="md" className="font-semibold text-amber-700" />
+          <span className="text-[10px] text-slate-400 block mt-0.5">
+            {vendors.length} vendor(s) · Not expense
           </span>
-          <span className="text-base font-semibold text-amber-700 font-mono block">
-            {pendingReversals.length}
-          </span>
-          <span className="text-[10px] text-slate-400 block">Internal corrections</span>
         </div>
       </div>
 
-      {/* 3. Navigation Pills (horizontal scroll with hidden scrollbar) */}
-      <div className="flex gap-1.5 overflow-x-auto no-scrollbar bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs">
-        {(
-          [
-            { id: 'TRANSACTIONS', label: `History (${transactions.length})` },
-            { id: 'PURCHASE', label: `Top-Up Purchase (${purchases.length})` },
-            { id: 'VENDORS', label: `Vendors & Pay (${vendors.length})` },
-            { id: 'WALLETS', label: `Balances (${loadAccounts.length})` },
-            { id: 'PACKAGES', label: `Packages (${packages.length})` },
-            { id: 'PROVIDERS', label: `Providers (${providers.length})` },
-            { id: 'REVERSALS', label: `Returns (${pendingReversals.length})` },
-          ] as Array<{ id: ManagementEasyLoadTab; label: string }>
-        ).map((tab) => (
+      {/* 5 Clean Mobile-First Tabs */}
+      <div className="flex gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs overflow-x-auto no-scrollbar">
+        {tabs.map((tab) => (
           <button
             key={tab.id}
             type="button"
             onClick={() => setActiveTab(tab.id)}
             className={cn(
-              'px-3 py-1.5 rounded-lg font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0',
+              'px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap transition-all cursor-pointer shrink-0',
               activeTab === tab.id
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -453,300 +927,1023 @@ export const ManagementEasyLoadScreen: React.FC = () => {
       </div>
 
       {/* ========================================================================= */}
-      {/* TAB 1: TRANSACTIONS HISTORY */}
+      {/* TAB 1: PROVIDERS & BRANCH LOAD ACCOUNTS                                   */}
       {/* ========================================================================= */}
-      {activeTab === 'TRANSACTIONS' && (
+      {activeTab === 'PROVIDERS' && (
         <div className="space-y-3">
-          <div className="relative">
-            <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search by customer mobile, package, ref, or staff..."
-              className="w-full h-9 pl-8 pr-3 rounded-xl border border-slate-300 text-xs bg-white focus:outline-hidden focus:border-orange-500"
-            />
-          </div>
-
-          <div className="space-y-2">
-            {filteredTransactions.map((t) => {
-              const isReversed = t.reversalStatus === 'REVERSED';
-              return (
-                <div
-                  key={t.id}
-                  className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-2"
-                >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <span className="h-8 w-8 rounded-xl bg-amber-50 text-amber-700 border border-amber-200 flex items-center justify-center font-semibold text-xs">
-                        <Zap className="h-4 w-4" />
-                      </span>
-                      <div>
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-semibold text-xs text-slate-900">{t.providerName}</span>
-                          {t.saleType === 'PACKAGE' && (
-                            <span className="px-1.5 py-0.5 rounded bg-orange-50 text-orange-700 border border-orange-200 text-[9px] font-semibold">
-                              {t.packageName || 'PACKAGE'}
-                            </span>
-                          )}
-                          <span className="font-mono text-xs font-semibold text-slate-700">
-                            {t.customerMobile}
-                          </span>
-                        </div>
-                        <p className="text-[10px] text-slate-400 font-mono">
-                          {t.transactionNo} · {t.customerName || 'Walk-In'} · {t.userName}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="text-right">
-                      <CurrencyText
-                        amount={t.customerCharged}
-                        size="sm"
-                        className={cn(
-                          'font-semibold',
-                          isReversed ? 'line-through text-slate-400' : 'text-slate-900'
-                        )}
-                      />
-                      <span className="text-[10px] text-emerald-700 block font-semibold">
-                        Margin: Rs {(t.marginProfit ?? t.serviceFee).toLocaleString()}
-                      </span>
-                      {(t.outstandingAmount || 0) > 0 && (
-                        <span className="text-[10px] text-rose-600 block font-semibold">
-                          Due: Rs {t.outstandingAmount.toLocaleString()}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between pt-1 border-t border-slate-100 text-[11px]">
-                    <span className="text-slate-500 font-mono text-[10px]">
-                      Face: Rs {t.faceValue.toLocaleString()} · Ref: {t.officialReference}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedTxn(t)}
-                      className="text-[10px] text-slate-600 hover:text-slate-900 font-semibold cursor-pointer"
-                    >
-                      View Details
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* ========================================================================= */}
-      {/* TAB 2: LOAD PURCHASE / TOP-UP */}
-      {/* ========================================================================= */}
-      {activeTab === 'PURCHASE' && (
-        <div className="space-y-4">
-          <form
-            onSubmit={handleRecordPurchase}
-            className="p-4 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-3"
-          >
-            <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
-              <Plus className="h-4 w-4 text-orange-600" />
-              Record Load Purchase / Top-Up (Branch {actionBranchId})
-            </h3>
-            <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 text-[11px] flex flex-wrap items-center justify-between gap-2">
-              <span className="text-slate-600">
-                Entered / Paid By: <strong className="text-slate-900">{session?.user.fullName || 'Authorized User'}</strong> ({session?.user.role})
-              </span>
-              <span className="text-slate-600 tabular-nums">
-                Vendor Payable:{' '}
-                <strong className="text-amber-700">
-                  Rs {Math.max(0, (Number(purCost) || 0) - (purPaid.trim() === '' ? (Number(purCost) || 0) : (Number(purPaid) || 0))).toLocaleString()}
-                </strong>
-              </span>
+          {canManage && (
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setProviderFormMode((m) => (m === 'ADD_PROVIDER' ? 'NONE' : 'ADD_PROVIDER'))
+                }
+                className="px-3.5 h-9 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Add Provider</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setProviderFormMode((m) => (m === 'OPENING_WALLET' ? 'NONE' : 'OPENING_WALLET'))
+                }
+                className="px-3.5 h-9 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Wallet className="h-3.5 w-3.5 text-orange-600" />
+                <span>Setup Branch Load Account</span>
+              </button>
             </div>
-            <div className="grid grid-cols-2 gap-2.5 text-xs">
-              <div>
-                <label className="font-semibold text-slate-700 block mb-1">Easy Load Vendor</label>
-                <select
-                  value={purVendorId}
-                  onChange={(e) => setPurVendorId(e.target.value)}
-                  className="w-full h-10 px-2.5 rounded-xl border border-slate-300 bg-white"
+          )}
+
+          {providerFormMode === 'ADD_PROVIDER' && canManage && (
+            <form
+              onSubmit={handleAddProvider}
+              className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-2 text-xs"
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-900">New Telecom / Load Provider</span>
+                <button
+                  type="button"
+                  onClick={() => setProviderFormMode('NONE')}
+                  className="text-slate-400 hover:text-slate-700 cursor-pointer"
                 >
-                  {vendors
-                    .filter((v) => v.status === 'ACTIVE')
-                    .map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.vendorName}
-                      </option>
-                    ))}
-                </select>
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-              <div>
-                <label className="font-semibold text-slate-700 block mb-1">Network Provider</label>
-                <select
-                  value={purProviderId}
-                  onChange={(e) => setPurProviderId(e.target.value)}
-                  className="w-full h-10 px-2.5 rounded-xl border border-slate-300 bg-white"
-                >
-                  {providers
-                    .filter((p) => p.status === 'ACTIVE')
-                    .map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                </select>
-              </div>
-              <div>
-                <label className="font-semibold text-slate-700 block mb-1">Face Value Added (Rs)</label>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <input
-                  type="number"
+                  type="text"
                   required
-                  min={1}
-                  value={purFaceValue}
-                  onChange={(e) => setPurFaceValue(e.target.value)}
-                  placeholder="100000"
-                  className="w-full h-10 px-2.5 rounded-xl border border-slate-300"
+                  value={newProvName}
+                  onChange={(e) => setNewProvName(e.target.value)}
+                  placeholder="Provider Name (e.g. Ufone, Jazz, SCOM)"
+                  className="h-9 px-2.5 rounded-xl border border-slate-300"
                 />
-              </div>
-              <div>
-                <label className="font-semibold text-slate-700 block mb-1">Purchase Cost (Rs)</label>
                 <input
-                  type="number"
-                  required
-                  min={1}
-                  value={purCost}
-                  onChange={(e) => setPurCost(e.target.value)}
-                  placeholder="98000"
-                  className="w-full h-10 px-2.5 rounded-xl border border-slate-300"
+                  type="text"
+                  value={newProvCode}
+                  onChange={(e) => setNewProvCode(e.target.value)}
+                  placeholder="Code (optional)"
+                  className="h-9 px-2.5 rounded-xl border border-slate-300 font-mono"
                 />
-              </div>
-              <div>
-                <label className="font-semibold text-slate-700 block mb-1">Paid Now (0 = Credit)</label>
                 <input
-                  type="number"
-                  min={0}
-                  value={purPaid}
-                  onChange={(e) => setPurPaid(e.target.value)}
-                  placeholder={purCost || '98000'}
-                  className="w-full h-10 px-2.5 rounded-xl border border-slate-300"
+                  type="text"
+                  value={newProvNotes}
+                  onChange={(e) => setNewProvNotes(e.target.value)}
+                  placeholder="Optional Notes"
+                  className="h-9 px-2.5 rounded-xl border border-slate-300"
                 />
               </div>
-              <div>
-                <label className="font-semibold text-slate-700 block mb-1">Payment Source Account</label>
+              <button
+                type="submit"
+                className="px-4 h-9 rounded-xl bg-orange-500 text-white font-semibold cursor-pointer"
+              >
+                Save Provider
+              </button>
+            </form>
+          )}
+
+          {providerFormMode === 'OPENING_WALLET' && canManage && (
+            <form
+              onSubmit={handleInitializeOpeningLoad}
+              className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-2.5 text-xs"
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-900">
+                  Setup Branch Load Account (Branch {actionBranchId || 'Select'})
+                </span>
+                <span className="text-[10px] text-slate-500">Opening balance set once</span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                 <select
-                  value={purPayAccId}
-                  onChange={(e) => setPurPayAccId(e.target.value)}
-                  className="w-full h-10 px-2.5 rounded-xl border border-slate-300 bg-white"
+                  value={openingProviderId}
+                  onChange={(e) => setOpeningProviderId(e.target.value)}
+                  className="h-9 px-2 rounded-xl border border-slate-300 bg-white col-span-2 sm:col-span-1"
                 >
-                  {payAccounts.map((acc) => (
-                    <option key={acc.id} value={acc.id}>
-                      {acc.name} [{acc.custodyTier || acc.type}] (Rs {acc.currentBalance.toLocaleString()})
+                  <option value="">-- Provider --</option>
+                  {providers.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
                     </option>
                   ))}
                 </select>
+                <input
+                  type="number"
+                  required
+                  min={0}
+                  value={openingLoadAmount}
+                  onChange={(e) => setOpeningLoadAmount(e.target.value)}
+                  placeholder="Opening Face (Rs)"
+                  className="h-9 px-2.5 rounded-xl border border-slate-300"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  value={openingCostAmount}
+                  onChange={(e) => setOpeningCostAmount(e.target.value)}
+                  placeholder="Cost Value (optional)"
+                  className="h-9 px-2.5 rounded-xl border border-slate-300"
+                />
+                <input
+                  type="date"
+                  value={openingDate}
+                  onChange={(e) => setOpeningDate(e.target.value)}
+                  className="h-9 px-2 rounded-xl border border-slate-300"
+                />
+                <select
+                  value={openingStatus}
+                  onChange={(e) => setOpeningStatus(e.target.value as 'ACTIVE' | 'INACTIVE')}
+                  className="h-9 px-2 rounded-xl border border-slate-300 bg-white"
+                >
+                  <option value="ACTIVE">ACTIVE</option>
+                  <option value="INACTIVE">INACTIVE</option>
+                </select>
               </div>
+              <button
+                type="submit"
+                className="px-4 h-9 rounded-xl bg-orange-500 text-white font-semibold cursor-pointer"
+              >
+                Create Branch Load Account
+              </button>
+            </form>
+          )}
+
+          {providers.length === 0 ? (
+            <div className="p-8 rounded-xl bg-white border border-slate-200/90 text-center text-xs text-slate-500">
+              <Radio className="h-8 w-8 text-slate-300 mx-auto mb-2" />
+              <p className="font-semibold text-slate-700">No Easy Load providers yet</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Add providers (e.g. Ufone, Jazz, Zong, Telenor) to configure branch load accounts.
+              </p>
             </div>
-            <input
-              type="text"
-              value={purRef}
-              onChange={(e) => setPurRef(e.target.value)}
-              placeholder="Optional vendor invoice / transfer ref..."
-              className="w-full h-9 px-3 rounded-xl border border-slate-300 text-xs"
-            />
-            <button
-              type="submit"
-              className="w-full h-10 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold text-xs cursor-pointer"
+          ) : (
+            <div className="space-y-2.5">
+              {providers.map((p) => {
+                const provAccounts = loadAccounts.filter((a) => a.providerId === p.id);
+                const easyLoadBalance = provAccounts.reduce((s, a) => s + a.currentBalance, 0);
+                const pkgSummary = loadPackageMockService.getProviderPackageSummary(
+                  p.id,
+                  branchFilter
+                );
+                const activePkgs = pkgSummary.packages.filter((item) => item.status === 'ACTIVE');
+                const previewItems = activePkgs.slice(0, 3);
+                const extraPkgCount = Math.max(0, activePkgs.length - previewItems.length);
+                const vendorPayableSummary =
+                  loadVendorLedgerMockService.getProviderRelatedVendorPayable(p.id, branchFilter);
+
+                return (
+                  <div
+                    key={p.id}
+                    onClick={() => setSelectedProviderDetailId(p.id)}
+                    className="p-3.5 rounded-xl bg-white border border-slate-200/90 hover:border-slate-300 shadow-2xs space-y-2 text-xs cursor-pointer transition-colors"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <h4 className="text-sm font-semibold text-slate-900 truncate">{p.name}</h4>
+                          <span
+                            className={cn(
+                              'text-[9px] font-semibold px-1.5 py-0.5 rounded',
+                              p.status === 'ACTIVE'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-slate-100 text-slate-600'
+                            )}
+                          >
+                            {p.status}
+                          </span>
+                        </div>
+                        <p className="text-[10.5px] text-slate-500 mt-0.5">
+                          {branchFilter === 'ALL' ? 'All Branches' : branchNameFor(branchFilter)}
+                        </p>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <span className="text-[10px] text-slate-400 block">Easy Load Balance</span>
+                        <CurrencyText
+                          amount={easyLoadBalance}
+                          size="sm"
+                          className="font-semibold text-emerald-700"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Compact Operational Counts: Packages, Units Available & Vendor Payable */}
+                    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[11px] pt-1 border-t border-slate-100">
+                      <div className="flex items-center gap-3 flex-wrap">
+                        <span className="text-slate-600">
+                          Packages: <strong className="text-slate-900">{pkgSummary.activeCount} Active</strong>
+                        </span>
+                        <span className="text-slate-600">
+                          Units Available:{' '}
+                          <strong className="text-slate-900">{pkgSummary.totalAvailableUnits}</strong>
+                        </span>
+                      </div>
+                      {vendorPayableSummary.totalPayable > 0 && (
+                        <span className="text-amber-700 font-semibold font-mono">
+                          Vendor Payable: Rs {vendorPayableSummary.totalPayable.toLocaleString()}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Concise Package Availability Preview */}
+                    {previewItems.length > 0 ? (
+                      <p className="text-[10.5px] text-slate-500 leading-snug">
+                        {previewItems
+                          .map((item) =>
+                            item.tracksQuantity
+                              ? `${item.packageName}: ${item.availableQuantity}`
+                              : `${item.packageName}: On-Demand`
+                          )
+                          .join(' · ')}
+                        {extraPkgCount > 0 ? ` · +${extraPkgCount} more packages` : ''}
+                      </p>
+                    ) : (
+                      <p className="text-[10.5px] text-slate-400">
+                        Packages: 0 · Units Available: 0
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-100 text-[11px]">
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedProviderDetailId(p.id);
+                          }}
+                          className="font-semibold text-slate-700 hover:text-slate-900 cursor-pointer"
+                        >
+                          View
+                        </button>
+                        {canManage && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPurProviderId(p.id);
+                              setPurchaseMode('LOAD');
+                              setActiveTab('PURCHASE');
+                            }}
+                            className="font-semibold text-orange-600 hover:text-orange-700 cursor-pointer"
+                          >
+                            + Purchase / Refill
+                          </button>
+                        )}
+                      </div>
+                      {canManage && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            loadProviderMockService.toggleProviderStatus(p.id, {
+                              actorUserId,
+                              actorRole: session?.user.role,
+                            });
+                          }}
+                          className="text-slate-500 hover:text-slate-800 font-semibold cursor-pointer"
+                        >
+                          {p.status === 'ACTIVE' ? 'Deactivate' : 'Activate'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* TAB 2: PURCHASES (LOAD REFILL & PACKAGE UNITS)                            */}
+      {/* ========================================================================= */}
+      {activeTab === 'PURCHASE' && (
+        <div className="space-y-3.5">
+          {canManage && (
+            <form
+              onSubmit={handleRecordPurchase}
+              className="p-4 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-3 text-xs"
             >
-              Post Load Top-Up Purchase
-            </button>
-          </form>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                  <Plus className="h-4 w-4 text-orange-600" />
+                  <span>Record Load Purchase / Top-Up ({actionBranchId || 'Select Branch'})</span>
+                </h3>
+                <div className="flex bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setPurchaseMode('LOAD')}
+                    className={cn(
+                      'px-2.5 py-1 rounded-md font-semibold cursor-pointer',
+                      purchaseMode === 'LOAD' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+                    )}
+                  >
+                    Load Refill
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPurchaseMode('PACKAGE')}
+                    className={cn(
+                      'px-2.5 py-1 rounded-md font-semibold cursor-pointer',
+                      purchaseMode === 'PACKAGE' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+                    )}
+                  >
+                    Package Units
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">Provider</label>
+                  <select
+                    value={purProviderId}
+                    onChange={(e) => {
+                      setPurProviderId(e.target.value);
+                      setPurPkgId('');
+                    }}
+                    className="w-full h-9 px-2.5 rounded-xl border border-slate-300 bg-white"
+                  >
+                    <option value="">-- Select Provider --</option>
+                    {providers
+                      .filter((p) => p.status === 'ACTIVE')
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">Easy Load Vendor</label>
+                  <select
+                    value={purVendorId}
+                    onChange={(e) => setPurVendorId(e.target.value)}
+                    className="w-full h-9 px-2.5 rounded-xl border border-slate-300 bg-white"
+                  >
+                    <option value="">-- Select Vendor --</option>
+                    {vendors
+                      .filter((v) => v.status === 'ACTIVE')
+                      .map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.vendorName}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+
+                {purchaseMode === 'LOAD' ? (
+                  <>
+                    <div>
+                      <label className="font-semibold text-slate-700 block mb-1">
+                        Face Value Added (Rs)
+                      </label>
+                      <input
+                        type="number"
+                        required
+                        min={1}
+                        value={purFaceValue}
+                        onChange={(e) => setPurFaceValue(e.target.value)}
+                        placeholder="100000"
+                        className="w-full h-9 px-2.5 rounded-xl border border-slate-300"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-semibold text-slate-700 block mb-1">
+                        Actual Purchase Cost (Rs)
+                      </label>
+                      <input
+                        type="number"
+                        required
+                        min={1}
+                        value={purCost}
+                        onChange={(e) => setPurCost(e.target.value)}
+                        placeholder="98000"
+                        className="w-full h-9 px-2.5 rounded-xl border border-slate-300"
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div>
+                      <label className="font-semibold text-slate-700 block mb-1">Package</label>
+                      <select
+                        value={purPkgId}
+                        onChange={(e) => {
+                          setPurPkgId(e.target.value);
+                          const match = packages.find((p) => p.id === e.target.value);
+                          if (match?.purchaseCost) setPurPkgUnitCost(String(match.purchaseCost));
+                        }}
+                        required
+                        className="w-full h-9 px-2.5 rounded-xl border border-slate-300 bg-white"
+                      >
+                        <option value="">-- Select Package --</option>
+                        {providerFilteredPackages.map((pkg) => (
+                          <option key={pkg.id} value={pkg.id}>
+                            {pkg.packageName} (Sale Rs {pkg.defaultSellingPrice})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="font-semibold text-slate-700 block mb-1">Qty</label>
+                        <input
+                          type="number"
+                          required
+                          min={1}
+                          value={purPkgQty}
+                          onChange={(e) => setPurPkgQty(e.target.value)}
+                          placeholder="10"
+                          className="w-full h-9 px-2.5 rounded-xl border border-slate-300"
+                        />
+                      </div>
+                      <div>
+                        <label className="font-semibold text-slate-700 block mb-1">
+                          Cost / Unit
+                        </label>
+                        <input
+                          type="number"
+                          required
+                          min={1}
+                          value={purPkgUnitCost}
+                          onChange={(e) => setPurPkgUnitCost(e.target.value)}
+                          placeholder="950"
+                          className="w-full h-9 px-2.5 rounded-xl border border-slate-300"
+                        />
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    Paid Amount (0 = Credit)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={purPaid}
+                    onChange={(e) => setPurPaid(e.target.value)}
+                    placeholder={purchaseMode === 'LOAD' ? purCost || '98000' : String(pkgTotalCostPreview)}
+                    className="w-full h-9 px-2.5 rounded-xl border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">Payment Source</label>
+                  <select
+                    value={purPayAccId}
+                    onChange={(e) => setPurPayAccId(e.target.value)}
+                    className="w-full h-9 px-2.5 rounded-xl border border-slate-300 bg-white"
+                  >
+                    {payAccounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name} (Rs {acc.currentBalance.toLocaleString()})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                <span className="text-slate-600">
+                  {purchaseMode === 'PACKAGE' ? `Total Cost: Rs ${pkgTotalCostPreview.toLocaleString()} · ` : ''}
+                  Purchase ≠ Operating Expense
+                </span>
+                <span className="text-slate-700 tabular-nums">
+                  Remaining Vendor Payable (from Cost):{' '}
+                  <strong className="text-amber-700">
+                    Rs {(purchaseMode === 'LOAD' ? loadPurchasePayablePreview : pkgPayablePreview).toLocaleString()}
+                  </strong>
+                </span>
+              </div>
+
+              <input
+                type="text"
+                value={purRef}
+                onChange={(e) => setPurRef(e.target.value)}
+                placeholder="Optional vendor invoice / transfer ref..."
+                className="w-full h-9 px-3 rounded-xl border border-slate-300"
+              />
+              <button
+                type="submit"
+                className="w-full h-10 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold cursor-pointer"
+              >
+                {purchaseMode === 'LOAD' ? 'Post Load Refill Purchase' : 'Post Package Purchase'}
+              </button>
+            </form>
+          )}
 
           <div className="space-y-2">
-            {purchases.map((p) => (
-              <div
-                key={p.id}
-                className="p-3.5 rounded-xl bg-white border border-slate-200 flex items-center justify-between text-xs"
-              >
-                <div>
-                  <span className="font-semibold text-slate-900 block">
-                    {p.purchaseNo} · {p.providerName} ({p.vendorName})
-                  </span>
-                  <span className="text-[10px] text-slate-500 font-mono block">
-                    Cost Factor: {p.unitCostFactor.toFixed(4)} · Paid Rs {p.paidAmount.toLocaleString()} · Payable Rs{' '}
-                    {p.creditPayable.toLocaleString()}
-                  </span>
-                  <span className="text-[10px] text-slate-500 block mt-0.5">
-                    Entered By: <strong className="text-slate-700">{p.actorUserName}</strong> · Payment Source:{' '}
-                    <strong className="text-slate-700">{p.paymentAccountName || 'Credit (No Upfront Payment)'}</strong>
-                  </span>
-                </div>
-                <CurrencyText amount={p.faceValue} size="sm" className="font-semibold text-emerald-700" />
+            {purchases.length === 0 ? (
+              <div className="p-6 rounded-xl bg-white border border-slate-200 text-center text-xs text-slate-500">
+                No Easy Load or Package purchases recorded yet.
               </div>
-            ))}
+            ) : (
+              purchases.map((p) => (
+                <div
+                  key={p.id}
+                  className="p-3.5 rounded-xl bg-white border border-slate-200 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <span className="font-semibold text-slate-900 block">
+                      {p.purchaseNo} · {p.providerName} ({p.vendorName})
+                      {p.purchaseType === 'PACKAGE' && p.packageName
+                        ? ` · ${p.packageName} ×${p.packageQuantity || 1}`
+                        : ''}
+                    </span>
+                    <span className="text-[10.5px] text-slate-500 font-mono block">
+                      Cost Rs {p.purchaseCost.toLocaleString()} · Paid Rs {p.paidAmount.toLocaleString()} · Payable Rs{' '}
+                      {p.creditPayable.toLocaleString()}
+                    </span>
+                    <span className="text-[10px] text-slate-400 block mt-0.5">
+                      {new Date(p.timestamp).toLocaleString()} · {p.actorUserName} · {p.branchName}
+                    </span>
+                  </div>
+                  <div className="text-right shrink-0">
+                    {p.purchaseType === 'PACKAGE' ? (
+                      <span className="font-semibold text-emerald-700 block">
+                        +{p.packageQuantity} units
+                      </span>
+                    ) : (
+                      <CurrencyText amount={p.faceValue} size="sm" className="font-semibold text-emerald-700 block" />
+                    )}
+                    <span className="text-[10px] text-slate-400">
+                      {p.paymentAccountName || 'Credit'}
+                    </span>
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         </div>
       )}
 
       {/* ========================================================================= */}
-      {/* TAB 3: VENDORS, LEDGER & PAYMENT */}
+      {/* TAB 3: PACKAGES                                                           */}
       {/* ========================================================================= */}
-      {activeTab === 'VENDORS' && (
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      {activeTab === 'PACKAGES' && (
+        <div className="space-y-3">
+          {canManage && (
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-slate-500">Controlled package stock &amp; pricing</span>
+              <button
+                type="button"
+                onClick={() => setShowAddPkgForm((v) => !v)}
+                className="px-3.5 h-9 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Add Package</span>
+              </button>
+            </div>
+          )}
+
+          {showAddPkgForm && canManage && (
             <form
-              onSubmit={handleCreateVendor}
-              className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-2.5 text-xs"
+              onSubmit={handleAddPackage}
+              className="p-4 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-2.5 text-xs"
             >
               <h4 className="font-semibold text-slate-900 flex items-center gap-1.5">
-                <Users className="h-3.5 w-3.5 text-orange-600" />
-                Add Easy Load Vendor
+                <Package className="h-4 w-4 text-orange-600" />
+                <span>Create Package</span>
               </h4>
-              <input
-                type="text"
-                required
-                value={newVendorName}
-                onChange={(e) => setNewVendorName(e.target.value)}
-                placeholder="Vendor Name"
-                className="w-full h-9 px-2.5 rounded-xl border border-slate-300"
-              />
-              <input
-                type="text"
-                required
-                value={newVendorPhone}
-                onChange={(e) => setNewVendorPhone(e.target.value)}
-                placeholder="03001234567"
-                className="w-full h-9 px-2.5 rounded-xl border border-slate-300"
-              />
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                <select
+                  value={pkgProviderId}
+                  onChange={(e) => setPkgProviderId(e.target.value)}
+                  className="h-9 px-2 rounded-xl border border-slate-300 bg-white"
+                >
+                  {providers.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  required
+                  value={pkgName}
+                  onChange={(e) => setPkgName(e.target.value)}
+                  placeholder="Package Name"
+                  className="h-9 px-2.5 rounded-xl border border-slate-300"
+                />
+                <select
+                  value={pkgType}
+                  onChange={(e) => setPkgType(e.target.value as LoadPackageType)}
+                  className="h-9 px-2 rounded-xl border border-slate-300 bg-white"
+                >
+                  <option value="HYBRID">HYBRID</option>
+                  <option value="DATA">DATA</option>
+                  <option value="CALL">CALL</option>
+                  <option value="SMS">SMS</option>
+                  <option value="OTHER">OTHER</option>
+                </select>
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  value={pkgFaceValue}
+                  onChange={(e) => setPkgFaceValue(e.target.value)}
+                  placeholder="Face Value (Rs)"
+                  className="h-9 px-2.5 rounded-xl border border-slate-300"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  value={pkgPurchaseCost}
+                  onChange={(e) => setPkgPurchaseCost(e.target.value)}
+                  placeholder="Purchase / Cost Value"
+                  className="h-9 px-2.5 rounded-xl border border-slate-300"
+                />
+                <input
+                  type="number"
+                  required
+                  min={0}
+                  value={pkgSellPrice}
+                  onChange={(e) => setPkgSellPrice(e.target.value)}
+                  placeholder="Customer Sale Price"
+                  className="h-9 px-2.5 rounded-xl border border-slate-300"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  value={pkgOpeningQty}
+                  onChange={(e) => setPkgOpeningQty(e.target.value)}
+                  placeholder="Opening Qty (optional)"
+                  className="h-9 px-2.5 rounded-xl border border-slate-300"
+                />
+                <input
+                  type="text"
+                  value={pkgCode}
+                  onChange={(e) => setPkgCode(e.target.value)}
+                  placeholder="Code (optional)"
+                  className="h-9 px-2.5 rounded-xl border border-slate-300 col-span-1 sm:col-span-2"
+                />
+              </div>
               <button
                 type="submit"
-                className="w-full h-10 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold cursor-pointer shadow-2xs"
+                className="px-4 h-9 rounded-xl bg-orange-500 text-white font-semibold cursor-pointer"
+              >
+                Save Package
+              </button>
+            </form>
+          )}
+
+          {packages.length === 0 ? (
+            <div className="p-8 rounded-xl bg-white border border-slate-200/90 text-center text-xs text-slate-500">
+              <Package className="h-8 w-8 text-slate-300 mx-auto mb-2" />
+              <p className="font-semibold text-slate-700">No Easy Load packages yet</p>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {packages.map((pkg) => {
+                const availQty = loadPackageMockService.getAvailableQuantity(pkg.id, branchFilter);
+                const recon = loadPackageMockService.getPackageStockReconciliation(
+                  pkg.id,
+                  branchFilter
+                );
+                return (
+                  <div
+                    key={pkg.id}
+                    className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-2 text-xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-semibold text-slate-900">
+                            {pkg.packageName} ({pkg.providerName})
+                          </span>
+                          {pkg.tracksQuantity ? (
+                            <span
+                              className={cn(
+                                'px-2 py-0.5 rounded-full text-[10px] font-semibold',
+                                (availQty ?? 0) > 0
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-rose-100 text-rose-800'
+                              )}
+                            >
+                              Available Qty: {availQty ?? 0}
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600">
+                              On-Demand Load
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[10.5px] text-slate-500 font-mono block mt-0.5">
+                          {pkg.packageCode} · Cost Rs {(pkg.purchaseCost ?? pkg.faceValue).toLocaleString()} · Sale Rs{' '}
+                          {pkg.defaultSellingPrice.toLocaleString()}
+                        </span>
+                      </div>
+                      {canManage && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            loadPackageMockService.togglePackageStatus(pkg.id, {
+                              actorUserId,
+                              actorRole: session?.user.role,
+                            })
+                          }
+                          className="text-xs text-orange-600 font-semibold cursor-pointer shrink-0"
+                        >
+                          {pkg.status === 'ACTIVE' ? 'Deactivate' : 'Activate'}
+                        </button>
+                      )}
+                    </div>
+
+                    {pkg.tracksQuantity && (
+                      <div className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200/80 text-[10px] font-mono text-slate-600">
+                        Opening {recon.openingQty} + Purchased {recon.purchasedQty} - Sold{' '}
+                        {recon.soldQty} +/- Adj {recon.adjustmentQty + recon.returnedQty} ={' '}
+                        <strong className="text-slate-900">{recon.actualAvailableQty} Available</strong>
+                      </div>
+                    )}
+
+                    {canManage && (
+                      <div className="flex flex-wrap gap-3 pt-1 border-t border-slate-100 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPurProviderId(pkg.providerId);
+                            setPurPkgId(pkg.id);
+                            if (pkg.purchaseCost) setPurPkgUnitCost(String(pkg.purchaseCost));
+                            setPurchaseMode('PACKAGE');
+                            setActiveTab('PURCHASE');
+                          }}
+                          className="font-semibold text-orange-600 hover:text-orange-700 cursor-pointer"
+                        >
+                          + Add Package Qty
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* TAB 4: EASY LOAD TRANSACTIONS                                             */}
+      {/* ========================================================================= */}
+      {activeTab === 'TRANSACTIONS' && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap gap-2">
+            <div className="relative flex-1 min-w-[180px]">
+              <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search mobile, package, ref, or user..."
+                className="w-full h-9 pl-8 pr-3 rounded-xl border border-slate-300 text-xs bg-white focus:outline-hidden focus:border-orange-500"
+              />
+            </div>
+            <select
+              value={txnFilterMode}
+              onChange={(e) => setTxnFilterMode(e.target.value as 'ALL' | 'REVERSALS')}
+              className="h-9 px-2.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700"
+            >
+              <option value="ALL">All Sales ({transactions.length})</option>
+              <option value="REVERSALS">Pending Reversals ({pendingReversals.length})</option>
+            </select>
+          </div>
+
+          {filteredTransactions.length === 0 ? (
+            <div className="p-8 rounded-xl bg-white border border-slate-200/90 text-center text-xs text-slate-500">
+              <Zap className="h-8 w-8 text-slate-300 mx-auto mb-2" />
+              <p className="font-semibold text-slate-700">No Easy Load transactions found</p>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {filteredTransactions.map((t) => {
+                const isReversed = t.reversalStatus === 'REVERSED';
+                const isPendingRev = t.reversalStatus === 'REVERSAL_REQUESTED';
+                return (
+                  <div
+                    key={t.id}
+                    className={cn(
+                      'p-3.5 rounded-xl bg-white border shadow-2xs space-y-2 text-xs',
+                      isPendingRev ? 'border-amber-300' : 'border-slate-200/90'
+                    )}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-semibold text-slate-900">{t.providerName}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[9.5px] font-semibold">
+                            {t.saleType === 'PACKAGE'
+                              ? `${t.packageName || 'PACKAGE'}${
+                                  t.packageQuantity && t.packageQuantity > 1
+                                    ? ` ×${t.packageQuantity}`
+                                    : ''
+                                }`
+                              : 'LOAD'}
+                          </span>
+                          <span className="font-mono font-semibold text-slate-700">
+                            {t.customerMobile}
+                          </span>
+                          {isReversed && (
+                            <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[9px] font-semibold">
+                              REVERSED
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[10.5px] text-slate-500 mt-0.5 font-mono">
+                          {new Date(t.postedAt || t.createdAt).toLocaleString()} · {t.collectionAccountName}
+                        </p>
+                        <p className="text-[10px] text-slate-400">
+                          {t.userName} · {t.branchName} · Ref: {t.officialReference}
+                        </p>
+                      </div>
+
+                      <div className="text-right shrink-0 tabular-nums">
+                        <CurrencyText
+                          amount={t.customerCharged}
+                          size="sm"
+                          className={cn(
+                            'font-semibold',
+                            isReversed ? 'line-through text-slate-400' : 'text-slate-900'
+                          )}
+                        />
+                        <span className="text-[10px] text-slate-500 block">
+                          Cost: Rs {t.costBasisSnapshot.toLocaleString()}
+                        </span>
+                        <span className="text-[10px] text-emerald-700 block font-semibold">
+                          Margin: Rs {(t.marginProfit ?? t.serviceFee).toLocaleString()}
+                        </span>
+                      </div>
+                    </div>
+
+                    {isPendingRev && canManage && (
+                      <div className="p-2 rounded-lg bg-amber-50 text-[11px] text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                        <span>Reversal: {t.reversalReason || 'Operator request'}</span>
+                        <div className="flex gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReviewModalTxn(t);
+                              setReviewAction('REJECT');
+                              setResolutionNotes('');
+                            }}
+                            className="px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-700 font-semibold text-[10.5px] cursor-pointer"
+                          >
+                            Reject
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReviewModalTxn(t);
+                              setReviewAction('APPROVE');
+                              setResolutionNotes('');
+                            }}
+                            className="px-2.5 py-1 rounded bg-red-600 text-white font-semibold text-[10.5px] cursor-pointer"
+                          >
+                            Authorize
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between pt-1 border-t border-slate-100 text-[10px] text-slate-500">
+                      <span className="font-mono">
+                        Face Rs {t.faceValue.toLocaleString()} · {t.transactionNo}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedTxn(t)}
+                        className="text-slate-700 hover:text-slate-900 font-semibold cursor-pointer"
+                      >
+                        View Details
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* TAB 5: EASY LOAD VENDOR LEDGER                                            */}
+      {/* ========================================================================= */}
+      {activeTab === 'VENDORS' && (
+        <div className="space-y-3.5">
+          <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
+            <strong>Provider vs Vendor:</strong> Telecom Providers hold load balances; Vendors are
+            distributors you owe payable to. Vendor payment reduces Cash/Bank and Vendor Payable (
+            <strong>Not Operating Expense</strong>).
+          </div>
+
+          {canManage && (
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setVendorActionMode(vendorActionMode === 'ADD_VENDOR' ? 'NONE' : 'ADD_VENDOR')
+                }
+                className="px-3 h-9 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Users className="h-3.5 w-3.5" />
+                <span>Add Vendor</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setVendorActionMode(vendorActionMode === 'PAY_VENDOR' ? 'NONE' : 'PAY_VENDOR')
+                }
+                className="px-3 h-9 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
+              >
+                <ArrowDownLeft className="h-3.5 w-3.5" />
+                <span>Pay Easy Load Vendor</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setVendorActionMode(vendorActionMode === 'RETURN_LOAD' ? 'NONE' : 'RETURN_LOAD')
+                }
+                className="px-3 h-9 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-semibold text-xs cursor-pointer"
+              >
+                Vendor Return / Credit
+              </button>
+            </div>
+          )}
+
+          {vendorActionMode === 'ADD_VENDOR' && canManage && (
+            <form
+              onSubmit={handleCreateVendor}
+              className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-2 text-xs"
+            >
+              <h4 className="font-semibold text-slate-900">Add Easy Load Vendor</h4>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  required
+                  value={newVendorName}
+                  onChange={(e) => setNewVendorName(e.target.value)}
+                  placeholder="Vendor / Distributor Name"
+                  className="h-9 px-2.5 rounded-xl border border-slate-300"
+                />
+                <input
+                  type="text"
+                  required
+                  value={newVendorPhone}
+                  onChange={(e) => setNewVendorPhone(e.target.value)}
+                  placeholder="Phone (e.g. 03001234567)"
+                  className="h-9 px-2.5 rounded-xl border border-slate-300"
+                />
+                <input
+                  type="text"
+                  value={newVendorAddress}
+                  onChange={(e) => setNewVendorAddress(e.target.value)}
+                  placeholder="Address / Notes (optional)"
+                  className="h-9 px-2.5 rounded-xl border border-slate-300"
+                />
+                <input
+                  type="number"
+                  step="0.01"
+                  value={newVendorOpenBal}
+                  onChange={(e) => setNewVendorOpenBal(e.target.value)}
+                  placeholder="Opening Payable (+ or - Advance, optional)"
+                  className="h-9 px-2.5 rounded-xl border border-slate-300"
+                />
+              </div>
+              <button
+                type="submit"
+                className="px-4 h-9 rounded-xl bg-orange-500 text-white font-semibold cursor-pointer"
               >
                 Create Vendor
               </button>
             </form>
+          )}
 
+          {vendorActionMode === 'PAY_VENDOR' && canManage && (
             <form
               onSubmit={handlePayVendor}
               className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-2.5 text-xs"
             >
-              <h4 className="font-semibold text-slate-900 flex items-center gap-1.5">
-                <ArrowDownLeft className="h-3.5 w-3.5 text-emerald-600" />
+              <h4 className="font-semibold text-slate-900">
                 Pay Easy Load Vendor (Not Operating Expense)
               </h4>
-              <p className="text-[10px] text-slate-500">
-                Paid By: <strong className="text-slate-800">{session?.user.fullName || 'Authorized User'}</strong> ({session?.user.role}) · Select Payment Source below
-              </p>
-              <select
-                value={payVendorId}
-                onChange={(e) => setPayVendorId(e.target.value)}
-                className="w-full h-9 px-2.5 rounded-xl border border-slate-300 bg-white"
-              >
-                {vendors.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.vendorName} (Bal: Rs {loadVendorLedgerMockService.getVendorBalance(v.id, branchFilter).toLocaleString()})
-                  </option>
-                ))}
-              </select>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <select
+                  value={payVendorId}
+                  onChange={(e) => setPayVendorId(e.target.value)}
+                  className="h-9 px-2.5 rounded-xl border border-slate-300 bg-white"
+                >
+                  {vendors.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.vendorName} (Bal: Rs{' '}
+                      {loadVendorLedgerMockService
+                        .getVendorBalance(v.id, branchFilter)
+                        .toLocaleString()}
+                      )
+                    </option>
+                  ))}
+                </select>
                 <input
                   type="number"
                   required
@@ -754,13 +1951,12 @@ export const ManagementEasyLoadScreen: React.FC = () => {
                   value={payVendorAmount}
                   onChange={(e) => setPayVendorAmount(e.target.value)}
                   placeholder="Amount (Rs)"
-                  className="w-full h-9 px-2.5 rounded-xl border border-slate-300"
+                  className="h-9 px-2.5 rounded-xl border border-slate-300"
                 />
                 <select
                   value={payVendorAccId}
                   onChange={(e) => setPayVendorAccId(e.target.value)}
-                  className="w-full h-9 px-2 rounded-xl border border-slate-300 bg-white"
-                  title="Payment Source Account"
+                  className="h-9 px-2.5 rounded-xl border border-slate-300 bg-white"
                 >
                   {payAccounts.map((acc) => (
                     <option key={acc.id} value={acc.id}>
@@ -768,388 +1964,247 @@ export const ManagementEasyLoadScreen: React.FC = () => {
                     </option>
                   ))}
                 </select>
+                <input
+                  type="text"
+                  value={payVendorRef}
+                  onChange={(e) => setPayVendorRef(e.target.value)}
+                  placeholder="Reference / Slip No"
+                  className="h-9 px-2.5 rounded-xl border border-slate-300"
+                />
               </div>
+              <input
+                type="text"
+                value={payVendorNotes}
+                onChange={(e) => setPayVendorNotes(e.target.value)}
+                placeholder="Narration / Notes (optional)"
+                className="w-full h-9 px-2.5 rounded-xl border border-slate-300"
+              />
               <button
                 type="submit"
-                className="w-full h-9 rounded-xl bg-orange-500 text-white font-semibold cursor-pointer"
+                className="px-4 h-9 rounded-xl bg-emerald-600 text-white font-semibold cursor-pointer"
               >
-                Record Vendor Payment
+                Post Vendor Payment
               </button>
             </form>
-          </div>
+          )}
 
-          <div className="space-y-2">
-            {vendors.map((v) => {
-              const bal = loadVendorLedgerMockService.getVendorBalance(v.id, branchFilter);
-              return (
-                <div
-                  key={v.id}
-                  className="p-3.5 rounded-xl bg-white border border-slate-200 flex items-center justify-between text-xs"
+          {vendorActionMode === 'RETURN_LOAD' && canManage && (
+            <form
+              onSubmit={handleVendorReturn}
+              className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-2 text-xs"
+            >
+              <h4 className="font-semibold text-slate-900">
+                Vendor Load Return (Reduces Load Balance &amp; Vendor Payable)
+              </h4>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <select
+                  value={retVendorId}
+                  onChange={(e) => setRetVendorId(e.target.value)}
+                  className="h-9 px-2 rounded-xl border border-slate-300 bg-white"
                 >
-                  <div>
-                    <span className="font-semibold text-slate-900 block">{v.vendorName}</span>
-                    <span className="text-[10px] text-slate-400 font-mono">
-                      {v.vendorId} · {v.phone} · {v.status}
-                    </span>
-                  </div>
-                  <div className="text-right">
-                    <span
-                      className={cn(
-                        'font-semibold font-mono block',
-                        bal > 0 ? 'text-rose-700' : bal < 0 ? 'text-emerald-700' : 'text-slate-600'
-                      )}
-                    >
-                      {bal >= 0
-                        ? `Payable Rs ${bal.toLocaleString()}`
-                        : `Advance Rs ${Math.abs(bal).toLocaleString()}`}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* ========================================================================= */}
-      {/* TAB 4: BRANCH LOAD BALANCES */}
-      {/* ========================================================================= */}
-      {activeTab === 'WALLETS' && (
-        <div className="space-y-2">
-          {loadAccounts.map((acc) => (
-            <div
-              key={acc.id}
-              className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs flex items-center justify-between"
-            >
-              <div className="flex items-center gap-2.5">
-                <span className="h-8 w-8 rounded-xl bg-amber-50 text-amber-700 border border-amber-200 flex items-center justify-center font-semibold text-xs">
-                  <Wallet className="h-4 w-4" />
-                </span>
-                <div>
-                  <h4 className="text-xs font-semibold text-slate-900">{acc.name}</h4>
-                  <p className="text-[10px] text-slate-400 font-mono">
-                    {acc.providerName} · Branch {acc.branchId} · Cost Factor: {acc.currentCostFactor.toFixed(4)}
-                  </p>
-                </div>
+                  {vendors.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.vendorName}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={retProviderId}
+                  onChange={(e) => setRetProviderId(e.target.value)}
+                  className="h-9 px-2 rounded-xl border border-slate-300 bg-white"
+                >
+                  {providers.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  value={retFaceValue}
+                  onChange={(e) => setRetFaceValue(e.target.value)}
+                  placeholder="Returned Face Value (Rs)"
+                  className="h-9 px-2.5 rounded-xl border border-slate-300"
+                />
               </div>
-              <div className="text-right">
-                <CurrencyText amount={acc.currentBalance} size="sm" className="font-semibold text-slate-900" />
-                <span className="text-[10px] text-emerald-700 block font-semibold">{acc.status}</span>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* ========================================================================= */}
-      {/* TAB 5: CONFIGURABLE PACKAGES */}
-      {/* ========================================================================= */}
-      {activeTab === 'PACKAGES' && (
-        <div className="space-y-3">
-          <form
-            onSubmit={handleAddPackage}
-            className="p-4 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-2.5 text-xs"
-          >
-            <h4 className="font-semibold text-slate-900 flex items-center gap-1.5">
-              <Package className="h-4 w-4 text-orange-600" />
-              Create Load Package / Bundle
-            </h4>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              <select
-                value={pkgProviderId}
-                onChange={(e) => setPkgProviderId(e.target.value)}
-                className="h-9 px-2 rounded-xl border border-slate-300 bg-white"
-              >
-                {providers.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="text"
-                required
-                value={pkgName}
-                onChange={(e) => setPkgName(e.target.value)}
-                placeholder="Package Name"
-                className="h-9 px-2.5 rounded-xl border border-slate-300"
-              />
-              <select
-                value={pkgType}
-                onChange={(e) => setPkgType(e.target.value as LoadPackageType)}
-                className="h-9 px-2 rounded-xl border border-slate-300 bg-white"
-              >
-                <option value="HYBRID">HYBRID</option>
-                <option value="DATA">DATA</option>
-                <option value="CALL">CALL</option>
-                <option value="SMS">SMS</option>
-                <option value="OTHER">OTHER</option>
-              </select>
-              <input
-                type="number"
-                required
-                min={1}
-                value={pkgFaceValue}
-                onChange={(e) => setPkgFaceValue(e.target.value)}
-                placeholder="Face Value (Rs)"
-                className="h-9 px-2.5 rounded-xl border border-slate-300"
-              />
-              <input
-                type="number"
-                required
-                min={0}
-                value={pkgSellPrice}
-                onChange={(e) => setPkgSellPrice(e.target.value)}
-                placeholder="Selling Price (Rs)"
-                className="h-9 px-2.5 rounded-xl border border-slate-300"
-              />
-              <input
-                type="text"
-                value={pkgCode}
-                onChange={(e) => setPkgCode(e.target.value)}
-                placeholder="Code (optional)"
-                className="h-9 px-2.5 rounded-xl border border-slate-300"
-              />
-            </div>
-            <button
-              type="submit"
-              className="px-4 h-9 rounded-xl bg-orange-500 text-white font-semibold cursor-pointer"
-            >
-              Save Package
-            </button>
-          </form>
-
-          <div className="space-y-2">
-            {packages.map((pkg) => (
-              <div
-                key={pkg.id}
-                className="p-3.5 rounded-xl bg-white border border-slate-200 flex items-center justify-between text-xs"
-              >
-                <div>
-                  <span className="font-semibold text-slate-900 block">
-                    {pkg.packageName} ({pkg.providerName})
-                  </span>
-                  <span className="text-[10px] text-slate-500 font-mono">
-                    {pkg.packageCode} · {pkg.packageType} · Face Rs {pkg.faceValue} · Sell Rs{' '}
-                    {pkg.defaultSellingPrice}
-                  </span>
-                </div>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  required
+                  value={retReason}
+                  onChange={(e) => setRetReason(e.target.value)}
+                  placeholder="Return Reason"
+                  className="flex-1 h-9 px-2.5 rounded-xl border border-slate-300"
+                />
                 <button
-                  type="button"
-                  onClick={() =>
-                    loadPackageMockService.togglePackageStatus(pkg.id, {
-                      actorUserId,
-                      actorRole: session?.user.role,
-                    })
-                  }
-                  className="text-xs text-orange-600 font-semibold cursor-pointer"
+                  type="submit"
+                  className="px-4 h-9 rounded-xl bg-orange-500 text-white font-semibold cursor-pointer"
                 >
-                  {pkg.status === 'ACTIVE' ? 'Deactivate' : 'Activate'}
+                  Post Return
                 </button>
               </div>
-            ))}
-          </div>
-        </div>
-      )}
+            </form>
+          )}
 
-      {/* ========================================================================= */}
-      {/* TAB 6: CONFIGURABLE PROVIDERS */}
-      {/* ========================================================================= */}
-      {activeTab === 'PROVIDERS' && (
-        <div className="space-y-3">
-          <form
-            onSubmit={handleAddProvider}
-            className="p-3.5 rounded-xl bg-white border border-slate-200 flex flex-wrap gap-2 items-center text-xs"
-          >
-            <Radio className="h-4 w-4 text-orange-600" />
-            <input
-              type="text"
-              required
-              value={newProvName}
-              onChange={(e) => setNewProvName(e.target.value)}
-              placeholder="New Network Name (e.g. SCOM)"
-              className="flex-1 min-w-[140px] h-9 px-2.5 rounded-xl border border-slate-300"
-            />
-            <input
-              type="text"
-              value={newProvCode}
-              onChange={(e) => setNewProvCode(e.target.value)}
-              placeholder="Code (e.g. SCOM)"
-              className="w-28 h-9 px-2.5 rounded-xl border border-slate-300 font-mono"
-            />
-            <button
-              type="submit"
-              className="px-3.5 h-9 rounded-xl bg-orange-500 text-white font-semibold cursor-pointer"
-            >
-              Add Provider
-            </button>
-          </form>
-
-          <div className="space-y-2">
-            {providers.map((p) => (
-              <div
-                key={p.id}
-                className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs flex items-center justify-between"
-              >
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h4 className="text-xs font-semibold text-slate-900">{p.name}</h4>
-                    <span className="text-[10px] font-mono text-slate-400">{p.providerCode}</span>
-                    <span
-                      className={cn(
-                        'text-[9px] font-semibold px-1.5 py-0.2 rounded',
-                        p.status === 'ACTIVE'
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : 'bg-slate-100 text-slate-600'
-                      )}
-                    >
-                      {p.status}
-                    </span>
-                  </div>
-                  <p className="text-[10px] text-slate-500 font-mono mt-0.5">
-                    Load: {p.supportsLoad ? 'Yes' : 'No'} · Packages: {p.supportsPackages ? 'Yes' : 'No'}
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    loadProviderMockService.toggleProviderStatus(p.id, {
-                      actorUserId,
-                      actorRole: session?.user.role,
-                    })
-                  }
-                  className="text-xs text-orange-600 hover:text-orange-700 font-semibold cursor-pointer"
-                >
-                  {p.status === 'ACTIVE' ? 'Deactivate' : 'Activate'}
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* ========================================================================= */}
-      {/* TAB 7: RETURNS & REVERSALS (SEPARATED CATEGORIES A, B, C) */}
-      {/* ========================================================================= */}
-      {activeTab === 'REVERSALS' && (
-        <div className="space-y-4">
-          {/* B: Vendor Load Return */}
-          <form
-            onSubmit={handleVendorReturn}
-            className="p-4 rounded-xl bg-white border border-slate-200 space-y-2.5 text-xs"
-          >
-            <h4 className="font-semibold text-slate-900">
-              Vendor / Provider Load Return (Reduces Branch Load Balance & Vendor Payable)
-            </h4>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              <select
-                value={retVendorId}
-                onChange={(e) => setRetVendorId(e.target.value)}
-                className="h-9 px-2 rounded-xl border border-slate-300 bg-white"
-              >
-                {vendors.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.vendorName}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={retProviderId}
-                onChange={(e) => setRetProviderId(e.target.value)}
-                className="h-9 px-2 rounded-xl border border-slate-300 bg-white"
-              >
-                {providers.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="number"
-                required
-                min={1}
-                value={retFaceValue}
-                onChange={(e) => setRetFaceValue(e.target.value)}
-                placeholder="Face Value Returned"
-                className="h-9 px-2.5 rounded-xl border border-slate-300"
-              />
-            </div>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={retReason}
-                onChange={(e) => setRetReason(e.target.value)}
-                placeholder="Reason (e.g. Unused batch recall)"
-                className="flex-1 h-9 px-2.5 rounded-xl border border-slate-300"
-              />
-              <button
-                type="submit"
-                className="px-4 h-10 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold cursor-pointer shadow-2xs"
-              >
-                Post Vendor Return
-              </button>
-            </div>
-          </form>
-
-          {/* A: Internal Transaction Reversals Queue */}
-          {pendingReversals.length === 0 ? (
+          {/* Vendor Directory */}
+          {vendors.length === 0 ? (
             <div className="p-8 rounded-xl bg-white border border-slate-200/90 text-center text-xs text-slate-500">
-              <CheckCircle2 className="h-8 w-8 text-emerald-500 mx-auto mb-2" />
-              <p className="font-semibold text-slate-700">No pending internal reversals</p>
+              <Users className="h-8 w-8 text-slate-300 mx-auto mb-2" />
+              <p className="font-semibold text-slate-700">No Easy Load vendors yet</p>
             </div>
           ) : (
-            <div className="space-y-2.5">
-              {pendingReversals.map((t) => (
-                <div
-                  key={t.id}
-                  className="p-4 rounded-xl bg-white border border-amber-200 shadow-2xs space-y-3"
-                >
-                  <div className="flex items-center justify-between">
+            <div className="space-y-2">
+              {vendors.map((v) => {
+                const bal = loadVendorLedgerMockService.getVendorBalance(v.id, branchFilter);
+                const isSelected = selectedVendor?.id === v.id;
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => setSelectedVendorId(v.id)}
+                    className={cn(
+                      'w-full text-left p-3.5 rounded-xl bg-white border flex items-center justify-between text-xs cursor-pointer transition-all',
+                      isSelected
+                        ? 'border-orange-500 ring-1 ring-orange-500/40'
+                        : 'border-slate-200 hover:border-slate-300'
+                    )}
+                  >
                     <div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-semibold text-xs text-slate-900">{t.providerName}</span>
-                        <span className="font-mono text-xs font-semibold text-slate-700">
-                          {t.customerMobile}
+                      <span className="font-semibold text-slate-900 block">{v.vendorName}</span>
+                      <span className="text-[10px] text-slate-400 font-mono">
+                        {v.phone} · {v.branchId ? branchNameFor(v.branchId) : 'Multi-Branch'} · {v.status}
+                      </span>
+                    </div>
+                    <div className="text-right">
+                      <span
+                        className={cn(
+                          'font-semibold font-mono block',
+                          bal > 0 ? 'text-rose-700' : bal < 0 ? 'text-emerald-700' : 'text-slate-600'
+                        )}
+                      >
+                        {bal >= 0
+                          ? `Payable Rs ${bal.toLocaleString()}`
+                          : `Advance Rs ${Math.abs(bal).toLocaleString()}`}
+                      </span>
+                      <span className="text-[10px] text-orange-600 font-semibold">
+                        View Ledger &rarr;
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Selected Vendor Detailed Ledger Statement */}
+          {selectedVendor && selectedVendorSummary && (
+            <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                <div>
+                  <h4 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                    <FileText className="h-4 w-4 text-orange-600" />
+                    <span>{selectedVendor.vendorName} — Vendor Ledger</span>
+                  </h4>
+                  <p className="text-[10px] text-slate-500">
+                    {branchFilter === 'ALL' ? 'All Branches' : branchNameFor(branchFilter)} ·{' '}
+                    {selectedVendor.phone}
+                  </p>
+                </div>
+                <span className="font-mono text-xs font-semibold text-slate-900">
+                  Closing:{' '}
+                  {selectedVendorSummary.closingBalance >= 0
+                    ? `Rs ${selectedVendorSummary.closingBalance.toLocaleString()} Payable`
+                    : `Rs ${Math.abs(selectedVendorSummary.closingBalance).toLocaleString()} Advance`}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 p-2.5 rounded-lg bg-slate-50 border border-slate-200/80 text-[10.5px]">
+                <div>
+                  <span className="text-slate-400 block">Opening Balance</span>
+                  <span className="font-mono font-semibold text-slate-800">
+                    Rs {selectedVendorSummary.openingPayable.toLocaleString()}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block">Total Purchases</span>
+                  <span className="font-mono font-semibold text-slate-900">
+                    Rs {selectedVendorSummary.creditPurchasesCost.toLocaleString()}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block">Total Payments</span>
+                  <span className="font-mono font-semibold text-emerald-700">
+                    Rs {selectedVendorSummary.vendorPayments.toLocaleString()}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block">Credits / Returns</span>
+                  <span className="font-mono font-semibold text-emerald-700">
+                    Rs{' '}
+                    {(
+                      selectedVendorSummary.vendorReturnsCredits -
+                      selectedVendorSummary.adjustmentsNet
+                    ).toLocaleString()}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500 font-semibold block">Closing Balance</span>
+                  <span className="font-mono font-semibold text-orange-700">
+                    Rs {selectedVendorSummary.closingBalance.toLocaleString()}
+                  </span>
+                </div>
+              </div>
+
+              {selectedVendorSummary.entries.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-400">
+                  <History className="h-6 w-6 text-slate-300 mx-auto mb-1" />
+                  No ledger entries for this vendor yet.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {selectedVendorSummary.entries.map((entry) => (
+                    <div
+                      key={entry.id}
+                      className="py-2.5 flex items-start justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-semibold text-slate-900">
+                            {formatLedgerEntryType(entry.entryType)}
+                          </span>
+                          <span className="font-mono text-[10px] text-slate-500">
+                            {entry.reference}
+                          </span>
+                        </div>
+                        <p className="text-[10.5px] text-slate-500 mt-0.5">
+                          {new Date(entry.timestamp).toLocaleDateString()}
+                          {entry.actorUserName ? ` · ${entry.actorUserName}` : ''}
+                          {entry.providerId
+                            ? ` · ${providers.find((p) => p.id === entry.providerId)?.name || entry.providerId}`
+                            : ''}
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0 font-mono">
+                        {entry.credit > 0 && (
+                          <span className="block font-semibold text-rose-700">
+                            Credit +Rs {entry.credit.toLocaleString()}
+                          </span>
+                        )}
+                        {entry.debit > 0 && (
+                          <span className="block font-semibold text-emerald-700">
+                            Debit -Rs {entry.debit.toLocaleString()}
+                          </span>
+                        )}
+                        <span className="text-[10px] text-slate-500 block">
+                          Bal: Rs {entry.runningBalance.toLocaleString()}
                         </span>
                       </div>
-                      <p className="text-[10px] text-slate-400 font-mono">
-                        {t.transactionNo} · {t.postedAt} · Operator: {t.userName}
-                      </p>
                     </div>
-                    <CurrencyText amount={t.faceValue} size="md" className="font-semibold text-slate-900" />
-                  </div>
-
-                  <div className="p-2.5 rounded-xl bg-amber-50 text-[11px] text-amber-900">
-                    <span className="font-semibold block">Reason: {t.reversalReason || 'N/A'}</span>
-                  </div>
-
-                  <div className="flex items-center justify-end gap-2 pt-1 border-t border-slate-100">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setReviewModalTxn(t);
-                        setReviewAction('REJECT');
-                        setResolutionNotes('');
-                      }}
-                      className="px-3 py-1.5 rounded-xl border border-slate-300 text-slate-700 font-semibold text-xs cursor-pointer"
-                    >
-                      Reject
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setReviewModalTxn(t);
-                        setReviewAction('APPROVE');
-                        setResolutionNotes('');
-                      }}
-                      className="px-3 py-1.5 rounded-xl bg-red-600 text-white font-semibold text-xs cursor-pointer"
-                    >
-                      Authorize Reversal
-                    </button>
-                  </div>
+                  ))}
                 </div>
-              ))}
+              )}
             </div>
           )}
         </div>
@@ -1173,7 +2228,9 @@ export const ManagementEasyLoadScreen: React.FC = () => {
             <div className="space-y-2 text-xs">
               <div className="flex justify-between py-1 border-b border-slate-100">
                 <span className="text-slate-500">Transaction No:</span>
-                <span className="font-mono font-semibold text-slate-900">{selectedTxn.transactionNo}</span>
+                <span className="font-mono font-semibold text-slate-900">
+                  {selectedTxn.transactionNo}
+                </span>
               </div>
               <div className="flex justify-between py-1 border-b border-slate-100">
                 <span className="text-slate-500">Type / Network:</span>
@@ -1184,31 +2241,48 @@ export const ManagementEasyLoadScreen: React.FC = () => {
               {selectedTxn.packageName && (
                 <div className="flex justify-between py-1 border-b border-slate-100">
                   <span className="text-slate-500">Package:</span>
-                  <span className="font-semibold text-slate-900">{selectedTxn.packageName}</span>
+                  <span className="font-semibold text-slate-900">
+                    {selectedTxn.packageName}
+                    {selectedTxn.packageQuantity && selectedTxn.packageQuantity > 1
+                      ? ` ×${selectedTxn.packageQuantity}`
+                      : ''}
+                  </span>
                 </div>
               )}
               <div className="flex justify-between py-1 border-b border-slate-100">
                 <span className="text-slate-500">Customer:</span>
-                <span className="font-semibold text-slate-900">{selectedTxn.customerName} ({selectedTxn.customerMobile})</span>
+                <span className="font-semibold text-slate-900">
+                  {selectedTxn.customerName} ({selectedTxn.customerMobile})
+                </span>
               </div>
               <div className="flex justify-between py-1 border-b border-slate-100">
                 <span className="text-slate-500">Face Value / Cost Basis:</span>
                 <span className="font-mono font-semibold text-slate-900">
-                  Rs {selectedTxn.faceValue.toLocaleString()} / Rs {selectedTxn.costBasisSnapshot.toLocaleString()}
+                  Rs {selectedTxn.faceValue.toLocaleString()} / Rs{' '}
+                  {selectedTxn.costBasisSnapshot.toLocaleString()}
                 </span>
               </div>
               <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-500">Selling Price Charged:</span>
-                <CurrencyText amount={selectedTxn.customerCharged} size="sm" className="font-semibold text-slate-900" />
+                <span className="text-slate-500">Sale Amount Charged:</span>
+                <CurrencyText
+                  amount={selectedTxn.customerCharged}
+                  size="sm"
+                  className="font-semibold text-slate-900"
+                />
               </div>
               <div className="flex justify-between py-1 border-b border-slate-100">
                 <span className="text-slate-500">Margin Profit (No Tax):</span>
-                <CurrencyText amount={selectedTxn.marginProfit} size="sm" className="font-semibold text-emerald-700" />
+                <CurrencyText
+                  amount={selectedTxn.marginProfit}
+                  size="sm"
+                  className="font-semibold text-emerald-700"
+                />
               </div>
               <div className="flex justify-between py-1 border-b border-slate-100">
                 <span className="text-slate-500">Paid / Due:</span>
                 <span className="font-mono font-semibold text-slate-900">
-                  Rs {selectedTxn.paidAmount.toLocaleString()} / Rs {selectedTxn.outstandingAmount.toLocaleString()}
+                  Rs {selectedTxn.paidAmount.toLocaleString()} / Rs{' '}
+                  {selectedTxn.outstandingAmount.toLocaleString()}
                 </span>
               </div>
             </div>
@@ -1237,7 +2311,7 @@ export const ManagementEasyLoadScreen: React.FC = () => {
 
             <p className="text-xs text-slate-600">
               {reviewAction === 'APPROVE'
-                ? `Authorizing this will refund Rs ${reviewModalTxn.paidAmount.toLocaleString()} collected and replenish Rs ${reviewModalTxn.faceValue.toLocaleString()} to ${reviewModalTxn.loadAccountName}.`
+                ? `Authorizing this will refund Rs ${reviewModalTxn.paidAmount.toLocaleString()} collected and replenish Rs ${reviewModalTxn.faceValue.toLocaleString()} (${reviewModalTxn.loadAccountName}).`
                 : 'Reject the operator reversal request.'}
             </p>
 

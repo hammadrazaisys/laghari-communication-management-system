@@ -600,24 +600,35 @@ export const PurchasesScreen: React.FC<{
             }
             return entries.map((e) => {
               const sup = suppliers.find((s) => s.id === e.supplierId);
+              const friendlyType =
+                e.entryType === 'OPENING_BALANCE'
+                  ? 'Opening Balance'
+                  : e.entryType === 'CREDIT_PURCHASE'
+                  ? 'Credit Purchase'
+                  : e.entryType === 'SUPPLIER_PAYMENT'
+                  ? 'Supplier Payment'
+                  : e.entryType === 'PURCHASE_RETURN'
+                  ? 'Product Return'
+                  : 'Adjustment';
               return (
                 <div
                   key={e.id}
                   onClick={() => sup && openWorkflow(`purchases/suppliers/${encodeURIComponent(sup.id)}`)}
-                  className="p-3 flex items-center justify-between text-xs hover:bg-slate-50 cursor-pointer"
+                  className="p-3.5 flex items-center justify-between gap-2 text-xs hover:bg-slate-50 cursor-pointer"
                 >
                   <div>
-                    <span className="font-medium text-slate-900 block">
-                      {sup?.name || e.supplierId} · {e.entryType}
+                    <span className="font-semibold text-slate-900 block">
+                      {sup?.name || e.supplierId} · {friendlyType}
                     </span>
-                    <span className="text-[10px] text-slate-400 font-mono">
-                      {e.reference} · {e.branchId} · {new Date(e.createdAt).toLocaleString()}
+                    <span className="text-[10.5px] text-slate-500 block mt-0.5">
+                      {new Date(e.createdAt).toLocaleDateString()} · Ref: {e.reference}
+                      {e.userName ? ` · Processed By: ${e.userName}` : ''}
                     </span>
                   </div>
-                  <div className="text-right font-mono tabular-nums">
-                    {e.credit > 0 && <span className="text-rose-700 block">+Cr Rs {e.credit.toLocaleString()}</span>}
-                    {e.debit > 0 && <span className="text-emerald-700 block">-Dr Rs {e.debit.toLocaleString()}</span>}
-                    <span className="text-[10px] text-slate-500">Bal: Rs {e.runningBalance.toLocaleString()}</span>
+                  <div className="text-right font-mono tabular-nums shrink-0">
+                    {e.credit > 0 && <span className="text-slate-900 font-semibold block">Credit Rs {e.credit.toLocaleString()}</span>}
+                    {e.debit > 0 && <span className="text-emerald-700 font-semibold block">Debit Rs {e.debit.toLocaleString()}</span>}
+                    <span className="text-[10.5px] text-slate-500">Bal: Rs {e.runningBalance.toLocaleString()}</span>
                   </div>
                 </div>
               );

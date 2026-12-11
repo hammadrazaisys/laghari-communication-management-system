@@ -244,6 +244,7 @@ class SalesMockService {
   private openingCash = 0;
   private processedIdempotencyKeys: Map<string, { payment: SalesPayment; invoice: SalesInvoice }> =
     new Map();
+  private processedSaleIdempotencyKeys: Map<string, SalesInvoice> = new Map();
 
   private invoices: SalesInvoice[] = loadPersistedData<SalesInvoice[]>(
     SALES_INVOICES_KEY,
@@ -258,6 +259,7 @@ class SalesMockService {
 
   _hydrateForTests(seedInvoices: SalesInvoice[]): void {
     this.processedIdempotencyKeys.clear();
+    this.processedSaleIdempotencyKeys.clear();
     this.invoices = seedInvoices.map((inv) => ({ ...inv }));
     if (seedInvoices.length === 0) {
       this.notify();
@@ -579,9 +581,17 @@ class SalesMockService {
       notes?: string;
       user?: { id: string; fullName: string; role: string };
       createdAt?: string;
+      idempotencyKey?: string;
     },
     authorUser?: { id: string; fullName: string; role: string }
   ): SalesInvoice {
+    if (params.idempotencyKey) {
+      const existingSale = this.processedSaleIdempotencyKeys.get(params.idempotencyKey);
+      if (existingSale) {
+        return existingSale;
+      }
+    }
+
     const { branchId, shiftId, items, customer, notes } = params;
     const rawPayments = params.payments || [];
     const user = params.user ||
@@ -989,6 +999,10 @@ class SalesMockService {
           notes: pmt.reference,
         });
       });
+    }
+
+    if (params.idempotencyKey) {
+      this.processedSaleIdempotencyKeys.set(params.idempotencyKey, newInvoice);
     }
 
     this.notify();

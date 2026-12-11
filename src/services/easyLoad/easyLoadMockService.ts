@@ -34,6 +34,8 @@ export interface EasyLoadTransaction {
   packageId?: string;
   packageName?: string;
   packageCode?: string;
+  packageQuantity?: number;
+  isDiscretePackageStock?: boolean;
   providerId: string;
   providerName: string;
   loadAccountId: string;
@@ -80,6 +82,7 @@ export interface EasyLoadTransaction {
 export interface PostEasyLoadParams {
   saleType?: EasyLoadSaleType;
   packageId?: string;
+  packageQuantity?: number;
   providerId: string;
   providerName: string;
   loadAccountId: string;
@@ -226,6 +229,8 @@ class EasyLoadMockService {
     let effectiveProviderName = params.providerName;
     let saleType: EasyLoadSaleType = params.saleType || (params.packageId ? 'PACKAGE' : 'LOAD');
     let pkgRecord: ReturnType<typeof loadPackageMockService.getPackageById>;
+    let packageQty = 1;
+    let isDiscreteUnitPackage = false;
     let resolvedFaceValue = Number(params.faceValue) || 0;
     let resolvedCustomerCharged = params.customerCharged;
 
@@ -237,12 +242,29 @@ class EasyLoadMockService {
       if (!pkgRecord || pkgRecord.status !== 'ACTIVE') {
         return { success: false, error: 'Selected Load Package is invalid or inactive.' };
       }
+      packageQty = Math.floor(Number(params.packageQuantity ?? 1));
+      if (!Number.isFinite(packageQty) || packageQty <= 0) {
+        return { success: false, error: 'Package quantity must be at least 1.' };
+      }
+      if (pkgRecord.tracksQuantity) {
+        const availQty = loadPackageMockService.getAvailableQuantity(pkgRecord.id, params.branchId) ?? 0;
+        if (availQty < packageQty) {
+          return {
+            success: false,
+            error: `Insufficient stock for package "${pkgRecord.packageName}". Available: ${availQty}, Requested: ${packageQty}.`,
+          };
+        }
+        isDiscreteUnitPackage = loadPackageMockService.hasDiscretePurchaseStock(
+          pkgRecord.id,
+          params.branchId
+        );
+      }
       saleType = 'PACKAGE';
       effectiveProviderId = pkgRecord.providerId;
       effectiveProviderName = pkgRecord.providerName;
-      if (!resolvedFaceValue) resolvedFaceValue = pkgRecord.faceValue;
+      if (!resolvedFaceValue) resolvedFaceValue = roundMoney(pkgRecord.faceValue * packageQty);
       if (resolvedCustomerCharged === undefined) {
-        resolvedCustomerCharged = pkgRecord.defaultSellingPrice;
+        resolvedCustomerCharged = roundMoney(pkgRecord.defaultSellingPrice * packageQty);
       }
     }
 
@@ -259,34 +281,59 @@ class EasyLoadMockService {
     }
 
     // 6. Load Wallet Existence, Branch & Balance Check
-    const loadAcc = paymentAccountMockService.getAccountById(params.loadAccountId);
-    if (!loadAcc || loadAcc.status !== 'ACTIVE') {
-      return {
-        success: false,
-        error: 'Selected load account is inactive or not configured.',
-      };
-    }
-    if (loadAcc.type !== 'LOAD_WALLET') {
-      return {
-        success: false,
-        error: `Account "${loadAcc.name}" is not a LOAD_WALLET service float.`,
-      };
-    }
-    if (loadAcc.branchId !== params.branchId) {
-      return {
-        success: false,
-        error: `Cross-branch load wallet blocked: "${loadAcc.name}" belongs to branch ${loadAcc.branchId}.`,
-      };
-    }
-    if (loadAcc.currentBalance < resolvedFaceValue && !loadAcc.allowNegativeBalance) {
-      return {
-        success: false,
-        error: `Insufficient load wallet balance. Available: Rs ${loadAcc.currentBalance.toLocaleString()}, Required: Rs ${resolvedFaceValue.toLocaleString()}`,
-      };
+    const loadAcc =
+      (params.loadAccountId ? paymentAccountMockService.getAccountById(params.loadAccountId) : undefined) ||
+      (isDiscreteUnitPackage
+        ? (() => {
+            const w = loadAccountMockService.findLoadAccountForProviderAndBranch(
+              effectiveProviderId,
+              params.branchId
+            );
+            return w ? paymentAccountMockService.getAccountById(w.id) : undefined;
+          })()
+        : undefined);
+
+    if (!isDiscreteUnitPackage) {
+      if (!loadAcc || loadAcc.status !== 'ACTIVE') {
+        return {
+          success: false,
+          error: 'Selected load account is inactive or not configured.',
+        };
+      }
+      if (loadAcc.type !== 'LOAD_WALLET') {
+        return {
+          success: false,
+          error: `Account "${loadAcc.name}" is not a LOAD_WALLET service float.`,
+        };
+      }
+      if (loadAcc.branchId !== params.branchId) {
+        return {
+          success: false,
+          error: `Cross-branch load wallet blocked: "${loadAcc.name}" belongs to branch ${loadAcc.branchId}.`,
+        };
+      }
+      if (loadAcc.currentBalance < resolvedFaceValue && !loadAcc.allowNegativeBalance) {
+        return {
+          success: false,
+          error: `Insufficient load wallet balance. Available: Rs ${loadAcc.currentBalance.toLocaleString()}, Required: Rs ${resolvedFaceValue.toLocaleString()}`,
+        };
+      }
     }
 
     // Preview cost basis without mutating layers yet
-    const previewCost = loadAccountMockService.consumeCostBasisForLoad(loadAcc.id, resolvedFaceValue, false);
+    const discreteUnitCost =
+      isDiscreteUnitPackage && pkgRecord
+        ? loadPackageMockService.getUnitCostForBranch(pkgRecord.id, params.branchId) ??
+          pkgRecord.purchaseCost ??
+          pkgRecord.faceValue
+        : undefined;
+    const previewCost = isDiscreteUnitPackage && discreteUnitCost !== undefined
+      ? {
+          totalCostBasis: roundMoney(discreteUnitCost * packageQty),
+          unitCostFactor:
+            resolvedFaceValue > 0 ? (discreteUnitCost * packageQty) / resolvedFaceValue : 1.0,
+        }
+      : loadAccountMockService.consumeCostBasisForLoad(loadAcc!.id, resolvedFaceValue, false);
     const calc = calculateEasyLoadTransaction({
       faceValue: resolvedFaceValue,
       customerCharged: resolvedCustomerCharged,
@@ -352,7 +399,14 @@ class EasyLoadMockService {
     }
 
     // 9. Commit Cost Basis, Balances & Ledger Entries
-    const committedCost = loadAccountMockService.consumeCostBasisForLoad(loadAcc.id, calc.faceValue, true);
+    const committedCost =
+      isDiscreteUnitPackage && discreteUnitCost !== undefined
+        ? {
+            totalCostBasis: roundMoney(discreteUnitCost * packageQty),
+            unitCostFactor:
+              calc.faceValue > 0 ? (discreteUnitCost * packageQty) / calc.faceValue : 1.0,
+          }
+        : loadAccountMockService.consumeCostBasisForLoad(loadAcc!.id, calc.faceValue, true);
     const nextNum = (this.transactions.length + 1).toString().padStart(4, '0');
     const nowIso = params.postedAt || new Date().toISOString();
     const officialRef = params.officialReference?.trim() || `EL-${Date.now().toString().slice(-6)}`;
@@ -366,10 +420,14 @@ class EasyLoadMockService {
       packageId: pkgRecord?.id,
       packageName: pkgRecord?.packageName,
       packageCode: pkgRecord?.packageCode,
+      packageQuantity: saleType === 'PACKAGE' ? packageQty : undefined,
+      isDiscretePackageStock: isDiscreteUnitPackage || undefined,
       providerId: effectiveProviderId,
       providerName: effectiveProviderName,
-      loadAccountId: params.loadAccountId,
-      loadAccountName: loadAcc.name,
+      loadAccountId: loadAcc?.id || params.loadAccountId || `PKG-STOCK-${effectiveProviderId}`,
+      loadAccountName:
+        loadAcc?.name ||
+        (pkgRecord ? `${pkgRecord.packageName} Stock (${params.branchId})` : effectiveProviderName),
       collectionAccountId: colAcc?.id || '',
       collectionAccountName: colAcc?.name || (outstandingAmount > 0 ? 'Credit Receivable' : 'Cash'),
       customerId: registeredCustomer?.id,
@@ -405,46 +463,61 @@ class EasyLoadMockService {
       idempotencyKey: params.idempotencyKey,
     };
 
-    // Deduct Load Wallet & log movement
-    const newLoadBal = paymentAccountMockService.updateBalance(params.loadAccountId, -calc.faceValue);
-    accountLedgerMockService.addEntry({
-      branchId: params.branchId,
-      accountId: params.loadAccountId,
-      accountName: loadAcc.name,
-      timestamp: nowIso,
-      type: 'EASY_LOAD',
-      sourceType: 'EASY_LOAD',
-      sourceId: newTxn.id,
-      direction: 'MONEY_OUT',
-      amount: calc.faceValue,
-      reference: newTxn.transactionNo,
-      moneyIn: 0,
-      moneyOut: calc.faceValue,
-      runningBalance: newLoadBal,
-      balanceAfter: newLoadBal,
-      userId: params.userId,
-      actorUserId: params.userId,
-      userName: params.userName,
-      notes: `${saleType === 'PACKAGE' ? `Package (${pkgRecord?.packageName})` : 'Easy Load'} to ${cleanMobile} (${effectiveProviderName})`,
-    });
+    // Consume controlled package stock if tracked (discrete or load-backed)
+    if (pkgRecord?.tracksQuantity) {
+      loadPackageMockService.consumePackageStock({
+        packageId: pkgRecord.id,
+        quantity: packageQty,
+        branchId: params.branchId,
+        referenceId: newTxn.id,
+        referenceNo: newTxn.transactionNo,
+        actorUserId: params.userId,
+        actorUserName: params.userName,
+      });
+    }
 
-    loadAccountMockService.recordMovement({
-      loadAccountId: loadAcc.id,
-      providerId: effectiveProviderId,
-      providerName: effectiveProviderName,
-      branchId: params.branchId,
-      type: saleType === 'PACKAGE' ? 'PACKAGE_SALE' : 'LOAD_SALE',
-      referenceId: newTxn.id,
-      referenceNo: newTxn.transactionNo,
-      faceValueDelta: -calc.faceValue,
-      costDelta: -committedCost.totalCostBasis,
-      unitCostFactor: committedCost.unitCostFactor,
-      balanceAfter: newLoadBal,
-      actorUserId: params.userId,
-      actorUserName: params.userName,
-      timestamp: nowIso,
-      notes: `${saleType} to ${cleanMobile} · Cost Basis Rs ${committedCost.totalCostBasis}`,
-    });
+    // Deduct Load Wallet & log movement ONLY when backed by provider load balance (avoid double deduction for discrete purchased packages!)
+    if (!isDiscreteUnitPackage && loadAcc) {
+      const newLoadBal = paymentAccountMockService.updateBalance(loadAcc.id, -calc.faceValue);
+      accountLedgerMockService.addEntry({
+        branchId: params.branchId,
+        accountId: loadAcc.id,
+        accountName: loadAcc.name,
+        timestamp: nowIso,
+        type: 'EASY_LOAD',
+        sourceType: 'EASY_LOAD',
+        sourceId: newTxn.id,
+        direction: 'MONEY_OUT',
+        amount: calc.faceValue,
+        reference: newTxn.transactionNo,
+        moneyIn: 0,
+        moneyOut: calc.faceValue,
+        runningBalance: newLoadBal,
+        balanceAfter: newLoadBal,
+        userId: params.userId,
+        actorUserId: params.userId,
+        userName: params.userName,
+        notes: `${saleType === 'PACKAGE' ? `Package (${pkgRecord?.packageName})` : 'Easy Load'} to ${cleanMobile} (${effectiveProviderName})`,
+      });
+
+      loadAccountMockService.recordMovement({
+        loadAccountId: loadAcc.id,
+        providerId: effectiveProviderId,
+        providerName: effectiveProviderName,
+        branchId: params.branchId,
+        type: saleType === 'PACKAGE' ? 'PACKAGE_SALE' : 'LOAD_SALE',
+        referenceId: newTxn.id,
+        referenceNo: newTxn.transactionNo,
+        faceValueDelta: -calc.faceValue,
+        costDelta: -committedCost.totalCostBasis,
+        unitCostFactor: committedCost.unitCostFactor,
+        balanceAfter: newLoadBal,
+        actorUserId: params.userId,
+        actorUserName: params.userName,
+        timestamp: nowIso,
+        notes: `${saleType} to ${cleanMobile} · Cost Basis Rs ${committedCost.totalCostBasis}`,
+      });
+    }
 
     // Credit Collection Account for paidAmount only
     if (paidAmount > 0 && colAcc) {
@@ -746,18 +819,22 @@ class EasyLoadMockService {
       };
     }
 
-    const loadAcc = paymentAccountMockService.getAccountById(txn.loadAccountId);
-    if (!loadAcc || loadAcc.status !== 'ACTIVE') {
-      return {
-        success: false,
-        error: `Load wallet "${txn.loadAccountName}" is missing or inactive; reversal aborted.`,
-      };
-    }
-    if (loadAcc.branchId !== txn.branchId) {
-      return {
-        success: false,
-        error: `Branch mismatch on load wallet "${loadAcc.name}".`,
-      };
+    const loadAcc = txn.isDiscretePackageStock
+      ? undefined
+      : paymentAccountMockService.getAccountById(txn.loadAccountId);
+    if (!txn.isDiscretePackageStock) {
+      if (!loadAcc || loadAcc.status !== 'ACTIVE') {
+        return {
+          success: false,
+          error: `Load wallet "${txn.loadAccountName}" is missing or inactive; reversal aborted.`,
+        };
+      }
+      if (loadAcc.branchId !== txn.branchId) {
+        return {
+          success: false,
+          error: `Branch mismatch on load wallet "${loadAcc.name}".`,
+        };
+      }
     }
 
     const refundCashRequired = roundMoney(txn.paidAmount - (txn.refundedAmount || 0));
@@ -787,56 +864,71 @@ class EasyLoadMockService {
     const nowIso = new Date().toISOString();
     const revRef = `REV-${txn.transactionNo}`;
 
-    const nextLoadBalance = paymentAccountMockService.updateBalance(txn.loadAccountId, txn.faceValue);
-    loadAccountMockService.restoreCostBasisForReversal({
-      loadAccountId: txn.loadAccountId,
-      providerId: txn.providerId,
-      branchId: txn.branchId,
-      faceValue: txn.faceValue,
-      costBasis: txn.costBasisSnapshot,
-      referenceNo: revRef,
-      timestamp: nowIso,
-    });
+    if (txn.packageId) {
+      loadPackageMockService.restorePackageStock({
+        packageId: txn.packageId,
+        quantity: txn.packageQuantity || 1,
+        branchId: txn.branchId,
+        referenceId: txn.id,
+        referenceNo: revRef,
+        actorUserId: reviewer.id,
+        actorUserName: reviewer.fullName,
+        reason: providerResolutionNotes || `Reversal of ${txn.transactionNo}`,
+      });
+    }
 
-    accountLedgerMockService.addEntry({
-      branchId: txn.branchId,
-      accountId: txn.loadAccountId,
-      accountName: loadAcc.name,
-      timestamp: nowIso,
-      type: 'REVERSAL',
-      sourceType: 'EASY_LOAD_REVERSAL',
-      sourceId: txn.id,
-      direction: 'MONEY_IN',
-      amount: txn.faceValue,
-      reference: revRef,
-      moneyIn: txn.faceValue,
-      moneyOut: 0,
-      runningBalance: nextLoadBalance,
-      balanceAfter: nextLoadBalance,
-      userId: reviewer.id,
-      actorUserId: reviewer.id,
-      userName: reviewer.fullName,
-      reversalLinkage: txn.transactionNo,
-      notes: `Reversal of Easy Load ${txn.transactionNo}: ${providerResolutionNotes || 'Customer refund'}`,
-    });
+    if (!txn.isDiscretePackageStock && loadAcc) {
+      const nextLoadBalance = paymentAccountMockService.updateBalance(loadAcc.id, txn.faceValue);
+      loadAccountMockService.restoreCostBasisForReversal({
+        loadAccountId: loadAcc.id,
+        providerId: txn.providerId,
+        branchId: txn.branchId,
+        faceValue: txn.faceValue,
+        costBasis: txn.costBasisSnapshot,
+        referenceNo: revRef,
+        timestamp: nowIso,
+      });
 
-    loadAccountMockService.recordMovement({
-      loadAccountId: loadAcc.id,
-      providerId: txn.providerId,
-      providerName: txn.providerName,
-      branchId: txn.branchId,
-      type: 'INTERNAL_REVERSAL',
-      referenceId: txn.id,
-      referenceNo: revRef,
-      faceValueDelta: txn.faceValue,
-      costDelta: txn.costBasisSnapshot,
-      unitCostFactor: txn.faceValue > 0 ? txn.costBasisSnapshot / txn.faceValue : 1.0,
-      balanceAfter: nextLoadBalance,
-      actorUserId: reviewer.id,
-      actorUserName: reviewer.fullName,
-      timestamp: nowIso,
-      notes: providerResolutionNotes || 'Internal transaction reversal',
-    });
+      accountLedgerMockService.addEntry({
+        branchId: txn.branchId,
+        accountId: loadAcc.id,
+        accountName: loadAcc.name,
+        timestamp: nowIso,
+        type: 'REVERSAL',
+        sourceType: 'EASY_LOAD_REVERSAL',
+        sourceId: txn.id,
+        direction: 'MONEY_IN',
+        amount: txn.faceValue,
+        reference: revRef,
+        moneyIn: txn.faceValue,
+        moneyOut: 0,
+        runningBalance: nextLoadBalance,
+        balanceAfter: nextLoadBalance,
+        userId: reviewer.id,
+        actorUserId: reviewer.id,
+        userName: reviewer.fullName,
+        reversalLinkage: txn.transactionNo,
+        notes: `Reversal of Easy Load ${txn.transactionNo}: ${providerResolutionNotes || 'Customer refund'}`,
+      });
+
+      loadAccountMockService.recordMovement({
+        loadAccountId: loadAcc.id,
+        providerId: txn.providerId,
+        providerName: txn.providerName,
+        branchId: txn.branchId,
+        type: 'INTERNAL_REVERSAL',
+        referenceId: txn.id,
+        referenceNo: revRef,
+        faceValueDelta: txn.faceValue,
+        costDelta: txn.costBasisSnapshot,
+        unitCostFactor: txn.faceValue > 0 ? txn.costBasisSnapshot / txn.faceValue : 1.0,
+        balanceAfter: nextLoadBalance,
+        actorUserId: reviewer.id,
+        actorUserName: reviewer.fullName,
+        timestamp: nowIso,
+        notes: providerResolutionNotes || 'Internal transaction reversal',
+      });
+    }
 
     if (refundCashRequired > 0 && colAcc) {
       const nextColBalance = paymentAccountMockService.updateBalance(

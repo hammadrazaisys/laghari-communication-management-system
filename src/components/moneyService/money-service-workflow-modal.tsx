@@ -158,10 +158,7 @@ export const MoneyServiceWorkflowModal: React.FC<MoneyServiceWorkflowModalProps>
   }, [branchAccounts]);
 
   const cashTillAccount = useMemo(() => {
-    return (
-      branchAccounts.find((a) => a.type === 'PHYSICAL_CASH' && a.status === 'ACTIVE') ||
-      branchAccounts[0]
-    );
+    return branchAccounts.find((a) => a.type === 'PHYSICAL_CASH' && a.status === 'ACTIVE');
   }, [branchAccounts]);
 
   // Set default accounts if unset
@@ -262,6 +259,11 @@ export const MoneyServiceWorkflowModal: React.FC<MoneyServiceWorkflowModalProps>
 
     if (!selectedSourceAccount) {
       setFormError('Please select a valid digital wallet/account.');
+      return;
+    }
+
+    if (!cashTillAccount) {
+      setFormError('An active Physical Cash Custody account is required in this branch.');
       return;
     }
 

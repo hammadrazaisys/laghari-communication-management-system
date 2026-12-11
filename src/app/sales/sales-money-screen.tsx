@@ -46,7 +46,7 @@ export const SalesMoneyScreen: React.FC<SalesMoneyScreenProps> = ({
   const { currentBranch } = useBranch();
 
   const userId = session?.user.id || 'usr-sales-001';
-  const branchId = session?.assignedBranch || '';
+  const branchId = session?.assignedBranch || 'BR-001';
 
   const [activeShift, setActiveShift] = useState<ShiftRecord | undefined>(() =>
     shiftMockService.getActiveShiftForUser(userId)
@@ -238,40 +238,77 @@ export const SalesMoneyScreen: React.FC<SalesMoneyScreenProps> = ({
         </div>
       )}
 
-      {/* 3. Top Dynamic Balance Cards */}
-      <div className="space-y-2">
-        <div className="flex items-center justify-between px-0.5">
-          <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-            Assigned Float Wallets
-          </h3>
-          <span className="text-[10px] text-slate-400 font-medium">Dynamic Live Balances</span>
-        </div>
-
-        <div className="grid grid-cols-2 gap-2">
-          {assignedAccounts.map((acc) => (
-            <div
-              key={acc.id}
-              className="p-3 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-2"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-semibold text-slate-700 truncate pr-1">
-                  {acc.name}
-                </span>
-                {getAccountIcon(acc.type)}
-              </div>
-              <div>
-                <CurrencyText
-                  amount={acc.currentBalance}
-                  size="md"
-                  className="font-semibold text-slate-900 leading-none"
-                />
-                <div className="mt-1 flex items-center justify-between text-[10px] text-slate-400">
-                  <span className="truncate">{acc.provider}</span>
-                  <span className="font-mono text-emerald-600 font-semibold">{acc.status}</span>
-                </div>
-              </div>
+      {/* 3. Separated Cash Custody vs Money Service Digital Account Balances */}
+      <div className="space-y-2.5">
+        {assignedAccounts.filter((a) => a.type === 'PHYSICAL_CASH').length > 0 && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between px-0.5">
+              <h3 className="text-[11px] font-semibold text-emerald-700 uppercase tracking-wider">
+                Physical Cash Custody (Separate Till)
+              </h3>
+              <span className="text-[10px] text-slate-400 font-medium">Cashier Till</span>
             </div>
-          ))}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {assignedAccounts
+                .filter((a) => a.type === 'PHYSICAL_CASH')
+                .map((acc) => (
+                  <div
+                    key={acc.id}
+                    className="p-3 rounded-xl bg-emerald-50/50 border border-emerald-200/80 shadow-2xs flex items-center justify-between"
+                  >
+                    <div>
+                      <span className="text-[11px] font-semibold text-slate-800 block">
+                        {acc.name}
+                      </span>
+                      <span className="text-[10px] text-emerald-700">Physical Cash</span>
+                    </div>
+                    <CurrencyText
+                      amount={acc.currentBalance}
+                      size="md"
+                      className="font-semibold text-slate-900 leading-none"
+                    />
+                  </div>
+                ))}
+            </div>
+          </div>
+        )}
+
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between px-0.5">
+            <h3 className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+              Money Service Digital Accounts
+            </h3>
+            <span className="text-[10px] text-slate-400 font-medium">Separate Digital Float</span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            {assignedAccounts
+              .filter((a) => a.type !== 'PHYSICAL_CASH' && a.type !== 'LOAD_WALLET')
+              .map((acc) => (
+                <div
+                  key={acc.id}
+                  className="p-3 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-2"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-slate-700 truncate pr-1">
+                      {acc.name}
+                    </span>
+                    {getAccountIcon(acc.type)}
+                  </div>
+                  <div>
+                    <CurrencyText
+                      amount={acc.currentBalance}
+                      size="md"
+                      className="font-semibold text-slate-900 leading-none"
+                    />
+                    <div className="mt-1 flex items-center justify-between text-[10px] text-slate-400">
+                      <span className="truncate">{acc.provider}</span>
+                      <span className="font-mono text-emerald-600 font-semibold">{acc.status}</span>
+                    </div>
+                  </div>
+                </div>
+              ))}
+          </div>
         </div>
       </div>
 
@@ -374,8 +411,8 @@ export const SalesMoneyScreen: React.FC<SalesMoneyScreenProps> = ({
                       txn.transactionType === 'SEND_MONEY'
                         ? 'bg-slate-50 border-slate-100 text-slate-600'
                         : txn.transactionType === 'CASH_OUT'
-                        ? 'bg-emerald-50 border-emerald-100 text-emerald-600'
-                        : 'bg-slate-50 border-slate-100 text-slate-600'
+                          ? 'bg-emerald-50 border-emerald-100 text-emerald-600'
+                          : 'bg-slate-50 border-slate-100 text-slate-600'
                     )}
                   >
                     {txn.transactionType === 'SEND_MONEY' ? (

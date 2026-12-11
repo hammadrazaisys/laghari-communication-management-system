@@ -37,6 +37,9 @@
   input,
   select,
   textarea,
+  label,
+  optgroup,
+  dialog,
   table,
   th,
   td {

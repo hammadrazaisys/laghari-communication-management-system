@@ -101,11 +101,29 @@ class ExpenseCategoryMockService {
     return this.categories.find((c) => c.id === id);
   }
 
-  addCategory(data: { name: string; description: string; approvalThreshold?: number }): ExpenseCategory {
+  addCategory(data: { name: string; description?: string; approvalThreshold?: number }): ExpenseCategory {
+    const trimmedName = data.name.trim();
+    const existing = this.categories.find(
+      (c) => c.name.trim().toLowerCase() === trimmedName.toLowerCase()
+    );
+    if (existing) {
+      if (existing.status !== 'ACTIVE') {
+        existing.status = 'ACTIVE';
+        this.notify();
+      }
+      return existing;
+    }
+    const baseCode = trimmedName.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8) || 'EXP';
+    let candidateId = `CAT-${baseCode}`;
+    let suffix = 2;
+    while (this.categories.some((c) => c.id === candidateId)) {
+      candidateId = `CAT-${baseCode}-${suffix}`;
+      suffix++;
+    }
     const newCat: ExpenseCategory = {
-      id: `CAT-${data.name.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)}`,
-      name: data.name.trim(),
-      description: data.description.trim(),
+      id: candidateId,
+      name: trimmedName,
+      description: (data.description || '').trim(),
       approvalThreshold: data.approvalThreshold || 25000,
       status: 'ACTIVE',
     };

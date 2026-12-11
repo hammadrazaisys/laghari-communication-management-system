@@ -91,7 +91,7 @@ export class ReportExportService {
 <meta charset="utf-8" />
 <title>${escapeHtml(metadata.reportName)} — ${escapeHtml(businessName)}</title>
 <style>
-  body { font-family: Inter, system-ui, sans-serif; color: #0f172a; margin: 24px; font-size: 12px; }
+  body { font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 24px; font-size: 12px; }
   h1 { font-size: 18px; margin: 0 0 4px 0; }
   .meta { color: #475569; margin-bottom: 16px; line-height: 1.5; }
   table { width: 100%; border-collapse: collapse; margin-top: 8px; }

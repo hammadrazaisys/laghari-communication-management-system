@@ -1,4 +1,5 @@
 import { accountLedgerMockService } from './accountLedgerMockService';
+import { userMockService } from '../user/userMockService';
 import { loadPersistedData, savePersistedData } from '../storage/appDataPersistence';
 
 const ACCOUNTS_STORAGE_KEY = 'lc_store_payment_accounts';
@@ -12,6 +13,8 @@ export type PaymentAccountType =
   | 'ONLINE_ACCOUNT'
   | 'LOAD_WALLET'
   | 'OTHER';
+
+export type PaymentAccountCapability = 'BUSINESS_PAYMENT' | 'MONEY_SERVICE';
 
 export type PhysicalCashCustodyTier =
   | 'MANAGEMENT_SAFE'
@@ -74,6 +77,7 @@ export interface PaymentAccount {
   branchId: string;
   branchName: string;
   openingBalance: number;
+  openingDate?: string;
   currentBalance: number;
   status: 'ACTIVE' | 'INACTIVE';
   assignedUserIds: string[];
@@ -83,6 +87,7 @@ export interface PaymentAccount {
   createdAt: string;
   allowNegativeBalance?: boolean;
   isManagementVault?: boolean;
+  capabilities?: PaymentAccountCapability[];
 }
 
 export interface PaymentAccountFormData {
@@ -94,12 +99,14 @@ export interface PaymentAccountFormData {
   accountNumber: string;
   branchId: string;
   openingBalance: number;
+  openingDate?: string;
   status: 'ACTIVE' | 'INACTIVE';
   assignedUserIds?: string[];
   notes?: string;
   network?: string;
   allowNegativeBalance?: boolean;
   isManagementVault?: boolean;
+  capabilities?: PaymentAccountCapability[];
 }
 
 function roundMoney(value: number): number {
@@ -262,6 +269,7 @@ class PaymentAccountMockService {
     this.sharedMasters.set(masterId, master);
 
     const createdAtIso = new Date().toISOString();
+    const resolvedOpeningDate = createdAtIso.slice(0, 10);
     const seenBranches = new Set<string>();
 
     for (const alloc of params.branchAllocations) {
@@ -284,6 +292,7 @@ class PaymentAccountMockService {
         branchId: alloc.branchId,
         branchName: alloc.branchName,
         openingBalance: openBal,
+        openingDate: resolvedOpeningDate,
         currentBalance: openBal,
         status: 'ACTIVE',
         assignedUserIds: alloc.assignedUserIds || [],
@@ -343,6 +352,7 @@ class PaymentAccountMockService {
 
     const openBal = roundMoney(Math.max(0, Number(alloc.openingBalance) || 0));
     const createdAtIso = new Date().toISOString();
+    const resolvedOpeningDate = createdAtIso.slice(0, 10);
     const branchAcc: PaymentAccount = {
       id: branchSliceId,
       masterAccountId,
@@ -355,6 +365,7 @@ class PaymentAccountMockService {
       branchId: alloc.branchId,
       branchName: alloc.branchName,
       openingBalance: openBal,
+      openingDate: resolvedOpeningDate,
       currentBalance: openBal,
       status: 'ACTIVE',
       assignedUserIds: alloc.assignedUserIds || [],
@@ -524,15 +535,57 @@ class PaymentAccountMockService {
   addAccount(
     data: PaymentAccountFormData,
     branchNameMap: Record<string, string>,
-    actorUser: { id: string; fullName: string } = {
+    actorUser: {
+      id: string;
+      fullName: string;
+      role?: string;
+      assignedBranchId?: string | null;
+    } = {
       id: 'USR-SA-001',
       fullName: 'System Super Admin',
     }
   ): { success: boolean; account?: PaymentAccount; error?: string } {
+    const normalizedRole = actorUser.role ? actorUser.role.toUpperCase() : '';
+    if (normalizedRole === 'SALES') {
+      return {
+        success: false,
+        error: 'Sales / Cashier users cannot create or modify payment accounts.',
+      };
+    }
+    if (normalizedRole === 'ADMIN') {
+      const adminBranch =
+        actorUser.assignedBranchId ??
+        userMockService.getUserById(actorUser.id)?.assignedBranchId ??
+        null;
+      if (adminBranch && data.branchId && adminBranch !== data.branchId) {
+        return {
+          success: false,
+          error: 'Branch Admins can only create accounts in their assigned branch.',
+        };
+      }
+    }
     if (!data.name.trim()) return { success: false, error: 'Account Name is required.' };
     if (!data.provider.trim()) return { success: false, error: 'Provider Name is required.' };
     if (!data.accountNumber.trim()) return { success: false, error: 'Account Number is required.' };
-    if (!data.branchId) return { success: false, error: 'Branch is required.' };
+    if (!data.branchId || data.branchId === 'ALL') {
+      return { success: false, error: 'Concrete branch is required to create an account.' };
+    }
+
+    if (data.type !== 'PHYSICAL_CASH' && data.type !== 'LOAD_WALLET') {
+      const normalizedNumber = data.accountNumber.trim().toLowerCase();
+      const duplicate = this.accounts.find(
+        (a) =>
+          a.branchId === data.branchId &&
+          a.type === data.type &&
+          a.accountNumber.trim().toLowerCase() === normalizedNumber
+      );
+      if (duplicate) {
+        return {
+          success: false,
+          error: `Account "${duplicate.name}" (${duplicate.accountNumber}) already exists in this branch. Use ONE canonical account for both Business Payments and Money Services rather than creating duplicate balances.`,
+        };
+      }
+    }
 
     if (data.type !== 'PHYSICAL_CASH' && data.custodyTier !== undefined) {
       return {
@@ -555,7 +608,20 @@ class PaymentAccountMockService {
       ? resolvedCustodyTier === 'MANAGEMENT_SAFE' || Boolean(data.isManagementVault)
       : false;
 
-    const createdAtIso = new Date().toISOString();
+    const rawDate = (data.openingDate || '').trim();
+    let createdAtIso: string;
+    let resolvedOpeningDate: string;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+      const [yr, mo, dy] = rawDate.split('-').map(Number);
+      resolvedOpeningDate = rawDate;
+      createdAtIso = new Date(yr, mo - 1, dy, 6, 0, 0, 0).toISOString();
+    } else {
+      const parsedOpenDate = rawDate ? Date.parse(rawDate) : NaN;
+      createdAtIso = Number.isFinite(parsedOpenDate)
+        ? new Date(parsedOpenDate).toISOString()
+        : new Date().toISOString();
+      resolvedOpeningDate = createdAtIso.slice(0, 10);
+    }
     const newId = `ACC-${(this.accounts.length + 1).toString().padStart(3, '0')}`;
 
     const newAccount: PaymentAccount = {
@@ -572,6 +638,7 @@ class PaymentAccountMockService {
       branchId: data.branchId,
       branchName: branchNameMap[data.branchId] || 'Branch',
       openingBalance: openBal,
+      openingDate: resolvedOpeningDate,
       currentBalance: openBal,
       status: data.status || 'ACTIVE',
       assignedUserIds: data.assignedUserIds || [],
@@ -581,6 +648,14 @@ class PaymentAccountMockService {
       createdAt: createdAtIso,
       allowNegativeBalance: data.allowNegativeBalance,
       isManagementVault: isVault,
+      capabilities:
+        data.capabilities && data.capabilities.length > 0
+          ? [...data.capabilities]
+          : isPhysicalCash
+          ? ['BUSINESS_PAYMENT']
+          : data.type !== 'LOAD_WALLET'
+          ? ['BUSINESS_PAYMENT', 'MONEY_SERVICE']
+          : undefined,
     };
 
     this.accounts.push(newAccount);
@@ -606,12 +681,31 @@ class PaymentAccountMockService {
   updateAccount(
     id: string,
     data: Partial<PaymentAccountFormData>,
-    branchNameMap?: Record<string, string>
+    branchNameMap?: Record<string, string>,
+    actorUser?: { id?: string; role?: string; assignedBranchId?: string | null }
   ): { success: boolean; account?: PaymentAccount; error?: string } {
+    if (actorUser?.role && actorUser.role.toUpperCase() === 'SALES') {
+      return {
+        success: false,
+        error: 'Sales / Cashier users cannot modify account settings or opening balances.',
+      };
+    }
     const idx = this.accounts.findIndex((a) => a.id === id);
     if (idx === -1) return { success: false, error: 'Account not found.' };
 
     const existing = this.accounts[idx];
+    if (actorUser?.role && actorUser.role.toUpperCase() === 'ADMIN') {
+      const adminBranch =
+        actorUser.assignedBranchId ??
+        (actorUser.id ? userMockService.getUserById(actorUser.id)?.assignedBranchId : null) ??
+        null;
+      if (adminBranch && existing.branchId !== adminBranch) {
+        return {
+          success: false,
+          error: 'Branch Admins can only modify accounts in their assigned branch.',
+        };
+      }
+    }
     const effectiveType = data.type ?? existing.type;
 
     if (effectiveType !== 'PHYSICAL_CASH' && data.custodyTier !== undefined) {
@@ -621,16 +715,15 @@ class PaymentAccountMockService {
       };
     }
 
-    // Rule: cannot change opening balance after activity exists
+    // Rule: Opening Balance may be entered during initial setup only; never edited afterwards.
     if (
-      existing.hasActivity &&
       data.openingBalance !== undefined &&
-      data.openingBalance !== existing.openingBalance
+      roundMoney(data.openingBalance) !== roundMoney(existing.openingBalance)
     ) {
       return {
         success: false,
         error:
-          'Opening balance cannot be changed after account activity exists. Use an approved adjustment.',
+          'Opening balance is set during initial account setup only and cannot be modified afterwards.',
       };
     }
 
@@ -641,9 +734,11 @@ class PaymentAccountMockService {
         (data.isManagementVault ?? existing.isManagementVault ? 'MANAGEMENT_SAFE' : 'SALES_CUSTODY')
       : undefined;
 
+    const { currentBalance: _ignoredBalance, ...safePatch } = data as Partial<PaymentAccount>;
     const updated: PaymentAccount = {
       ...existing,
-      ...data,
+      ...safePatch,
+      currentBalance: existing.currentBalance,
       custodyTier: nextCustodyTier,
       custodianUserId: isPhysicalCash
         ? data.custodianUserId ?? existing.custodianUserId

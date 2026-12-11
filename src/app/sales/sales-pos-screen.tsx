@@ -12,7 +12,7 @@
  * 7. Post-sale thermal receipt preview
  */
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
 import { Product, InventoryDevice } from '../../types/inventory';
@@ -215,6 +215,8 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
   const [notFoundBarcode, setNotFoundBarcode] = useState<string | null>(null);
   const [quickCustError, setQuickCustError] = useState<string | null>(null);
   const [isPosting, setIsPosting] = useState(false);
+  const isPostingRef = useRef(false);
+  const [saleIdempotencyKey, setSaleIdempotencyKey] = useState<string>('');
 
   const handleScanCodeSubmit = (rawCode: string) => {
     const clean = (rawCode || '').trim();
@@ -425,9 +427,27 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
     }
   };
 
+  // Open Checkout Workflow safely when cart is non-empty
+  const handleOpenCheckout = () => {
+    if (cartItems.length === 0) return;
+    setCheckoutError(null);
+    setCheckoutStep(1);
+    if (!saleIdempotencyKey) {
+      setSaleIdempotencyKey(
+        `SALE-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`
+      );
+    }
+    setCheckoutOpen(true);
+  };
+
   // Final POS Post
   const handleConfirmAndPostSale = () => {
+    if (isPostingRef.current || isPosting) return;
     setCheckoutError(null);
+    if (cartItems.length === 0) {
+      setCheckoutError('Cart cannot be empty. Add at least one item before posting.');
+      return;
+    }
     if (!branchId || branchId === 'ALL') {
       setCheckoutError('Select a concrete operational branch before posting a sale.');
       return;
@@ -437,6 +457,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
       return;
     }
 
+    isPostingRef.current = true;
     setIsPosting(true);
     try {
       const targetPayAmount =
@@ -464,6 +485,9 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
       if (targetPayAmount > 0) {
         if (paymentMode === 'CASH') {
           const cashAcc = accounts.find((a) => a.id === selectedCashAccountId) || accounts[0];
+          if (!cashAcc) {
+            throw new Error('No active Cash account configured in this branch.');
+          }
           const tendered = Number(cashTendered) > 0 ? Number(cashTendered) : targetPayAmount;
           paymentAllocations.push({
             paymentMethod: 'CASH',
@@ -474,6 +498,9 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
           });
         } else if (paymentMode === 'BANK' || paymentMode === 'JAZZCASH' || paymentMode === 'EASYPAISA') {
           const digAcc = accounts.find((a) => a.id === selectedDigitalAccountId) || accounts[0];
+          if (!digAcc) {
+            throw new Error('No active Digital/Bank account configured in this branch.');
+          }
           paymentAllocations.push({
             paymentMethod: paymentMode,
             paymentAccountId: digAcc.id,
@@ -519,6 +546,10 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
         }
       }
 
+      const idempKey =
+        saleIdempotencyKey ||
+        `SALE-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+
       const invoice = salesMockService.postSale({
         branchId,
         shiftId: activeShift.id,
@@ -527,6 +558,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
         invoiceDiscountType,
         invoiceDiscountValue,
         payments: paymentAllocations,
+        idempotencyKey: idempKey,
         user: {
           id: session?.user.id || 'usr-sales-001',
           fullName: session?.user.fullName || 'Sales Operator',
@@ -537,6 +569,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
 
       // Clear cart
       posCartService.clearCart();
+      setSaleIdempotencyKey('');
       setCheckoutOpen(false);
       setPostedInvoice(invoice);
       setReceiptModalOpen(true);
@@ -546,12 +579,14 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
     } catch (err: any) {
       setCheckoutError(err.message || 'POS sale posting failed.');
     } finally {
+      isPostingRef.current = false;
       setIsPosting(false);
     }
   };
 
   const handleCancelDraftSale = () => {
     posCartService.clearCart();
+    setSaleIdempotencyKey('');
     setCheckoutOpen(false);
     setCheckoutStep(1);
     setSelectedCustomer(null);
@@ -564,7 +599,16 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
   const totalCartCount = cartItems.reduce((sum, it) => sum + it.quantity, 0);
 
   return (
-    <div className="space-y-4 pb-24 select-none">
+    <div
+      className={cn(
+        'select-none',
+        checkoutOpen
+          ? 'pb-0'
+          : cartItems.length > 0 && posMode === 'sale'
+            ? 'space-y-4 pb-28'
+            : 'space-y-4 pb-20'
+      )}
+    >
       {!checkoutOpen && (
         <>
       {/* 1. UNIFIED POS / COUNTER HEADER & SHIFT INDICATOR */}
@@ -848,41 +892,53 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
 
       {/* 5. STICKY BOTTOM CART ACTION BAR */}
       {cartItems.length > 0 && (
-        <div className="fixed bottom-16 left-0 right-0 max-w-[430px] mx-auto px-4 z-40 animate-in slide-in-from-bottom-3 duration-200">
-          <div
-            onClick={() => setCheckoutOpen(true)}
-            className="p-3 bg-slate-900 text-white rounded-xl shadow-md flex items-center justify-between cursor-pointer hover:bg-slate-800 active:scale-98 transition-all"
-          >
-            <div className="flex items-center gap-3">
-              <div className="relative p-2 bg-orange-500 text-white rounded-xl">
-                <ShoppingCart className="h-5 w-5" />
-                <span className="absolute -top-1 -right-1 h-4 w-4 bg-white text-orange-600 font-semibold text-[9px] rounded-full flex items-center justify-center">
-                  {totalCartCount}
-                </span>
+        <div
+          className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] left-0 right-0 max-w-[430px] mx-auto px-4 z-40"
+          data-testid="pos-sticky-cart-bar"
+        >
+          <div className="p-2.5 pl-3 bg-slate-900 text-white rounded-xl shadow-md flex items-center justify-between gap-2 border border-slate-800">
+            <button
+              type="button"
+              data-testid="pos-view-cart-cta"
+              onClick={handleOpenCheckout}
+              className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left cursor-pointer hover:opacity-95 active:scale-99 transition-all"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="relative p-2 bg-orange-500 text-white rounded-xl shrink-0">
+                  <ShoppingCart className="h-5 w-5" />
+                  <span className="absolute -top-1 -right-1 h-4 min-w-[16px] px-0.5 bg-white text-orange-600 font-semibold text-[9px] rounded-full flex items-center justify-center tabular-nums">
+                    {totalCartCount}
+                  </span>
+                </div>
+                <div className="min-w-0">
+                  <span className="text-xs font-semibold text-white block truncate">
+                    View Cart ({totalCartCount}) · Checkout
+                  </span>
+                  <span className="text-[10px] text-slate-300 block tabular-nums">
+                    {cartItems.length} item line(s) · {totalCartCount} unit(s)
+                  </span>
+                </div>
               </div>
-              <div>
-                <span className="text-xs font-semibold text-white block">View Cart & Checkout</span>
-                <span className="text-[10px] text-slate-400">
-                  {totalCartCount} unit(s) selected
-                </span>
-              </div>
-            </div>
 
-            <div className="flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleCancelDraftSale();
-                }}
-                className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-rose-600 text-[10px] font-semibold text-slate-200 hover:text-white transition-colors cursor-pointer"
-                title="Cancel Sale & Clear Cart"
-              >
-                Clear
-              </button>
-              <CurrencyText amount={calculatedTotals.grandTotal} size="md" className="text-white font-semibold tabular-nums" />
-              <ArrowRight className="h-4 w-4 text-orange-400" />
-            </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <CurrencyText
+                  amount={calculatedTotals.grandTotal}
+                  size="md"
+                  className="text-white font-semibold tabular-nums"
+                />
+                <ArrowRight className="h-4 w-4 text-orange-400 shrink-0" />
+              </div>
+            </button>
+
+            <button
+              type="button"
+              data-testid="pos-clear-cart-cta"
+              onClick={handleCancelDraftSale}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 text-[10px] font-semibold text-slate-200 hover:text-white transition-colors cursor-pointer shrink-0"
+              title="Cancel Sale & Clear Cart"
+            >
+              Clear
+            </button>
           </div>
         </div>
       )}
@@ -953,12 +1009,14 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
       )}
         </>
       )}
+        </>
+      )}
 
       {/* ================================================== */}
       {/* FULL-PAGE 4-STEP CHECKOUT WORKFLOW */}
       {/* ================================================== */}
       {checkoutOpen && (
-        <div className="-mx-3.5 -my-3.5 h-[calc(100dvh-118px)] overflow-hidden">
+        <div className="-mx-3.5 -mt-3.5 h-[calc(100dvh-128px-env(safe-area-inset-top)-env(safe-area-inset-bottom))] min-h-[360px] overflow-hidden">
           <WorkflowPageLayout
             title="POS Checkout"
             subtitle={`Step ${checkoutStep} of 4: ${
@@ -991,8 +1049,12 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                 {checkoutStep < 4 ? (
                   <Button
                     type="button"
-                    onClick={() => setCheckoutStep((prev) => (prev + 1) as any)}
-                    className="flex-1 h-11 text-xs font-semibold bg-orange-500 hover:bg-orange-600 text-white cursor-pointer shadow-xs flex items-center justify-center gap-1.5"
+                    disabled={cartItems.length === 0}
+                    onClick={() => {
+                      if (cartItems.length === 0) return;
+                      setCheckoutStep((prev) => (prev + 1) as any);
+                    }}
+                    className="flex-1 h-11 text-xs font-semibold bg-orange-500 hover:bg-orange-600 text-white cursor-pointer shadow-xs flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <span>Continue</span>
                     <ArrowRight className="h-4 w-4" />
@@ -1000,9 +1062,9 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                 ) : (
                   <Button
                     type="button"
-                    disabled={isPosting}
+                    disabled={isPosting || cartItems.length === 0}
                     onClick={handleConfirmAndPostSale}
-                    className="flex-1 h-11 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer shadow-xs"
+                    className="flex-1 h-11 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {isPosting ? 'Processing...' : 'Confirm & Post Sale'}
                   </Button>
@@ -1036,6 +1098,28 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                     </button>
                   </div>
 
+                  {cartItems.length === 0 ? (
+                    <div className="p-6 rounded-xl bg-white border border-slate-200 text-center space-y-3 text-xs">
+                      <ShoppingCart className="h-7 w-7 text-slate-300 mx-auto" />
+                      <div>
+                        <p className="font-semibold text-slate-800">Cart is Empty</p>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Add at least one product or handset before continuing to checkout.
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => {
+                          setCheckoutOpen(false);
+                          setCheckoutStep(1);
+                        }}
+                        className="h-9 text-xs font-semibold cursor-pointer"
+                      >
+                        Back to Products
+                      </Button>
+                    </div>
+                  ) : (
                   <div className="space-y-2.5">
                     {cartItems.map((it) => {
                       const isPhone = it.selectedDeviceIds && it.selectedDeviceIds.length > 0;
@@ -1118,6 +1202,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                       );
                     })}
                   </div>
+                  )}
                 </div>
               )}
 
@@ -1781,8 +1866,6 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
             handleSwitchMode('sale');
           }}
         />
-      )}
-        </>
       )}
     </div>
   );

@@ -14,6 +14,8 @@ export interface LoadVendor {
   vendorId: string;
   vendorName: string;
   phone: string;
+  branchId?: string;
+  address?: string;
   providerId?: string;
   providerName?: string;
   status: 'ACTIVE' | 'INACTIVE';
@@ -52,9 +54,12 @@ class LoadVendorMockService {
 
   private listeners: Set<() => void> = new Set();
 
-  getVendors(includeInactive = false): LoadVendor[] {
-    if (includeInactive) return [...this.vendors];
-    return this.vendors.filter((v) => v.status === 'ACTIVE');
+  getVendors(includeInactive = false, branchId?: string | 'ALL'): LoadVendor[] {
+    return this.vendors.filter((v) => {
+      const statusOk = includeInactive || v.status === 'ACTIVE';
+      const branchOk = !branchId || branchId === 'ALL' || !v.branchId || v.branchId === branchId;
+      return statusOk && branchOk;
+    });
   }
 
   getVendorById(id: string): LoadVendor | undefined {
@@ -65,6 +70,8 @@ class LoadVendorMockService {
     data: {
       vendorName: string;
       phone: string;
+      branchId?: string;
+      address?: string;
       providerId?: string;
       providerName?: string;
       notes?: string;
@@ -88,6 +95,8 @@ class LoadVendorMockService {
       vendorId: id,
       vendorName: name,
       phone,
+      branchId: data.branchId && data.branchId !== 'ALL' ? data.branchId : undefined,
+      address: data.address?.trim() || undefined,
       providerId: data.providerId?.trim() || undefined,
       providerName: data.providerName?.trim() || undefined,
       status: 'ACTIVE',
@@ -106,6 +115,8 @@ class LoadVendorMockService {
     patch: {
       vendorName?: string;
       phone?: string;
+      branchId?: string;
+      address?: string;
       providerId?: string;
       providerName?: string;
       status?: 'ACTIVE' | 'INACTIVE';
@@ -125,6 +136,8 @@ class LoadVendorMockService {
       v.vendorName = n;
     }
     if (patch.phone !== undefined) v.phone = patch.phone.trim();
+    if (patch.branchId !== undefined) v.branchId = patch.branchId && patch.branchId !== 'ALL' ? patch.branchId : undefined;
+    if (patch.address !== undefined) v.address = patch.address.trim() || undefined;
     if (patch.providerId !== undefined) v.providerId = patch.providerId.trim() || undefined;
     if (patch.providerName !== undefined) v.providerName = patch.providerName.trim() || undefined;
     if (patch.status !== undefined) v.status = patch.status;

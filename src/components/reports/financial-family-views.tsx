@@ -1,6 +1,6 @@
 /**
  * Financial Family Views (`Income & Expense` | `Detailed Income` | `Detailed Expenses` |
- * `Profit & Loss` | `Cash Book` | `Trial Balance` | `Balance Sheet`)
+ * `Profit & Loss` | `Trial Balance` | `Balance Sheet`)
  * Laghari Communication Management System
  *
  * Mobile-first, 2-4 summary KPIs, progressive disclosure, NO Tax UI.
@@ -9,7 +9,6 @@
 import React, { useState } from 'react';
 import {
   BalanceSheetReport,
-  CashBookReport,
   DetailedExpenseLine,
   DetailedIncomeLine,
   TrialBalanceReport,
@@ -37,7 +36,6 @@ export type FinancialSubTab =
   | 'detailed-income'
   | 'detailed-expenses'
   | 'pnl'
-  | 'cashbook'
   | 'trial'
   | 'bs';
 
@@ -47,7 +45,6 @@ export interface FinancialFamilyViewsProps {
   incomeStatement: IncomeStatementReport;
   detailedIncome: DetailedIncomeLine[];
   detailedExpenses: DetailedExpenseLine[];
-  cashBook: CashBookReport;
   trialBalance: TrialBalanceReport;
   balanceSheet: BalanceSheetReport;
   branchComparisons?: BranchComparisonRow[];
@@ -61,7 +58,6 @@ export const FinancialFamilyViews: React.FC<FinancialFamilyViewsProps> = ({
   incomeStatement,
   detailedIncome,
   detailedExpenses,
-  cashBook,
   trialBalance,
   balanceSheet,
   branchComparisons = [],
@@ -75,7 +71,6 @@ export const FinancialFamilyViews: React.FC<FinancialFamilyViewsProps> = ({
     { id: 'detailed-income', label: 'Detailed Income' },
     { id: 'detailed-expenses', label: 'Detailed Expenses' },
     { id: 'pnl', label: 'Profit & Loss' },
-    { id: 'cashbook', label: 'Cash Book' },
     { id: 'trial', label: 'Trial Balance' },
     { id: 'bs', label: 'Balance Sheet' },
   ];
@@ -335,57 +330,7 @@ export const FinancialFamilyViews: React.FC<FinancialFamilyViewsProps> = ({
         </div>
       )}
 
-      {/* 5. CASH BOOK */}
-      {subTab === 'cashbook' && (
-        <div className="space-y-2.5">
-          <div className="grid grid-cols-2 gap-2">
-            <ReportKpiCard title="Opening Cash" amount={cashBook.openingCash} variant="blue" icon={<Wallet className="h-4 w-4" />} />
-            <ReportKpiCard title="Closing Cash" amount={cashBook.closingCash} variant="default" icon={<Wallet className="h-4 w-4" />} />
-            <ReportKpiCard title="Total Cash In" amount={cashBook.totalCashIn} variant="success" icon={<TrendingUp className="h-4 w-4" />} />
-            <ReportKpiCard title="Total Cash Out" amount={cashBook.totalCashOut} variant="rose" icon={<Wallet className="h-4 w-4" />} />
-          </div>
-
-          <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 shadow-2xs overflow-hidden">
-            {cashBook.entries.length > 0 ? (
-              cashBook.entries.map((entry) => (
-                <div key={entry.id} className="p-3 flex items-start justify-between gap-2 text-xs">
-                  <div className="min-w-0">
-                    <span className="font-semibold text-slate-900 block truncate">
-                      {entry.accountName} · {entry.sourceType}
-                    </span>
-                    <p className="text-[10.5px] text-slate-500 truncate">{entry.description}</p>
-                    <p className="text-[10px] text-slate-400 mt-0.5">
-                      {entry.reference} · {entry.userName} · {entry.branchName} · {new Date(entry.timestamp).toLocaleString()}
-                    </p>
-                  </div>
-                  <div className="text-right font-mono tabular-nums shrink-0">
-                    {entry.cashIn > 0 && (
-                      <span className="text-emerald-700 font-semibold block">
-                        +Rs {entry.cashIn.toLocaleString()}
-                      </span>
-                    )}
-                    {entry.cashOut > 0 && (
-                      <span className="text-rose-700 font-semibold block">
-                        -Rs {entry.cashOut.toLocaleString()}
-                      </span>
-                    )}
-                    <span className="text-[10px] text-slate-400">
-                      Bal: Rs {entry.runningBalance.toLocaleString()}
-                    </span>
-                  </div>
-                </div>
-              ))
-            ) : (
-              <div className="p-6 text-center text-xs text-slate-400 flex flex-col items-center gap-1">
-                <Wallet className="h-5 w-5 text-slate-300" />
-                <span>No physical cash movements recorded in {cashBook.dateRangeLabel}.</span>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* 6. TRIAL BALANCE */}
+      {/* 5. TRIAL BALANCE */}
       {subTab === 'trial' && (
         <div className="space-y-2.5">
           <div className="grid grid-cols-2 gap-2">

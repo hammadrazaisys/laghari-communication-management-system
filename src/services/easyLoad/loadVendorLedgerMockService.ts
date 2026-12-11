@@ -21,6 +21,7 @@ import { accountLedgerMockService } from '../account/accountLedgerMockService';
 import { shiftMockService } from '../shift/shiftMockService';
 import { loadProviderMockService } from './loadProviderMockService';
 import { loadAccountMockService } from './loadAccountMockService';
+import { loadPackageMockService } from './loadPackageMockService';
 import { loadVendorMockService } from './loadVendorMockService';
 import { loadPersistedData, savePersistedData } from '../storage/appDataPersistence';
 
@@ -57,6 +58,7 @@ export interface LoadVendorLedgerEntry {
 export interface LoadPurchaseRecord {
   id: string;
   purchaseNo: string;
+  purchaseType?: 'LOAD' | 'PACKAGE';
   branchId: string;
   branchName: string;
   vendorId: string;
@@ -65,6 +67,10 @@ export interface LoadPurchaseRecord {
   providerName: string;
   loadAccountId: string;
   loadAccountName: string;
+  packageId?: string;
+  packageName?: string;
+  packageQuantity?: number;
+  packageUnitCost?: number;
   faceValue: number;
   purchaseCost: number;
   unitCostFactor: number;
@@ -839,6 +845,403 @@ class LoadVendorLedgerMockService {
     this.vendorReturns.unshift(record);
     this.notify();
     return { success: true, vendorReturn: record };
+  }
+
+  recordOpeningBalance(params: {
+    branchId: string;
+    vendorId: string;
+    amount: number;
+    isAdvance?: boolean;
+    reference?: string;
+    notes?: string;
+    actorUserId: string;
+    timestamp?: string;
+  }): { success: boolean; entry?: LoadVendorLedgerEntry; error?: string } {
+    const auth = validateMgmtActorAndBranch(params.actorUserId, params.branchId, 'Easy Load vendor opening balance');
+    if (!auth.ok || !auth.user) return { success: false, error: auth.error };
+
+    const vendor = loadVendorMockService.getVendorById(params.vendorId);
+    if (!vendor) return { success: false, error: 'Vendor not found.' };
+
+    const existing = this.entries.filter(
+      (e) => e.vendorId === vendor.id && e.branchId === params.branchId
+    );
+    if (existing.length > 0) {
+      return {
+        success: false,
+        error: 'Opening balance can only be recorded before ledger activity exists.',
+      };
+    }
+
+    const amt = roundMoney(params.amount);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      return { success: false, error: 'Opening balance must be greater than zero.' };
+    }
+
+    const entry = this.appendEntry({
+      vendorId: vendor.id,
+      vendorName: vendor.vendorName,
+      branchId: params.branchId,
+      entryType: 'OPENING_BALANCE',
+      reference: params.reference?.trim() || `OPEN-${vendor.vendorId}`,
+      debit: params.isAdvance ? amt : 0,
+      credit: params.isAdvance ? 0 : amt,
+      actorUserId: auth.user.id,
+      actorUserName: auth.user.fullName,
+      timestamp: params.timestamp || new Date().toISOString(),
+      notes:
+        params.notes?.trim() ||
+        (params.isAdvance ? 'Opening Vendor Advance' : 'Opening Vendor Payable'),
+    });
+    return { success: true, entry };
+  }
+
+  /**
+   * Discrete Package Unit Purchase from Easy Load Vendor.
+   * - Increases Package Available Qty & tracks unit cost
+   * - Deducts paidAmount from selected Payment Account (Expense = 0)
+   * - Posts unpaid Total Cost to Vendor Ledger (credit payable)
+   * - Does NOT double-count Provider Face Balance!
+   */
+  recordPackagePurchase(params: {
+    branchId: string;
+    vendorId: string;
+    providerId: string;
+    packageId: string;
+    quantity: number;
+    unitCost: number;
+    paidAmount?: number;
+    paymentAccountId?: string;
+    reference?: string;
+    notes?: string;
+    actorUserId: string;
+    shiftId?: string;
+    timestamp?: string;
+  }): { success: boolean; purchase?: LoadPurchaseRecord; error?: string } {
+    const auth = validateMgmtActorAndBranch(
+      params.actorUserId,
+      params.branchId,
+      'Easy Load package purchase'
+    );
+    if (!auth.ok || !auth.user) return { success: false, error: auth.error };
+
+    const vendor = loadVendorMockService.getVendorById(params.vendorId);
+    if (!vendor || vendor.status !== 'ACTIVE') {
+      return { success: false, error: 'Selected Easy Load vendor is invalid or inactive.' };
+    }
+
+    const provider = loadProviderMockService.getProviderById(params.providerId);
+    if (!provider || provider.status !== 'ACTIVE') {
+      return { success: false, error: 'Selected telecom provider is invalid or inactive.' };
+    }
+
+    const pkg = loadPackageMockService.getPackageById(params.packageId);
+    if (!pkg || pkg.status !== 'ACTIVE') {
+      return { success: false, error: 'Selected package is invalid or inactive.' };
+    }
+    if (pkg.providerId !== provider.id) {
+      return {
+        success: false,
+        error: `Package "${pkg.packageName}" belongs to ${pkg.providerName}, not ${provider.name}.`,
+      };
+    }
+
+    const quantity = Math.floor(Number(params.quantity) || 0);
+    const unitCost = roundMoney(params.unitCost);
+    if (quantity <= 0) return { success: false, error: 'Package quantity must be greater than zero.' };
+    if (!Number.isFinite(unitCost) || unitCost <= 0) {
+      return { success: false, error: 'Cost per unit must be greater than zero.' };
+    }
+
+    const purchaseCost = roundMoney(quantity * unitCost);
+    const paidAmount = roundMoney(params.paidAmount ?? purchaseCost);
+    if (!Number.isFinite(paidAmount) || paidAmount < 0 || paidAmount > purchaseCost) {
+      return {
+        success: false,
+        error: `Paid amount (Rs ${paidAmount}) must be between 0 and total purchase cost (Rs ${purchaseCost}).`,
+      };
+    }
+
+    let payAcc: ReturnType<typeof paymentAccountMockService.getAccountById>;
+    if (paidAmount > 0) {
+      if (!params.paymentAccountId) {
+        return { success: false, error: 'Payment source account is required when paidAmount > 0.' };
+      }
+      payAcc = paymentAccountMockService.getAccountById(params.paymentAccountId);
+      if (!payAcc || payAcc.status !== 'ACTIVE') {
+        return { success: false, error: 'Selected payment account is missing or inactive.' };
+      }
+      if (payAcc.type === 'LOAD_WALLET') {
+        return { success: false, error: 'Cannot pay vendor using a LOAD_WALLET account.' };
+      }
+      if (payAcc.branchId !== params.branchId) {
+        return {
+          success: false,
+          error: `Cross-branch payment account blocked: "${payAcc.name}" belongs to ${payAcc.branchId}.`,
+        };
+      }
+      if (payAcc.currentBalance < paidAmount && !payAcc.allowNegativeBalance) {
+        return {
+          success: false,
+          error: `Insufficient balance in ${payAcc.name}. Available: Rs ${payAcc.currentBalance.toLocaleString()}, Required: Rs ${paidAmount.toLocaleString()}.`,
+        };
+      }
+    }
+
+    const now = params.timestamp || new Date().toISOString();
+    const seq = String(this.purchases.length + 1).padStart(4, '0');
+    const purchaseNo = `ELPK-${params.branchId}-${seq}`;
+    const creditPayable = roundMoney(purchaseCost - paidAmount);
+    const branchName = branchMockService.getBranchById(params.branchId)?.name || params.branchId;
+
+    const stockRes = loadPackageMockService.addPackageStock(
+      {
+        packageId: pkg.id,
+        quantity,
+        unitCost,
+        branchId: params.branchId,
+        referenceId: purchaseNo,
+        referenceNo: params.reference?.trim() || purchaseNo,
+        notes: params.notes || `Package purchase from ${vendor.vendorName} (${quantity} × Rs ${unitCost})`,
+      },
+      { actorUserId: auth.user.id, actorRole: auth.user.role, actorUserName: auth.user.fullName }
+    );
+    if (!stockRes.success) {
+      return { success: false, error: stockRes.error || 'Failed to update package stock.' };
+    }
+
+    if (paidAmount > 0 && payAcc) {
+      const nextPayBal = paymentAccountMockService.updateBalance(payAcc.id, -paidAmount);
+      accountLedgerMockService.addEntry({
+        branchId: params.branchId,
+        accountId: payAcc.id,
+        accountName: payAcc.name,
+        timestamp: now,
+        type: 'ADJUSTMENT',
+        sourceType: 'EASY_LOAD_PACKAGE_PURCHASE',
+        sourceId: purchaseNo,
+        direction: 'MONEY_OUT',
+        amount: paidAmount,
+        reference: params.reference?.trim() || purchaseNo,
+        moneyIn: 0,
+        moneyOut: paidAmount,
+        runningBalance: nextPayBal,
+        balanceAfter: nextPayBal,
+        userId: auth.user.id,
+        actorUserId: auth.user.id,
+        userName: auth.user.fullName,
+        notes: `Package purchase (${pkg.packageName} ×${quantity}) from ${vendor.vendorName}`,
+      });
+    }
+
+    if (creditPayable > 0) {
+      this.appendEntry({
+        vendorId: vendor.id,
+        vendorName: vendor.vendorName,
+        branchId: params.branchId,
+        entryType: 'CREDIT_LOAD_PURCHASE',
+        reference: params.reference?.trim() || purchaseNo,
+        referenceId: purchaseNo,
+        providerId: provider.id,
+        debit: 0,
+        credit: creditPayable,
+        actorUserId: auth.user.id,
+        actorUserName: auth.user.fullName,
+        timestamp: now,
+        notes: `Package Purchase ${purchaseNo}: ${pkg.packageName} ×${quantity}, Cost Rs ${purchaseCost}, Paid Rs ${paidAmount}`,
+      });
+    }
+
+    const paymentStatus: LoadPurchaseRecord['paymentStatus'] =
+      paidAmount === 0 ? 'CREDIT' : creditPayable === 0 ? 'PAID' : 'PARTIAL';
+
+    const record: LoadPurchaseRecord = {
+      id: purchaseNo,
+      purchaseNo,
+      purchaseType: 'PACKAGE',
+      branchId: params.branchId,
+      branchName,
+      vendorId: vendor.id,
+      vendorName: vendor.vendorName,
+      providerId: provider.id,
+      providerName: provider.name,
+      loadAccountId: `PKG-${pkg.id}-${params.branchId}`,
+      loadAccountName: `${pkg.packageName} Stock`,
+      packageId: pkg.id,
+      packageName: pkg.packageName,
+      packageQuantity: quantity,
+      packageUnitCost: unitCost,
+      faceValue: 0,
+      purchaseCost,
+      unitCostFactor: 1,
+      paidAmount,
+      creditPayable,
+      paymentAccountId: payAcc?.id,
+      paymentAccountName: payAcc?.name,
+      paymentStatus,
+      reference: params.reference?.trim(),
+      notes: params.notes?.trim(),
+      actorUserId: auth.user.id,
+      actorUserName: auth.user.fullName,
+      timestamp: now,
+    };
+
+    this.purchases.unshift(record);
+    this.notify();
+    return { success: true, purchase: record };
+  }
+
+  recordVendorAdjustment(params: {
+    branchId: string;
+    vendorId: string;
+    adjustmentType: 'DEBIT' | 'CREDIT';
+    amount: number;
+    reason: string;
+    reference?: string;
+    actorUserId: string;
+    timestamp?: string;
+  }): { success: boolean; entry?: LoadVendorLedgerEntry; newBalance?: number; error?: string } {
+    const auth = validateMgmtActorAndBranch(params.actorUserId, params.branchId, 'Easy Load vendor adjustment');
+    if (!auth.ok || !auth.user) return { success: false, error: auth.error };
+
+    const vendor = loadVendorMockService.getVendorById(params.vendorId);
+    if (!vendor) return { success: false, error: 'Easy Load vendor not found.' };
+
+    const amt = roundMoney(params.amount);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      return { success: false, error: 'Adjustment amount must be greater than zero.' };
+    }
+    if (!params.reason?.trim()) {
+      return { success: false, error: 'Adjustment reason is required.' };
+    }
+
+    const now = params.timestamp || new Date().toISOString();
+    const ref = params.reference?.trim() || `ELVA-${params.branchId}-${String(this.entries.length + 1).padStart(4, '0')}`;
+    const entry = this.appendEntry({
+      vendorId: vendor.id,
+      vendorName: vendor.vendorName,
+      branchId: params.branchId,
+      entryType: 'APPROVED_ADJUSTMENT',
+      reference: ref,
+      debit: params.adjustmentType === 'DEBIT' ? amt : 0,
+      credit: params.adjustmentType === 'CREDIT' ? amt : 0,
+      actorUserId: auth.user.id,
+      actorUserName: auth.user.fullName,
+      timestamp: now,
+      notes: params.reason.trim(),
+    });
+
+    return { success: true, entry, newBalance: entry.runningBalance };
+  }
+
+  getVendorLedgerSummary(
+    vendorId: string,
+    branchId: string | 'ALL' = 'ALL'
+  ): {
+    openingPayable: number;
+    creditPurchasesCost: number;
+    vendorPayments: number;
+    vendorReturnsCredits: number;
+    adjustmentsNet: number;
+    closingBalance: number;
+    entries: LoadVendorLedgerEntry[];
+  } {
+    const entries = this.getEntries(branchId, vendorId);
+    const openingPayable = roundMoney(
+      entries
+        .filter((e) => e.entryType === 'OPENING_BALANCE')
+        .reduce((s, e) => s + e.credit - e.debit, 0)
+    );
+    const creditPurchasesCost = roundMoney(
+      entries
+        .filter((e) => e.entryType === 'CREDIT_LOAD_PURCHASE')
+        .reduce((s, e) => s + e.credit - e.debit, 0)
+    );
+    const vendorPayments = roundMoney(
+      entries
+        .filter((e) => e.entryType === 'VENDOR_PAYMENT')
+        .reduce((s, e) => s + e.debit - e.credit, 0)
+    );
+    const vendorReturnsCredits = roundMoney(
+      entries
+        .filter((e) => e.entryType === 'VENDOR_RETURN')
+        .reduce((s, e) => s + e.debit - e.credit, 0)
+    );
+    const adjustmentsNet = roundMoney(
+      entries
+        .filter((e) => e.entryType === 'APPROVED_ADJUSTMENT')
+        .reduce((s, e) => s + e.credit - e.debit, 0)
+    );
+    const closingBalance = roundMoney(this.getVendorBalance(vendorId, branchId));
+
+    return {
+      openingPayable,
+      creditPurchasesCost,
+      vendorPayments,
+      vendorReturnsCredits,
+      adjustmentsNet,
+      closingBalance,
+      entries,
+    };
+  }
+
+  getProviderRelatedVendorPayable(
+    providerId: string,
+    branchId: string | 'ALL' = 'ALL'
+  ): {
+    totalPayable: number;
+    vendors: Array<{ vendorId: string; vendorName: string; attributablePayable: number; totalVendorBalance: number }>;
+  } {
+    const vendors = loadVendorMockService.getVendors(true);
+    const matched: Array<{ vendorId: string; vendorName: string; attributablePayable: number; totalVendorBalance: number }> = [];
+    let totalPayable = 0;
+
+    for (const v of vendors) {
+      const openBal = Math.max(0, roundMoney(this.getVendorBalance(v.id, branchId)));
+      if (openBal <= 0) continue;
+
+      const vPurchases = this.getPurchases(branchId, v.id);
+      const vCreditEntries = this.getEntries(branchId, v.id).filter(
+        (e) => e.providerId && e.credit > 0
+      );
+
+      const creditByProv = new Map<string, number>();
+      for (const p of vPurchases) {
+        if (p.creditPayable > 0) {
+          creditByProv.set(p.providerId, roundMoney((creditByProv.get(p.providerId) || 0) + p.creditPayable));
+        }
+      }
+      if (creditByProv.size === 0) {
+        for (const e of vCreditEntries) {
+          if (e.providerId) {
+            creditByProv.set(e.providerId, roundMoney((creditByProv.get(e.providerId) || 0) + e.credit));
+          }
+        }
+      }
+
+      let share = 0;
+      const totalCred = Array.from(creditByProv.values()).reduce((s, val) => s + val, 0);
+      if (totalCred > 0) {
+        const provCred = creditByProv.get(providerId) || 0;
+        if (provCred > 0) {
+          share = roundMoney((openBal * provCred) / totalCred);
+        }
+      } else if (v.providerId === providerId) {
+        share = openBal;
+      }
+
+      if (share > 0) {
+        totalPayable = roundMoney(totalPayable + share);
+        matched.push({
+          vendorId: v.id,
+          vendorName: v.vendorName,
+          attributablePayable: share,
+          totalVendorBalance: openBal,
+        });
+      }
+    }
+
+    return { totalPayable, vendors: matched };
   }
 
   subscribe(listener: () => void): () => void {

@@ -56,6 +56,14 @@ export const PaymentAccountsScreen: React.FC = () => {
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
   const [activeDetailTab, setActiveDetailTab] = useState<'overview' | 'ledger' | 'users'>('overview');
 
+  const todayIsoDate = useMemo(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }, []);
+
   // Form State
   const [formData, setFormData] = useState<PaymentAccountFormData>({
     name: '',
@@ -64,6 +72,7 @@ export const PaymentAccountsScreen: React.FC = () => {
     accountNumber: '',
     branchId: session?.assignedBranch || branches[0]?.id || '',
     openingBalance: 0,
+    openingDate: todayIsoDate,
     status: 'ACTIVE',
     notes: '',
     network: '',
@@ -108,8 +117,87 @@ export const PaymentAccountsScreen: React.FC = () => {
 
   const accountLedgerEntries = useMemo(() => {
     if (!selectedAccountId) return [];
-    return accountLedgerMockService.getEntriesForAccount(selectedAccountId);
-  }, [selectedAccountId, viewMode, activeDetailTab]);
+    const entries = accountLedgerMockService.getEntriesForAccount(selectedAccountId);
+    // Statement order: Opening Balance first, then chronological Money In / Out
+    return [...entries].sort((a, b) => {
+      if (a.type === 'OPENING_BALANCE' && b.type !== 'OPENING_BALANCE') return -1;
+      if (b.type === 'OPENING_BALANCE' && a.type !== 'OPENING_BALANCE') return 1;
+      return new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime();
+    });
+  }, [selectedAccountId, viewMode, activeDetailTab, accounts]);
+
+  const accountSummary = useMemo(() => {
+    if (!selectedAccount) {
+      return { openingBalance: 0, moneyIn: 0, moneyOut: 0, currentBalance: 0 };
+    }
+    const recon = accountLedgerMockService.reconcileAccount(selectedAccount.id);
+    const openingBalance =
+      recon.openingBalance > 0 ? recon.openingBalance : selectedAccount.openingBalance;
+    return {
+      openingBalance,
+      moneyIn: recon.totalMoneyIn,
+      moneyOut: recon.totalMoneyOut,
+      currentBalance: selectedAccount.currentBalance,
+    };
+  }, [selectedAccount, accountLedgerEntries]);
+
+  const formatAccountTypeLabel = (type: PaymentAccountType) => {
+    switch (type) {
+      case 'PHYSICAL_CASH':
+        return 'Physical Cash';
+      case 'JAZZCASH':
+        return 'JazzCash';
+      case 'EASYPAISA':
+        return 'Easypaisa';
+      case 'LOAD_WALLET':
+        return 'Load Wallet';
+      case 'BANK':
+        return 'Bank';
+      case 'ONLINE_ACCOUNT':
+        return 'Online Account';
+      default:
+        return 'Other';
+    }
+  };
+
+  const formatLedgerEntryType = (type: AccountLedgerEntry['type']) => {
+    switch (type) {
+      case 'OPENING_BALANCE':
+        return 'Opening Balance';
+      case 'POS_SALE':
+        return 'POS Sale';
+      case 'CUSTOMER_PAYMENT':
+        return 'Customer Collection';
+      case 'MONEY_SERVICE':
+        return 'Money Service';
+      case 'EASY_LOAD':
+        return 'Easy Load';
+      case 'PURCHASE_PAYMENT':
+        return 'Purchase Payment';
+      case 'PURCHASE_REFUND':
+        return 'Product Return Refund';
+      case 'SUPPLIER_PAYMENT':
+        return 'Supplier Payment';
+      case 'EXPENSE':
+        return 'Operating Expense';
+      case 'INTERNAL_TRANSFER':
+        return 'Account Transfer';
+      case 'CASH_TRANSFER_OUT':
+        return 'Cash Transfer Out';
+      case 'CASH_TRANSFER_IN':
+        return 'Cash Transfer In';
+      case 'BRANCH_ALLOCATION_TRANSFER':
+        return 'Branch Allocation Transfer';
+      case 'SETTLEMENT':
+        return 'Cash Settlement';
+      case 'ADJUSTMENT':
+        return 'Adjustment';
+      case 'REVERSAL':
+        return 'Reversal / Void';
+      default:
+        return String(type).replace(/_/g, ' ');
+    }
+  };
 
   // Branch staff for user assignment tab
   const branchStaff = useMemo(() => {
@@ -147,6 +235,7 @@ export const PaymentAccountsScreen: React.FC = () => {
       accountNumber: '',
       branchId: isSuperAdmin ? (currentBranchId !== 'ALL' ? currentBranchId : '') : session?.assignedBranch || '',
       openingBalance: 0,
+      openingDate: todayIsoDate,
       status: 'ACTIVE',
       notes: '',
       network: '',
@@ -164,6 +253,7 @@ export const PaymentAccountsScreen: React.FC = () => {
       accountNumber: acc.accountNumber,
       branchId: acc.branchId,
       openingBalance: acc.openingBalance,
+      openingDate: acc.openingDate || acc.createdAt.slice(0, 10),
       status: acc.status,
       notes: acc.notes || '',
       network: acc.network || '',
@@ -177,11 +267,20 @@ export const PaymentAccountsScreen: React.FC = () => {
     setFormError(null);
 
     if (viewMode === 'add') {
+      if ((Number(formData.openingBalance) || 0) < 0) {
+        setFormError('Opening balance cannot be negative.');
+        return;
+      }
       const res = paymentAccountMockService.addAccount(
         formData,
         branchNameMap,
         session?.user
-          ? { id: session.user.id, fullName: session.user.fullName }
+          ? {
+              id: session.user.id,
+              fullName: session.user.fullName,
+              role: session.user.role,
+              assignedBranchId: session.assignedBranch,
+            }
           : undefined
       );
       if (!res.success) {
@@ -191,7 +290,18 @@ export const PaymentAccountsScreen: React.FC = () => {
       setSelectedAccountId(res.account?.id || null);
       setViewMode('detail');
     } else if (viewMode === 'edit' && selectedAccountId) {
-      const res = paymentAccountMockService.updateAccount(selectedAccountId, formData, branchNameMap);
+      const res = paymentAccountMockService.updateAccount(
+        selectedAccountId,
+        formData,
+        branchNameMap,
+        session?.user
+          ? {
+              id: session.user.id,
+              role: session.user.role,
+              assignedBranchId: session.assignedBranch,
+            }
+          : undefined
+      );
       if (!res.success) {
         setFormError(res.error || 'Failed to update account.');
         return;
@@ -319,12 +429,16 @@ export const PaymentAccountsScreen: React.FC = () => {
 
                   <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
                     <div className="text-slate-500">
-                      <span className="text-[10px] text-slate-400 block">{acc.branchName}</span>
-                      <span>{acc.assignedUserIds.length} operators authorized</span>
+                      <span className="text-[10.5px] font-medium text-slate-600 block">
+                        {formatAccountTypeLabel(acc.type)} · {acc.branchName}
+                      </span>
+                      <span className="text-[10.5px] text-slate-400 tabular-nums">
+                        Opening: Rs {acc.openingBalance.toLocaleString()}
+                      </span>
                     </div>
 
                     <div className="text-right">
-                      <span className="text-[10px] text-slate-400 block">Expected Balance</span>
+                      <span className="text-[10px] text-slate-400 block">Current Balance</span>
                       <CurrencyText amount={acc.currentBalance} size="sm" className="font-semibold text-slate-900" />
                     </div>
                   </div>
@@ -403,33 +517,51 @@ export const PaymentAccountsScreen: React.FC = () => {
               <StatusBadge status={selectedAccount.status} size="md" />
             </div>
 
-            <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
-              <div>
-                <span className="text-[10px] text-slate-400 block">{selectedAccount.branchName}</span>
-                <span className="text-slate-600 font-medium">Opening: Rs {selectedAccount.openingBalance.toLocaleString()}</span>
+            <div className="pt-2 border-t border-slate-100 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between text-[11px] text-slate-500">
+                <span>
+                  {formatAccountTypeLabel(selectedAccount.type)} · {selectedAccount.branchName}
+                </span>
+                <span>
+                  Opening Date: {selectedAccount.openingDate || selectedAccount.createdAt.slice(0, 10)}
+                </span>
               </div>
+
               {selectedAccount.masterAccountId && (
-                <div className="text-right">
-                  <span className="text-[10px] text-orange-700 font-medium block">
-                    Company Shared Total
-                  </span>
+                <div className="flex items-center justify-between p-2 rounded-lg bg-orange-50 border border-orange-200/80 text-[11px]">
+                  <span className="text-orange-800 font-medium">Company Shared Total</span>
                   <CurrencyText
                     amount={paymentAccountMockService.getCompanyOperationalBalanceForMaster(
                       selectedAccount.masterAccountId
                     )}
                     size="sm"
-                    className="font-semibold text-orange-800"
+                    className="font-semibold text-orange-900"
                   />
                 </div>
               )}
-              <div className="text-right">
-                <span className="text-[10px] text-slate-400 block">Expected Balance</span>
-                <CurrencyText amount={selectedAccount.currentBalance} size="md" className="font-semibold text-orange-600" />
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80">
+                  <span className="text-[10px] text-slate-500 block">Opening Balance</span>
+                  <CurrencyText amount={accountSummary.openingBalance} size="sm" className="font-semibold text-slate-900" />
+                </div>
+                <div className="p-2.5 rounded-lg bg-emerald-50/60 border border-emerald-200/70">
+                  <span className="text-[10px] text-emerald-800 block">Money In</span>
+                  <CurrencyText amount={accountSummary.moneyIn} size="sm" className="font-semibold text-emerald-700" />
+                </div>
+                <div className="p-2.5 rounded-lg bg-rose-50/60 border border-rose-200/70">
+                  <span className="text-[10px] text-rose-800 block">Money Out</span>
+                  <CurrencyText amount={accountSummary.moneyOut} size="sm" className="font-semibold text-rose-700" />
+                </div>
+                <div className="p-2.5 rounded-lg bg-orange-50/70 border border-orange-200">
+                  <span className="text-[10px] text-orange-800 block">Current Balance</span>
+                  <CurrencyText amount={accountSummary.currentBalance} size="sm" className="font-semibold text-orange-700" />
+                </div>
               </div>
             </div>
           </div>
 
-          {/* Segmented Detail Tabs: Overview, Ledger, Assigned Users */}
+          {/* Segmented Detail Tabs: Overview, Transaction History, Staff */}
           <div className="grid grid-cols-3 gap-1 bg-slate-200/70 p-1 rounded-xl">
             <button
               type="button"
@@ -453,7 +585,7 @@ export const PaymentAccountsScreen: React.FC = () => {
                   : 'text-slate-600 hover:text-slate-900'
               )}
             >
-              Ledger ({accountLedgerEntries.length})
+              History ({accountLedgerEntries.length})
             </button>
             <button
               type="button"
@@ -475,11 +607,19 @@ export const PaymentAccountsScreen: React.FC = () => {
               <div className="space-y-2">
                 <div className="flex justify-between py-1 border-b border-slate-100">
                   <span className="text-slate-400">Account Type:</span>
-                  <span className="font-semibold text-slate-800">{selectedAccount.type.replace('_', ' ')}</span>
+                  <span className="font-semibold text-slate-800">{formatAccountTypeLabel(selectedAccount.type)}</span>
                 </div>
                 <div className="flex justify-between py-1 border-b border-slate-100">
-                  <span className="text-slate-400">Custody Provider:</span>
+                  <span className="text-slate-400">Branch:</span>
+                  <span className="font-semibold text-slate-800">{selectedAccount.branchName}</span>
+                </div>
+                <div className="flex justify-between py-1 border-b border-slate-100">
+                  <span className="text-slate-400">Provider:</span>
                   <span className="font-semibold text-slate-800">{selectedAccount.provider}</span>
+                </div>
+                <div className="flex justify-between py-1 border-b border-slate-100">
+                  <span className="text-slate-400">Account / Number:</span>
+                  <span className="font-mono font-semibold text-slate-800">{selectedAccount.accountNumber}</span>
                 </div>
                 {selectedAccount.network && (
                   <div className="flex justify-between py-1 border-b border-slate-100">
@@ -488,13 +628,33 @@ export const PaymentAccountsScreen: React.FC = () => {
                   </div>
                 )}
                 <div className="flex justify-between py-1 border-b border-slate-100">
-                  <span className="text-slate-400">Created Date:</span>
-                  <span className="font-semibold text-slate-800">{selectedAccount.createdAt}</span>
+                  <span className="text-slate-400">Opening Date:</span>
+                  <span className="font-semibold text-slate-800">
+                    {selectedAccount.openingDate || selectedAccount.createdAt.slice(0, 10)}
+                  </span>
                 </div>
                 <div className="flex justify-between py-1 border-b border-slate-100">
-                  <span className="text-slate-400">Activity State:</span>
-                  <span className="font-semibold text-slate-800">
-                    {selectedAccount.hasActivity ? 'Active Transaction Ledger' : 'No movements yet'}
+                  <span className="text-slate-400">Opening Balance:</span>
+                  <span className="font-semibold text-slate-800 tabular-nums">
+                    Rs {accountSummary.openingBalance.toLocaleString()}
+                  </span>
+                </div>
+                <div className="flex justify-between py-1 border-b border-slate-100">
+                  <span className="text-slate-400">Money In:</span>
+                  <span className="font-semibold text-emerald-700 tabular-nums">
+                    Rs {accountSummary.moneyIn.toLocaleString()}
+                  </span>
+                </div>
+                <div className="flex justify-between py-1 border-b border-slate-100">
+                  <span className="text-slate-400">Money Out:</span>
+                  <span className="font-semibold text-rose-700 tabular-nums">
+                    Rs {accountSummary.moneyOut.toLocaleString()}
+                  </span>
+                </div>
+                <div className="flex justify-between py-1 border-b border-slate-100">
+                  <span className="text-slate-400">Current Balance:</span>
+                  <span className="font-semibold text-slate-900 tabular-nums">
+                    Rs {accountSummary.currentBalance.toLocaleString()}
                   </span>
                 </div>
               </div>
@@ -508,14 +668,14 @@ export const PaymentAccountsScreen: React.FC = () => {
             </div>
           )}
 
-          {/* TAB 2: LEDGER */}
+          {/* TAB 2: TRANSACTION HISTORY */}
           {activeDetailTab === 'ledger' && (
             <div className="space-y-2.5">
               {accountLedgerEntries.length === 0 ? (
                 <div className="p-8 rounded-xl bg-white border border-slate-200/90 shadow-2xs text-center text-xs text-slate-500">
                   <FileText className="h-6 w-6 text-slate-300 mx-auto mb-1.5" />
-                  <p className="font-semibold text-slate-700">No ledger entries recorded</p>
-                  <p className="text-[11px] text-slate-400 mt-0.5">Internal transfers and cash movements will record here.</p>
+                  <p className="font-semibold text-slate-700">No transaction history recorded</p>
+                  <p className="text-[11px] text-slate-400 mt-0.5">Opening balances, collections, transfers, and payments will appear here.</p>
                 </div>
               ) : (
                 accountLedgerEntries.map((entry) => (
@@ -523,35 +683,54 @@ export const PaymentAccountsScreen: React.FC = () => {
                     key={entry.id}
                     className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-1.5 text-xs"
                   >
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-semibold text-slate-900">{entry.type.replace('_', ' ')}</span>
-                        <span className="font-mono text-[10px] text-slate-400">#{entry.reference}</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-semibold text-slate-900">{formatLedgerEntryType(entry.type)}</span>
+                        <span className="font-mono text-[10.5px] text-slate-500">{entry.reference}</span>
                       </div>
-                      <span className="text-[10px] text-slate-400">{entry.timestamp}</span>
+                      <span className="text-[10.5px] text-slate-500 shrink-0">
+                        {new Date(entry.timestamp).toLocaleDateString()}
+                      </span>
                     </div>
 
-                    <div className="flex items-center justify-between pt-1 border-t border-slate-100">
+                    <div className="flex items-center justify-between pt-1 border-t border-slate-100 tabular-nums">
                       <div className="text-[11px] text-slate-500">
-                        {entry.moneyIn > 0 && (
-                          <span className="text-emerald-700 font-semibold">+Rs {entry.moneyIn.toLocaleString()}</span>
-                        )}
-                        {entry.moneyOut > 0 && (
-                          <span className="text-rose-700 font-semibold">-Rs {entry.moneyOut.toLocaleString()}</span>
-                        )}
-                        {entry.moneyIn === 0 && entry.moneyOut === 0 && (
-                          <span className="text-slate-400 italic">Rs 0 baseline</span>
+                        {entry.type === 'OPENING_BALANCE' ? (
+                          <span className="text-slate-800 font-semibold">
+                            Opening: Rs {entry.moneyIn.toLocaleString()}
+                          </span>
+                        ) : (
+                          <>
+                            {entry.moneyIn > 0 && (
+                              <span className="text-emerald-700 font-semibold">
+                                Money In: +Rs {entry.moneyIn.toLocaleString()}
+                              </span>
+                            )}
+                            {entry.moneyOut > 0 && (
+                              <span className="text-rose-700 font-semibold">
+                                Money Out: -Rs {entry.moneyOut.toLocaleString()}
+                              </span>
+                            )}
+                            {entry.moneyIn === 0 && entry.moneyOut === 0 && (
+                              <span className="text-slate-400 italic">Rs 0</span>
+                            )}
+                          </>
                         )}
                       </div>
 
                       <div className="text-right">
-                        <span className="text-[10px] text-slate-400">Balance: </span>
-                        <strong className="text-slate-900">Rs {entry.runningBalance.toLocaleString()}</strong>
+                        <span className="text-[10.5px] text-slate-500">Running Balance: </span>
+                        <strong className="text-slate-900 font-mono">Rs {entry.runningBalance.toLocaleString()}</strong>
                       </div>
                     </div>
 
+                    <div className="flex items-center justify-between text-[10px] text-slate-400">
+                      <span>{entry.userName ? `Created / Processed By: ${entry.userName}` : ''}</span>
+                      <span>{entry.branchId}</span>
+                    </div>
+
                     {entry.notes && (
-                      <p className="text-[10px] text-slate-400 italic pt-0.5">{entry.notes}</p>
+                      <p className="text-[10.5px] text-slate-500 pt-0.5">{entry.notes}</p>
                     )}
                   </div>
                 ))
@@ -733,25 +912,40 @@ export const PaymentAccountsScreen: React.FC = () => {
                 )}
               </div>
 
-              {/* Opening Balance (Protected by Opening Balance Rule) */}
-              <div>
-                <label className="text-xs font-semibold text-slate-700 block mb-1">
-                  Opening Balance (PKR)
-                </label>
-                <input
-                  type="number"
-                  disabled={viewMode === 'edit' && selectedAccount?.hasActivity}
-                  placeholder="Rs 0"
-                  value={formData.openingBalance}
-                  onChange={(e) => setFormData({ ...formData, openingBalance: Number(e.target.value) || 0 })}
-                  className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white disabled:bg-slate-100 disabled:text-slate-500 text-xs font-semibold text-slate-900 focus:outline-none focus:border-orange-500 focus:ring-1 focus:ring-orange-500"
-                />
-                {viewMode === 'edit' && selectedAccount?.hasActivity && (
-                  <p className="text-[11px] text-amber-700 mt-1 font-medium">
-                    Opening balance cannot be changed after account activity exists. Use an approved adjustment.
-                  </p>
-                )}
+              {/* Opening Balance & Opening Date (Protected by Opening Balance Rule) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 block mb-1">
+                    Opening Balance (PKR)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    disabled={viewMode === 'edit'}
+                    placeholder="Rs 0"
+                    value={formData.openingBalance}
+                    onChange={(e) => setFormData({ ...formData, openingBalance: Number(e.target.value) || 0 })}
+                    className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white disabled:bg-slate-100 disabled:text-slate-500 text-xs font-semibold text-slate-900 focus:outline-none focus:border-orange-500 focus:ring-1 focus:ring-orange-500"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 block mb-1">
+                    Opening Date
+                  </label>
+                  <input
+                    type="date"
+                    disabled={viewMode === 'edit'}
+                    value={formData.openingDate || todayIsoDate}
+                    onChange={(e) => setFormData({ ...formData, openingDate: e.target.value })}
+                    className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white disabled:bg-slate-100 disabled:text-slate-500 text-xs font-semibold text-slate-900 focus:outline-none focus:border-orange-500 focus:ring-1 focus:ring-orange-500"
+                  />
+                </div>
               </div>
+              {viewMode === 'edit' && (
+                <p className="text-[11px] text-amber-700 font-medium">
+                  Opening balance and opening date can only be set during initial account setup and cannot be modified afterwards. Use an approved adjustment for corrections.
+                </p>
+              )}
 
               {/* Operational Status */}
               <div>

@@ -3,6 +3,8 @@ import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
 import { CurrencyText } from '../../components/ui/currency-text';
 import { StatusBadge } from '../../components/ui/status-badge';
+import { paymentAccountMockService, PaymentAccount, PaymentAccountType } from '../../services/account/paymentAccountMockService';
+import { accountLedgerMockService } from '../../services/account/accountLedgerMockService';
 import { moneyServiceMockService } from '../../services/moneyService/moneyServiceMockService';
 import { moneyServiceReversalRequestMockService } from '../../services/moneyService/moneyServiceReversalRequestMockService';
 import {
@@ -10,68 +12,169 @@ import {
   MoneyServiceReversalRequest,
   MoneyServiceTransactionType,
   MoneyServiceDraft,
-  ReceiptExtractionResult,
 } from '../../types/moneyService';
-import { receiptExtractionService } from '../../services/scanner/receiptExtractionService';
 import { moneyServiceDraftService } from '../../services/moneyService/moneyServiceDraftService';
 import {
   Send,
   ArrowDownLeft,
   ArrowRightLeft,
   Search,
-  Filter,
   Building2,
-  Calendar,
-  CheckCircle2,
-  AlertCircle,
-  AlertTriangle,
-  Clock,
   RotateCcw,
   Plus,
   ChevronRight,
-  TrendingUp,
-  Percent,
   Check,
   X,
-  User,
-  ShieldCheck,
-  ScanLine,
-  Sparkles,
-  FileText,
-  Eye,
-  Trash2,
+  Wallet,
+  History,
+  ArrowLeft,
+  ShieldAlert,
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
+import { useToast } from '../../components/ui/toast';
 import { AlertDialog } from '../../components/ui/alert-dialog';
+
+type SimpleMoneyTab = 'accounts' | 'transactions';
+
+const MONEY_SERVICE_ACCOUNT_TYPES: Array<{ value: Exclude<PaymentAccountType, 'PHYSICAL_CASH' | 'LOAD_WALLET'>; label: string; defaultProvider: string }> = [
+  { value: 'EASYPAISA', label: 'Easypaisa', defaultProvider: 'Easypaisa' },
+  { value: 'JAZZCASH', label: 'JazzCash', defaultProvider: 'JazzCash' },
+  { value: 'BANK', label: 'Bank Account', defaultProvider: 'Bank' },
+  { value: 'ONLINE_ACCOUNT', label: 'Online Account', defaultProvider: 'Online Wallet' },
+  { value: 'OTHER', label: 'Other Account', defaultProvider: 'Other' },
+];
 
 export const ManagementMoneyScreen: React.FC = () => {
   const { session } = useAuth();
-  const { branches, currentBranch, currentBranchId, canSwitchBranch } = useBranch();
+  const toast = useToast();
+  const { branches, currentBranchId, setCurrentBranch } = useBranch();
   const isSuperAdmin = session?.user.role === 'SUPER_ADMIN';
+  const canManageAccounts = session?.user.role === 'SUPER_ADMIN' || session?.user.role === 'ADMIN';
+  const branchScope = isSuperAdmin ? currentBranchId : session?.assignedBranch || '';
+
+  const [activeTab, setActiveTab] = useState<SimpleMoneyTab>('accounts');
   const [discardDraftId, setDiscardDraftId] = useState<string | null>(null);
+  const [historyAccountId, setHistoryAccountId] = useState<string | null>(null);
+  const [showAttentionItems, setShowAttentionItems] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<'transactions' | 'reversals' | 'ai-imports'>('transactions');
-  const [selectedBranchId, setSelectedBranchId] = useState<string | 'ALL'>(() =>
-    isSuperAdmin ? currentBranchId : session?.assignedBranch || ''
+  // Canonical state
+  const [allAccounts, setAllAccounts] = useState<PaymentAccount[]>(() =>
+    paymentAccountMockService
+      .getAccounts(branchScope)
+      .filter((a) => a.type !== 'PHYSICAL_CASH' && a.type !== 'LOAD_WALLET')
   );
-
+  const [cashCustodyAccounts, setCashCustodyAccounts] = useState<PaymentAccount[]>(() =>
+    paymentAccountMockService
+      .getAccounts(branchScope)
+      .filter((a) => a.type === 'PHYSICAL_CASH' && a.status === 'ACTIVE')
+  );
   const [transactions, setTransactions] = useState<MoneyServiceTransaction[]>(() =>
-    moneyServiceMockService.getTransactions(selectedBranchId)
+    moneyServiceMockService.getTransactions(branchScope)
   );
   const [reversalRequests, setReversalRequests] = useState<MoneyServiceReversalRequest[]>(() =>
-    moneyServiceReversalRequestMockService.getRequests(selectedBranchId)
+    moneyServiceReversalRequestMockService.getRequests(branchScope)
   );
   const [drafts, setDrafts] = useState<MoneyServiceDraft[]>(() =>
     moneyServiceDraftService.getDrafts()
   );
-  const [recentScans, setRecentScans] = useState<ReceiptExtractionResult[]>(() =>
-    receiptExtractionService.getRecentScans()
-  );
 
+  // Account creation form
+  const [addAccountOpen, setAddAccountOpen] = useState(false);
+  const [newAccName, setNewAccName] = useState('');
+  const [newAccType, setNewAccType] = useState<Exclude<PaymentAccountType, 'PHYSICAL_CASH' | 'LOAD_WALLET'>>('EASYPAISA');
+  const [newAccProvider, setNewAccProvider] = useState('Easypaisa');
+  const [newAccNumber, setNewAccNumber] = useState('');
+  const [newAccBranchId, setNewAccBranchId] = useState(() =>
+    branchScope !== 'ALL' ? branchScope : branches[0]?.id || ''
+  );
+  const [newAccOpeningBal, setNewAccOpeningBal] = useState('0');
+  const [newAccOpeningDate, setNewAccOpeningDate] = useState(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+  const [newAccNotes, setNewAccNotes] = useState('');
+  const [newAccStatus, setNewAccStatus] = useState<'ACTIVE' | 'INACTIVE'>('ACTIVE');
+
+  // Transactions filters
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<'ALL' | MoneyServiceTransactionType>('ALL');
-  const [providerFilter, setProviderFilter] = useState<'ALL' | string>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'POSTED' | 'REVERSED'>('ALL');
+
+  // Reversal review dialog
+  const [reviewModalOpen, setReviewModalOpen] = useState(false);
+  const [activeReversalRequest, setActiveReversalRequest] = useState<MoneyServiceReversalRequest | null>(null);
+  const [reviewDecision, setReviewDecision] = useState<'APPROVED' | 'REJECTED'>('APPROVED');
+  const [reviewNotes, setReviewNotes] = useState('');
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [isProcessingReview, setIsProcessingReview] = useState(false);
+
+  useEffect(() => {
+    const sync = () => {
+      const scoped = paymentAccountMockService.getAccounts(branchScope);
+      setAllAccounts(scoped.filter((a) => a.type !== 'PHYSICAL_CASH' && a.type !== 'LOAD_WALLET'));
+      setCashCustodyAccounts(scoped.filter((a) => a.type === 'PHYSICAL_CASH' && a.status === 'ACTIVE'));
+      setTransactions(moneyServiceMockService.getTransactions(branchScope));
+      setReversalRequests(moneyServiceReversalRequestMockService.getRequests(branchScope));
+      setDrafts(moneyServiceDraftService.getDrafts());
+    };
+    sync();
+    const unsubs = [
+      paymentAccountMockService.subscribe(sync),
+      accountLedgerMockService.subscribe(sync),
+      moneyServiceMockService.subscribe(sync),
+      moneyServiceReversalRequestMockService.subscribe(sync),
+      moneyServiceDraftService.subscribe(sync),
+    ];
+    return () => unsubs.forEach((u) => u());
+  }, [branchScope]);
+
+  useEffect(() => {
+    if (branchScope !== 'ALL' && branchScope) {
+      setNewAccBranchId(branchScope);
+    } else if (!newAccBranchId && branches[0]) {
+      setNewAccBranchId(branches[0].id);
+    }
+  }, [branchScope, branches]);
+
+  const metrics = useMemo(
+    () => moneyServiceMockService.getTodayMetrics(branchScope),
+    [transactions, branchScope]
+  );
+
+  const pendingReversals = useMemo(
+    () => reversalRequests.filter((r) => r.status === 'PENDING'),
+    [reversalRequests]
+  );
+
+  const pendingDrafts = useMemo(
+    () => drafts.filter((d) => d.status !== 'POSTED' && d.status !== 'DISCARDED'),
+    [drafts]
+  );
+
+  const totalAccountBalance = useMemo(
+    () => allAccounts.filter((a) => a.status === 'ACTIVE').reduce((s, a) => s + a.currentBalance, 0),
+    [allAccounts]
+  );
+
+  const totalPhysicalCashBalance = useMemo(
+    () => cashCustodyAccounts.reduce((s, a) => s + a.currentBalance, 0),
+    [cashCustodyAccounts]
+  );
+
+  const filteredTransactions = useMemo(() => {
+    const q = searchQuery.toLowerCase().trim();
+    return transactions.filter((t) => {
+      const matchesSearch =
+        !q ||
+        t.transactionNo.toLowerCase().includes(q) ||
+        t.officialReference.toLowerCase().includes(q) ||
+        t.customerMobile.includes(q) ||
+        t.providerName.toLowerCase().includes(q) ||
+        t.userName.toLowerCase().includes(q);
+      const matchesType = typeFilter === 'ALL' || t.transactionType === typeFilter;
+      const matchesStatus = statusFilter === 'ALL' || t.status === statusFilter;
+      return matchesSearch && matchesType && matchesStatus;
+    });
+  }, [transactions, searchQuery, typeFilter, statusFilter]);
 
   const openMoneyWorkflow = (type: MoneyServiceTransactionType, draftId?: string) => {
     if (typeof window !== 'undefined') {
@@ -81,337 +184,527 @@ export const ManagementMoneyScreen: React.FC = () => {
     }
   };
 
-  const openScanAuditPage = (scanId?: string) => {
-    if (typeof window !== 'undefined') {
-      window.location.hash = scanId
-        ? `#/management/scanner/audit?scanId=${encodeURIComponent(scanId)}`
-        : '#/management/scanner/audit';
-    }
-  };
-
-  // Reversal Review Modal State
-  const [reviewModalOpen, setReviewModalOpen] = useState(false);
-  const [activeReversalRequest, setActiveReversalRequest] = useState<MoneyServiceReversalRequest | null>(null);
-  const [reviewDecision, setReviewDecision] = useState<'APPROVED' | 'REJECTED'>('APPROVED');
-  const [reviewNotes, setReviewNotes] = useState('');
-  const [reviewError, setReviewError] = useState<string | null>(null);
-  const [isProcessingReview, setIsProcessingReview] = useState(false);
-
-  useEffect(() => {
-    const unsubMoney = moneyServiceMockService.subscribe(() => {
-      setTransactions(moneyServiceMockService.getTransactions(selectedBranchId));
-    });
-    const unsubRev = moneyServiceReversalRequestMockService.subscribe(() => {
-      setReversalRequests(moneyServiceReversalRequestMockService.getRequests(selectedBranchId));
-    });
-    const unsubDrafts = moneyServiceDraftService.subscribe(() => {
-      setDrafts(moneyServiceDraftService.getDrafts());
-    });
-    const unsubScans = receiptExtractionService.subscribe(() => {
-      setRecentScans(receiptExtractionService.getRecentScans());
-    });
-
-    return () => {
-      unsubMoney();
-      unsubRev();
-      unsubDrafts();
-      unsubScans();
-    };
-  }, [selectedBranchId]);
-
-  // Sync selected branch if global branch selector changes
-  useEffect(() => {
-    if (isSuperAdmin) {
-      setSelectedBranchId(currentBranchId);
-    }
-  }, [currentBranchId, isSuperAdmin]);
-
-  const metrics = useMemo(() => {
-    return moneyServiceMockService.getTodayMetrics(selectedBranchId);
-  }, [transactions, selectedBranchId]);
-
-  const pendingReversals = useMemo(() => {
-    return reversalRequests.filter((r) => r.status === 'PENDING');
-  }, [reversalRequests]);
-
-  const filteredTransactions = useMemo(() => {
-    return transactions.filter((t) => {
-      const q = searchQuery.toLowerCase().trim();
-      const matchesSearch =
-        !q ||
-        t.transactionNo.toLowerCase().includes(q) ||
-        t.officialReference.toLowerCase().includes(q) ||
-        t.customerMobile.includes(q) ||
-        t.providerName.toLowerCase().includes(q) ||
-        t.userName.toLowerCase().includes(q);
-
-      const matchesType = typeFilter === 'ALL' || t.transactionType === typeFilter;
-      const matchesProvider = providerFilter === 'ALL' || t.providerName.toLowerCase() === providerFilter.toLowerCase();
-      const matchesStatus = statusFilter === 'ALL' || t.status === statusFilter;
-
-      return matchesSearch && matchesType && matchesProvider && matchesStatus;
-    });
-  }, [transactions, searchQuery, typeFilter, providerFilter, statusFilter]);
-
   const handleOpenDetail = (txn: MoneyServiceTransaction) => {
     if (typeof window !== 'undefined') {
       window.location.hash = `#/management/money-services/${encodeURIComponent(txn.id)}`;
     }
   };
 
-  const handleOpenReviewModal = (req: MoneyServiceReversalRequest) => {
-    setActiveReversalRequest(req);
-    setReviewDecision('APPROVED');
-    setReviewNotes('');
-    setReviewError(null);
-    setReviewModalOpen(true);
+  const handleCreateAccount = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canManageAccounts) {
+      toast.error('Only Super Admin or Admin can create Money Service accounts.');
+      return;
+    }
+    const targetBranchId = isSuperAdmin ? newAccBranchId : session?.assignedBranch || '';
+    if (!targetBranchId || targetBranchId === 'ALL') {
+      toast.error('Select a concrete branch before creating a Money Service account.');
+      return;
+    }
+    const openBal = Number(newAccOpeningBal) || 0;
+    if (openBal < 0) {
+      toast.error('Opening balance cannot be negative.');
+      return;
+    }
+
+    const branchMap = Object.fromEntries(branches.map((b) => [b.id, b.name]));
+    const res = paymentAccountMockService.addAccount(
+      {
+        name: newAccName.trim(),
+        type: newAccType,
+        provider: newAccProvider.trim(),
+        accountNumber: newAccNumber.trim(),
+        branchId: targetBranchId,
+        openingBalance: openBal,
+        openingDate: newAccOpeningDate,
+        notes: newAccNotes.trim() || undefined,
+        status: newAccStatus,
+      },
+      branchMap,
+      {
+        id: session?.user.id || 'USR-SA-001',
+        fullName: session?.user.fullName || 'Management',
+        role: session?.user.role,
+      }
+    );
+
+    if (!res.success) {
+      toast.error(res.error || 'Could not create Money Service account.');
+      return;
+    }
+    toast.success(`Created account "${res.account?.name}"`);
+    setAddAccountOpen(false);
+    setNewAccName('');
+    setNewAccNumber('');
+    setNewAccOpeningBal('0');
+    setNewAccNotes('');
   };
 
   const handleExecuteReversalReview = (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeReversalRequest) return;
-
     setIsProcessingReview(true);
     setReviewError(null);
-
-    const reviewerName = session?.user.fullName || 'Branch Admin';
     const result = moneyServiceMockService.reviewAndExecuteReversal(
       activeReversalRequest.id,
       reviewDecision,
-      reviewerName,
+      session?.user.fullName || 'Branch Admin',
       reviewNotes
     );
-
     setIsProcessingReview(false);
-
     if (!result.success) {
-      setReviewError(result.error || 'Failed to execute reversal.');
+      setReviewError(result.error || 'Failed to process reversal review.');
       return;
     }
-
+    toast.success(
+      reviewDecision === 'APPROVED'
+        ? `Reversed ${activeReversalRequest.transactionNo}`
+        : `Rejected reversal ${activeReversalRequest.transactionNo}`
+    );
     setReviewModalOpen(false);
+    setActiveReversalRequest(null);
   };
 
+  const historyAccount = historyAccountId
+    ? allAccounts.find((a) => a.id === historyAccountId) ||
+      paymentAccountMockService.getAccountById(historyAccountId)
+    : undefined;
+
+  // Compact Account History Subview
+  if (historyAccount) {
+    const recon = accountLedgerMockService.reconcileAccount(historyAccount.id);
+    const ledgerRows = accountLedgerMockService.getEntriesForAccount(historyAccount.id);
+    return (
+      <div className="space-y-3.5 pb-6 select-none">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setHistoryAccountId(null)}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 hover:text-slate-900 cursor-pointer"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            <span>Back to Accounts</span>
+          </button>
+          <StatusBadge status={historyAccount.status} size="sm" />
+        </div>
+
+        <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-3">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">{historyAccount.name}</h2>
+            <p className="text-[11px] text-slate-500 font-mono">
+              {historyAccount.provider} ({historyAccount.type}) · {historyAccount.accountNumber} ·{' '}
+              {historyAccount.branchName}
+            </p>
+            <div className="mt-1 flex items-center gap-2 flex-wrap text-[10px]">
+              <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
+                {historyAccount.capabilities?.includes('BUSINESS_PAYMENT') &&
+                historyAccount.capabilities?.includes('MONEY_SERVICE')
+                  ? 'Shared Canonical Account (Payments + Money Services)'
+                  : 'Money Service Account'}
+              </span>
+              {historyAccount.createdAt && (
+                <span className="text-slate-400">
+                  Opened: {new Date(historyAccount.createdAt).toLocaleDateString()}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
+            <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80">
+              <span className="text-[10px] text-slate-500 block">Opening Balance</span>
+              <span className="font-semibold text-slate-900">
+                Rs {recon.openingBalance.toLocaleString()}
+              </span>
+            </div>
+            <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200">
+              <span className="text-[10px] text-emerald-700 block">Current Balance</span>
+              <span className="font-semibold text-emerald-900">
+                Rs {historyAccount.currentBalance.toLocaleString()}
+              </span>
+            </div>
+            <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80">
+              <span className="text-[10px] text-slate-500 block">Total Money In</span>
+              <span className="font-semibold text-emerald-700">
+                + Rs {recon.totalMoneyIn.toLocaleString()}
+              </span>
+            </div>
+            <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80">
+              <span className="text-[10px] text-slate-500 block">Total Money Out</span>
+              <span className="font-semibold text-rose-700">
+                - Rs {recon.totalMoneyOut.toLocaleString()}
+              </span>
+            </div>
+          </div>
+          <p className="text-[10px] text-slate-400">
+            Balance changes strictly through posted transactions. Direct balance editing is disabled.
+          </p>
+        </div>
+
+        <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden shadow-2xs">
+          <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-700 flex justify-between">
+            <span>Transaction History ({ledgerRows.length})</span>
+            <span className="text-[10px] font-normal text-slate-500">Opening + In - Out = Closing</span>
+          </div>
+          {ledgerRows.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-400">
+              No transactions recorded on this account yet.
+            </div>
+          ) : (
+            ledgerRows.map((entry) => (
+              <div key={entry.id} className="p-3 flex items-start justify-between gap-2 text-xs">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="font-semibold text-slate-900">
+                      {(entry.sourceType || entry.type).replace(/_/g, ' ')}
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-500">{entry.reference}</span>
+                  </div>
+                  <p className="text-[10.5px] text-slate-500 mt-0.5 truncate">
+                    {entry.notes || entry.type}
+                  </p>
+                  <p className="text-[10px] text-slate-400 font-mono mt-0.5">
+                    {new Date(entry.timestamp).toLocaleString()} · {entry.userName} · {entry.branchId}
+                  </p>
+                </div>
+                <div className="text-right shrink-0 tabular-nums">
+                  {entry.moneyIn > 0 && (
+                    <span className="text-emerald-700 font-semibold block">
+                      + Rs {entry.moneyIn.toLocaleString()}
+                    </span>
+                  )}
+                  {entry.moneyOut > 0 && (
+                    <span className="text-rose-700 font-semibold block">
+                      - Rs {entry.moneyOut.toLocaleString()}
+                    </span>
+                  )}
+                  <span className="text-[10px] text-slate-500 font-mono">
+                    Bal: Rs {entry.balanceAfter.toLocaleString()}
+                  </span>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="space-y-4 pb-2">
-      {/* 1. Header & Branch Pill */}
-      <div className="flex items-center justify-between gap-2">
+    <div className="space-y-3.5 pb-6 select-none">
+      {/* 1. CLEAN MOBILE HEADER & SCOPE */}
+      <div className="flex items-start justify-between gap-2">
         <div>
           <h2 className="text-lg font-semibold text-slate-900 leading-tight">Money Services</h2>
-          <p className="text-xs text-slate-500">Live transaction monitoring, fee revenues & reversals</p>
+          <p className="text-xs text-slate-500">
+            Accounts, customer transfers & fee income (Principal ≠ Income)
+          </p>
         </div>
 
+        {isSuperAdmin && branches.length > 0 && (
+          <select
+            value={branchScope}
+            onChange={(e) => setCurrentBranch(e.target.value)}
+            className="text-xs font-semibold px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-slate-800 shadow-2xs cursor-pointer"
+          >
+            <option value="ALL">All Branches</option>
+            {branches.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+
+      {/* 2. TWO PRIMARY TABS: Accounts | Transactions */}
+      <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200/80 text-xs">
         <button
           type="button"
-          onClick={() => openMoneyWorkflow('SEND_MONEY')}
-          className="h-9 px-3 rounded-xl bg-orange-500 hover:bg-orange-600 active:scale-98 text-white font-semibold text-xs shadow-2xs cursor-pointer flex items-center gap-1.5 shrink-0 transition-all"
+          onClick={() => setActiveTab('accounts')}
+          className={cn(
+            'py-2 rounded-lg font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5',
+            activeTab === 'accounts'
+              ? 'bg-white text-slate-900 shadow-2xs'
+              : 'text-slate-600 hover:text-slate-900'
+          )}
         >
-          <Plus className="h-3.5 w-3.5" />
-          <span>New Entry</span>
+          <Wallet className="h-3.5 w-3.5" />
+          <span>Accounts ({allAccounts.length})</span>
         </button>
-      </div>
 
-      {/* 2. Today's Summary KPI Carousel / Grid */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-        <div className="p-3 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-1">
-          <div className="flex items-center justify-between text-slate-400">
-            <span className="text-[10px] font-semibold uppercase tracking-wider">Service Volume</span>
-            <TrendingUp className="h-3.5 w-3.5 text-orange-600" />
-          </div>
-          <CurrencyText amount={metrics.totalServiceAmount} size="md" className="font-semibold text-slate-900 block" />
-          <span className="text-[10px] text-slate-400 font-medium">{metrics.transactionCount} transactions today</span>
-        </div>
-
-        <div className="p-3 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-1">
-          <div className="flex items-center justify-between text-slate-400">
-            <span className="text-[10px] font-semibold uppercase tracking-wider">Fee Income</span>
-            <Percent className="h-3.5 w-3.5 text-emerald-600" />
-          </div>
-          <CurrencyText amount={metrics.totalFeeIncome} size="md" className="font-semibold text-emerald-700 block" />
-          <span className="text-[10px] text-emerald-600 font-medium">Net classified profit</span>
-        </div>
-
-        <div className="p-3 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-1">
-          <div className="flex items-center justify-between text-slate-400">
-            <span className="text-[10px] font-semibold uppercase tracking-wider">Send Money</span>
-            <Send className="h-3.5 w-3.5 text-orange-600" />
-          </div>
-          <CurrencyText amount={metrics.sendMoneyTotal} size="md" className="font-semibold text-slate-900 block" />
-          <span className="text-[10px] text-slate-400 font-medium">{metrics.sendCount} transfers</span>
-        </div>
-
-        <div className="p-3 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-1">
-          <div className="flex items-center justify-between text-slate-400">
-            <span className="text-[10px] font-semibold uppercase tracking-wider">Cash Out</span>
-            <ArrowDownLeft className="h-3.5 w-3.5 text-emerald-600" />
-          </div>
-          <CurrencyText amount={metrics.cashOutTotal} size="md" className="font-semibold text-slate-900 block" />
-          <span className="text-[10px] text-slate-400 font-medium">{metrics.cashOutCount} payouts</span>
-        </div>
-      </div>
-
-      {/* 3. Segmented Navigation Tabs */}
-      <div className="flex gap-1.5 border-b border-slate-200 pb-2">
         <button
           type="button"
           onClick={() => setActiveTab('transactions')}
           className={cn(
-            'flex-1 py-2 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer',
+            'py-2 rounded-lg font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5',
             activeTab === 'transactions'
-              ? 'bg-slate-900 text-white shadow-2xs'
-              : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+              ? 'bg-white text-slate-900 shadow-2xs'
+              : 'text-slate-600 hover:text-slate-900'
           )}
         >
-          <span>Transactions</span>
-          <span className="px-1.5 py-0.2 rounded-full bg-slate-700 text-white text-[10px]">
-            {filteredTransactions.length}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('reversals')}
-          className={cn(
-            'flex-1 py-2 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer',
-            activeTab === 'reversals'
-              ? 'bg-slate-900 text-white shadow-2xs'
-              : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-          )}
-        >
-          <span>Reversals</span>
-          {pendingReversals.length > 0 && (
-            <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-white text-[10px] font-semibold">
-              {pendingReversals.length}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('ai-imports')}
-          className={cn(
-            'flex-1 py-2 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer',
-            activeTab === 'ai-imports'
-              ? 'bg-slate-900 text-white shadow-2xs'
-              : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-          )}
-        >
-          <ScanLine className="h-3.5 w-3.5 text-orange-500" />
-          <span>AI Imports</span>
-          {drafts.length > 0 && (
-            <span className="px-1.5 py-0.2 rounded-full bg-orange-500 text-white text-[10px] font-semibold">
-              {drafts.length}
-            </span>
-          )}
+          <ArrowRightLeft className="h-3.5 w-3.5" />
+          <span>Transactions ({transactions.length})</span>
         </button>
       </div>
 
-      {/* VIEW A: TRANSACTIONS TAB */}
-      {activeTab === 'transactions' && (
+      {/* ================================================== */}
+      {/* TAB 1: MONEY SERVICE ACCOUNTS */}
+      {/* ================================================== */}
+      {activeTab === 'accounts' && (
         <div className="space-y-3">
-          {/* Search bar */}
-          <div className="relative">
-            <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-              <Search className="h-4 w-4" />
+          <div className="p-3 rounded-xl bg-white border border-slate-200 shadow-2xs flex items-center justify-between gap-2">
+            <div>
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 block">
+                Money Service Accounts Balance
+              </span>
+              <CurrencyText
+                amount={totalAccountBalance}
+                size="lg"
+                className="font-semibold text-slate-900"
+              />
+              <span className="text-[10px] text-slate-500 block mt-0.5">
+                Physical Cash Custody (Separate Ledger):{' '}
+                <strong className="text-emerald-700 font-mono">
+                  Rs {totalPhysicalCashBalance.toLocaleString()}
+                </strong>
+              </span>
             </div>
-            <input
-              type="text"
-              placeholder="Search reference, mobile, staff, or ID..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full h-11 pl-10 pr-3 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-orange-500 focus:ring-1 focus:ring-orange-500"
-            />
-          </div>
 
-          {/* Filter Chips */}
-          <div className="flex gap-1.5 overflow-x-auto no-scrollbar py-0.5">
-            {[
-              { id: 'ALL', label: 'All Types' },
-              { id: 'SEND_MONEY', label: 'Send Money' },
-              { id: 'CASH_OUT', label: 'Cash Out' },
-              { id: 'OTHER_SERVICE', label: 'Other' },
-            ].map((chip) => (
+            {canManageAccounts && (
               <button
-                key={chip.id}
                 type="button"
-                onClick={() => setTypeFilter(chip.id as any)}
-                className={cn(
-                  'px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer select-none',
-                  typeFilter === chip.id
-                    ? 'bg-orange-500 text-white shadow-2xs'
-                    : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-                )}
+                onClick={() => setAddAccountOpen((v) => !v)}
+                className="h-9 px-3 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0 shadow-2xs"
               >
-                {chip.label}
+                <Plus className="h-3.5 w-3.5" />
+                <span>Add Account</span>
               </button>
-            ))}
+            )}
           </div>
 
-          {/* Transactions List */}
-          {filteredTransactions.length === 0 ? (
-            <div className="p-8 rounded-xl bg-white border border-slate-200/90 shadow-2xs text-center text-xs text-slate-400">
-              No transactions match the selected criteria.
+          {addAccountOpen && canManageAccounts && (
+            <form
+              onSubmit={handleCreateAccount}
+              className="p-4 rounded-xl bg-white border border-orange-200 shadow-xs space-y-3 text-xs"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                <span className="font-semibold text-slate-900">New Money Service Account</span>
+                <button
+                  type="button"
+                  onClick={() => setAddAccountOpen(false)}
+                  className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-600 block mb-1">
+                    Provider / Type *
+                  </label>
+                  <select
+                    value={newAccType}
+                    onChange={(e) => {
+                      const val = e.target.value as Exclude<
+                        PaymentAccountType,
+                        'PHYSICAL_CASH' | 'LOAD_WALLET'
+                      >;
+                      setNewAccType(val);
+                      const found = MONEY_SERVICE_ACCOUNT_TYPES.find((t) => t.value === val);
+                      if (found) setNewAccProvider(found.defaultProvider);
+                    }}
+                    className="w-full h-9 px-2.5 rounded-lg border border-slate-200 bg-slate-50 font-semibold text-xs"
+                  >
+                    {MONEY_SERVICE_ACCOUNT_TYPES.map((t) => (
+                      <option key={t.value} value={t.value}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-600 block mb-1">
+                    Branch *
+                  </label>
+                  {isSuperAdmin ? (
+                    <select
+                      value={newAccBranchId}
+                      onChange={(e) => setNewAccBranchId(e.target.value)}
+                      className="w-full h-9 px-2.5 rounded-lg border border-slate-200 bg-slate-50 font-semibold text-xs"
+                      required
+                    >
+                      <option value="">Select Branch</option>
+                      {branches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div className="h-9 px-2.5 rounded-lg border border-slate-200 bg-slate-100 flex items-center font-semibold text-slate-700 truncate">
+                      {branches.find((b) => b.id === session?.assignedBranch)?.name ||
+                        session?.assignedBranch}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-600 block mb-1">
+                    Account Name *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Easypaisa - Main"
+                    value={newAccName}
+                    onChange={(e) => setNewAccName(e.target.value)}
+                    className="w-full h-9 px-2.5 rounded-lg border border-slate-200 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-600 block mb-1">
+                    Account Number / ID *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="03001234567"
+                    value={newAccNumber}
+                    onChange={(e) => setNewAccNumber(e.target.value)}
+                    className="w-full h-9 px-2.5 rounded-lg border border-slate-200 font-mono text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-600 block mb-1">
+                    Opening Balance
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={newAccOpeningBal}
+                    onChange={(e) => setNewAccOpeningBal(e.target.value)}
+                    className="w-full h-9 px-2.5 rounded-lg border border-slate-200 font-semibold tabular-nums text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-600 block mb-1">
+                    Opening Date
+                  </label>
+                  <input
+                    type="date"
+                    value={newAccOpeningDate}
+                    onChange={(e) => setNewAccOpeningDate(e.target.value)}
+                    className="w-full h-9 px-2 rounded-lg border border-slate-200 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-600 block mb-1">
+                    Status
+                  </label>
+                  <select
+                    value={newAccStatus}
+                    onChange={(e) => setNewAccStatus(e.target.value as 'ACTIVE' | 'INACTIVE')}
+                    className="w-full h-9 px-2 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold"
+                  >
+                    <option value="ACTIVE">ACTIVE</option>
+                    <option value="INACTIVE">INACTIVE</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-[11px] font-semibold text-slate-600 block mb-1">
+                  Notes (Optional)
+                </label>
+                <input
+                  type="text"
+                  placeholder="Optional account notes..."
+                  value={newAccNotes}
+                  onChange={(e) => setNewAccNotes(e.target.value)}
+                  className="w-full h-9 px-2.5 rounded-lg border border-slate-200 text-xs"
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="w-full h-10 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold text-xs cursor-pointer"
+              >
+                Create Money Service Account
+              </button>
+            </form>
+          )}
+
+          {allAccounts.length === 0 ? (
+            <div className="p-8 rounded-xl bg-white border border-slate-200 text-center text-xs text-slate-500 space-y-1">
+              <Wallet className="h-7 w-7 text-slate-300 mx-auto" />
+              <p className="font-semibold text-slate-700">No Money Service Accounts Yet</p>
+              <p className="text-[11px] text-slate-400">
+                Add an Easypaisa, JazzCash, or Bank account to start posting Money Service transfers.
+              </p>
             </div>
           ) : (
-            <div className="bg-white rounded-xl border border-slate-200/90 shadow-2xs divide-y divide-slate-100 overflow-hidden">
-              {filteredTransactions.map((txn) => (
+            <div className="space-y-2.5">
+              {allAccounts.map((acc) => (
                 <div
-                  key={txn.id}
-                  onClick={() => handleOpenDetail(txn)}
-                  className="p-3.5 flex items-center justify-between hover:bg-slate-50 active:bg-slate-100 transition-colors cursor-pointer select-none"
+                  key={acc.id}
+                  onClick={() => setHistoryAccountId(acc.id)}
+                  className="p-3.5 rounded-xl bg-white border border-slate-200 hover:border-slate-300 shadow-2xs space-y-2.5 text-xs cursor-pointer transition-colors"
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div
-                      className={cn(
-                        'p-2 rounded-xl border shadow-2xs shrink-0',
-                        txn.transactionType === 'SEND_MONEY'
-                          ? 'bg-orange-50 border-orange-100 text-orange-600'
-                          : txn.transactionType === 'CASH_OUT'
-                          ? 'bg-emerald-50 border-emerald-100 text-emerald-600'
-                          : 'bg-slate-100 border-slate-200 text-slate-700'
-                      )}
-                    >
-                      {txn.transactionType === 'SEND_MONEY' ? (
-                        <Send className="h-4 w-4" />
-                      ) : txn.transactionType === 'CASH_OUT' ? (
-                        <ArrowDownLeft className="h-4 w-4" />
-                      ) : (
-                        <ArrowRightLeft className="h-4 w-4" />
-                      )}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-semibold text-slate-900">{acc.name}</span>
+                        <StatusBadge status={acc.status} size="sm" />
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        {acc.provider} ({acc.type}) · <span className="font-mono">{acc.accountNumber}</span>
+                      </p>
+                      <p className="text-[10.5px] text-slate-400 inline-flex items-center gap-1 mt-0.5">
+                        <Building2 className="h-3 w-3" />
+                        <span>{acc.branchName}</span>
+                        {acc.capabilities?.includes('BUSINESS_PAYMENT') &&
+                          acc.capabilities?.includes('MONEY_SERVICE') && (
+                            <span className="ml-1 px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 text-[9.5px] font-medium">
+                              Payments + Money Service
+                            </span>
+                          )}
+                      </p>
                     </div>
 
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-xs font-semibold text-slate-900 truncate">
-                          {txn.transactionNo}
-                        </span>
-                        <StatusBadge status={txn.status} size="sm" />
-                        {txn.scanId && (
-                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[9px] font-semibold bg-orange-100 text-orange-800 border border-orange-200">
-                            <ScanLine className="h-2.5 w-2.5 text-orange-600" />
-                            AI Scanned
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[11px] text-slate-500 truncate mt-0.5">
-                        {txn.providerName} · REF: <span className="font-mono">{txn.officialReference}</span>
-                      </p>
-                      <p className="text-[10px] text-slate-400 truncate">
-                        {txn.branchName} · {txn.userName} ({txn.postedAt})
-                      </p>
+                    <div className="text-right shrink-0 tabular-nums">
+                      <span className="text-[10px] text-slate-400 block">Current Balance</span>
+                      <CurrencyText
+                        amount={acc.currentBalance}
+                        size="md"
+                        className="font-semibold text-slate-900"
+                      />
                     </div>
                   </div>
 
-                  <div className="text-right shrink-0 flex items-center gap-2">
-                    <div>
-                      <span className="text-xs font-semibold text-slate-900 block">
-                        Rs {txn.serviceAmount.toLocaleString()}
-                      </span>
-                      <span className="text-[10px] font-semibold text-emerald-600 block">
-                        +Fee Rs {txn.feeAmount.toLocaleString()}
-                      </span>
-                    </div>
-                    <ChevronRight className="h-4 w-4 text-slate-300" />
+                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px]">
+                    <span className="text-slate-500 tabular-nums">
+                      Opening: Rs {acc.openingBalance.toLocaleString()}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setHistoryAccountId(acc.id);
+                      }}
+                      className="inline-flex items-center gap-1 font-semibold text-orange-600 hover:text-orange-700 cursor-pointer"
+                    >
+                      <History className="h-3.5 w-3.5" />
+                      <span>View History</span>
+                    </button>
                   </div>
                 </div>
               ))}
@@ -420,298 +713,211 @@ export const ManagementMoneyScreen: React.FC = () => {
         </div>
       )}
 
-      {/* VIEW B: REVERSAL REQUESTS TAB */}
-      {activeTab === 'reversals' && (
+      {/* ================================================== */}
+      {/* TAB 2: MONEY SERVICE TRANSACTIONS */}
+      {/* ================================================== */}
+      {activeTab === 'transactions' && (
         <div className="space-y-3">
-          <div className="flex items-center justify-between px-0.5">
-            <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-              Pending Reversal Authorizations
-            </h3>
-            <span className="text-[10px] text-slate-400 font-medium">Supervisor Control</span>
+          {/* Single Primary Transaction Action */}
+          <button
+            type="button"
+            onClick={() => openMoneyWorkflow('SEND_MONEY')}
+            className="w-full h-11 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer shadow-2xs"
+          >
+            <Plus className="h-4 w-4" />
+            <span>New Money Service Transaction</span>
+          </button>
+
+          {/* Compact Daily Volume & Fee Income Strip */}
+          <div className="grid grid-cols-2 gap-2">
+            <div className="p-3 rounded-xl bg-white border border-slate-200 shadow-2xs">
+              <span className="text-[10px] font-semibold text-slate-400 uppercase block">
+                Principal Volume (Non-Income)
+              </span>
+              <CurrencyText
+                amount={metrics.totalServiceAmount}
+                size="md"
+                className="font-semibold text-slate-900"
+              />
+            </div>
+            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 shadow-2xs">
+              <span className="text-[10px] font-semibold text-emerald-700 uppercase block">
+                Service Charge Income
+              </span>
+              <CurrencyText
+                amount={metrics.totalFeeIncome}
+                size="md"
+                className="font-semibold text-emerald-800"
+              />
+            </div>
           </div>
 
-          {reversalRequests.length === 0 ? (
-            <div className="p-8 rounded-xl bg-white border border-slate-200/90 shadow-2xs text-center text-xs text-slate-400">
-              No reversal requests on record.
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              {reversalRequests.map((req) => {
-                const isPending = req.status === 'PENDING';
-                return (
-                  <div
-                    key={req.id}
-                    className="p-4 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-3"
-                  >
-                    <div className="flex items-start justify-between gap-2">
+          {/* Progressive Disclosure for Pending Reversals / Scanner Drafts */}
+          {(pendingReversals.length > 0 || pendingDrafts.length > 0) && (
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => setShowAttentionItems((v) => !v)}
+                className="w-full p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold flex items-center justify-between cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <ShieldAlert className="h-4 w-4 text-amber-600" />
+                  <span>
+                    Pending Reviews: {pendingReversals.length} Reversal(s) · {pendingDrafts.length}{' '}
+                    Scan Draft(s)
+                  </span>
+                </span>
+                <span className="text-[11px] underline">{showAttentionItems ? 'Hide' : 'Review'}</span>
+              </button>
+
+              {showAttentionItems && (
+                <div className="space-y-2">
+                  {pendingReversals.map((req) => (
+                    <div
+                      key={req.id}
+                      className="p-3 rounded-xl bg-white border border-amber-200 text-xs flex items-center justify-between gap-2"
+                    >
                       <div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-mono font-semibold text-slate-900">
-                            {req.transactionNo}
-                          </span>
-                          <StatusBadge status={req.status} size="sm" />
-                        </div>
-                        <p className="text-[11px] text-slate-500 mt-0.5">
-                          {req.provider} · {req.transactionType.replace('_', ' ')} · Rs {req.serviceAmount.toLocaleString()}
-                        </p>
+                        <span className="font-semibold text-slate-900 block font-mono">
+                          {req.transactionNo} · Rs {req.serviceAmount.toLocaleString()}
+                        </span>
+                        <span className="text-[10.5px] text-slate-500">
+                          {req.reasonCode} · Requested by {req.userName}
+                        </span>
                       </div>
-                      <span className="text-[10px] text-slate-400 font-medium shrink-0">
-                        {req.requestedAt}
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveReversalRequest(req);
+                          setReviewDecision('APPROVED');
+                          setReviewNotes('');
+                          setReviewError(null);
+                          setReviewModalOpen(true);
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-orange-500 text-white font-semibold text-[11px] cursor-pointer"
+                      >
+                        Review
+                      </button>
                     </div>
+                  ))}
 
-                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-100 text-xs space-y-1">
-                      <div className="flex items-center gap-1.5 text-amber-800 font-semibold text-[11px]">
-                        <RotateCcw className="h-3.5 w-3.5 text-amber-600" />
-                        <span>Reason: {req.reasonCode.replace('_', ' ')}</span>
+                  {pendingDrafts.map((draft) => (
+                    <div
+                      key={draft.id}
+                      className="p-3 rounded-xl bg-white border border-slate-200 text-xs flex items-center justify-between gap-2"
+                    >
+                      <div>
+                        <span className="font-semibold text-slate-900 block">
+                          {draft.provider || 'Receipt Draft'} · Rs{' '}
+                          {(draft.serviceAmount || 0).toLocaleString()}
+                        </span>
+                        <span className="text-[10.5px] text-slate-500 font-mono">
+                          Ref: {draft.officialReference || 'Pending review'}
+                        </span>
                       </div>
-                      <p className="text-[11px] text-slate-700 leading-snug">{req.reasonDescription}</p>
-                      <p className="text-[10px] text-slate-400 pt-1 border-t border-slate-200">
-                        Requested by: <strong>{req.userName}</strong> ({req.branchName})
-                      </p>
-                    </div>
-
-                    {isPending ? (
-                      <div className="flex items-center gap-2 pt-1">
+                      <div className="flex items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => handleOpenReviewModal(req)}
-                          className="flex-1 h-10 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold text-xs shadow-2xs transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                          onClick={() => openMoneyWorkflow(draft.transactionType, draft.id)}
+                          className="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-semibold cursor-pointer"
                         >
-                          <ShieldCheck className="h-4 w-4" />
-                          <span>Review & Authorize</span>
+                          Open
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDiscardDraftId(draft.id)}
+                          className="px-2 py-1 rounded-lg border border-slate-200 text-slate-500 text-[11px] cursor-pointer"
+                        >
+                          Discard
                         </button>
                       </div>
-                    ) : (
-                      <div className="text-[10px] text-slate-500 flex items-center justify-between pt-1 border-t border-slate-100">
-                        <span>Reviewed by: <strong>{req.reviewedBy}</strong></span>
-                        <span>{req.reviewedAt}</span>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
-        </div>
-      )}
 
-      {/* VIEW C: AI IMPORTS & SCANNED DRAFTS TAB */}
-      {activeTab === 'ai-imports' && (
-        <div className="space-y-4">
-          {/* Quick Metrics */}
-          <div className="grid grid-cols-3 gap-2">
-            <div className="p-3 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-1">
-              <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block">
-                Total Scans
-              </span>
-              <span className="text-base font-semibold text-slate-900 block">
-                {recentScans.length}
-              </span>
-              <span className="text-[10px] text-slate-400 font-medium">Ingested Vouchers</span>
+          {/* Search & Compact Filters */}
+          <div className="flex flex-wrap gap-2">
+            <div className="relative flex-1 min-w-[180px]">
+              <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Search reference #, mobile, account, user..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 bg-white text-xs"
+              />
             </div>
 
-            <div className="p-3 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-1">
-              <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block">
-                Pending Drafts
-              </span>
-              <span className="text-base font-semibold text-orange-600 block">
-                {drafts.length}
-              </span>
-              <span className="text-[10px] text-slate-400 font-medium">Awaiting Posting</span>
-            </div>
-
-            <div className="p-3 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-1">
-              <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block">
-                Avg Confidence
-              </span>
-              <span className="text-base font-semibold text-emerald-600 block">
-                {recentScans.length > 0
-                  ? `${(
-                      recentScans.reduce(
-                        (s, r) =>
-                          s + ((r.providerConfidence + r.amountConfidence + r.referenceConfidence) / 3),
-                        0
-                      ) / recentScans.length
-                    ).toFixed(1)}%`
-                  : '0%'}
-              </span>
-              <span className="text-[10px] text-slate-400 font-medium">Optical Fidelity</span>
-            </div>
-          </div>
-
-          {/* Real Scanner Launch Card */}
-          <div className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs flex items-center justify-between gap-3">
-            <div className="min-w-0 space-y-0.5">
-              <h4 className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
-                <ScanLine className="h-3.5 w-3.5 text-orange-500 shrink-0" />
-                <span>Capture or Upload Transfer Receipt</span>
-              </h4>
-              <p className="text-[11px] text-slate-500 leading-snug">
-                Scan a live receipt or upload an image via the Receipt Scanner to queue a draft for review.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                if (typeof window !== 'undefined') {
-                  window.location.hash = '#/management/scanner';
-                }
-              }}
-              className="px-3 h-9 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold shrink-0 cursor-pointer"
+            <select
+              value={typeFilter}
+              onChange={(e) => setTypeFilter(e.target.value as 'ALL' | MoneyServiceTransactionType)}
+              className="h-10 px-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700"
             >
-              Open Scanner
-            </button>
+              <option value="ALL">All Types</option>
+              <option value="SEND_MONEY">Send Money</option>
+              <option value="CASH_OUT">Cash Out</option>
+              <option value="SERVICE_TRANSFER">Service Transfer</option>
+              <option value="OTHER_SERVICE">Other Service</option>
+            </select>
+
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as 'ALL' | 'POSTED' | 'REVERSED')}
+              className="h-10 px-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700"
+            >
+              <option value="ALL">All Status</option>
+              <option value="POSTED">Posted</option>
+              <option value="REVERSED">Reversed</option>
+            </select>
           </div>
 
-          {/* Pending Drafts Queue */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between px-0.5">
-              <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                Pending Scanned Drafts Queue ({drafts.length})
-              </h3>
-            </div>
-
-            {drafts.length === 0 ? (
-              <div className="p-6 rounded-xl bg-white border border-slate-200/90 shadow-2xs text-center text-xs text-slate-400">
-                No pending drafts waiting for review. All scanned receipts have been posted or discarded.
+          {/* Transaction List */}
+          <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden shadow-2xs">
+            {filteredTransactions.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-400">
+                No Money Service transactions match the filter.
               </div>
             ) : (
-              <div className="space-y-2">
-                {drafts.map((d) => (
-                  <div
-                    key={d.id}
-                    className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-2.5"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-semibold text-slate-900">{d.id}</span>
-                          <span className="px-1.5 py-0.2 rounded text-[9px] font-semibold bg-orange-100 text-orange-800">
-                            {d.source}
-                          </span>
-                          {d.extractedConfidence && (
-                            <span className="text-[10px] text-slate-400 font-semibold">
-                              ({d.extractedConfidence}% conf)
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-slate-500 mt-0.5">
-                          {d.provider} · {d.transactionType} · REF: <span className="font-mono">{d.officialReference || 'None'}</span>
-                        </p>
-                      </div>
-
-                      <div className="text-right">
-                        <span className="text-xs font-semibold text-slate-900 block">
-                          Rs {(d.serviceAmount || 0).toLocaleString()}
-                        </span>
-                        <span className="text-[10px] text-slate-400 font-mono">
-                          {d.createdAt.split('T')[0]}
-                        </span>
-                      </div>
+              filteredTransactions.map((txn) => (
+                <div
+                  key={txn.id}
+                  onClick={() => handleOpenDetail(txn)}
+                  className="p-3.5 flex items-center justify-between gap-2 hover:bg-slate-50 cursor-pointer text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-semibold text-slate-900 font-mono">
+                        {txn.transactionNo}
+                      </span>
+                      <StatusBadge status={txn.status} size="sm" />
                     </div>
-
-                    <div className="flex items-center gap-2 pt-1 border-t border-slate-100">
-                      {d.scanResult && (
-                        <button
-                          type="button"
-                          onClick={() => openScanAuditPage(d.scanResult!.scanId)}
-                          className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                        >
-                          <Eye className="h-3.5 w-3.5 text-slate-500" />
-                          <span>Inspect OCR</span>
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => openMoneyWorkflow(d.transactionType, d.id)}
-                        className="flex-1 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold text-xs shadow-2xs flex items-center justify-center gap-1 cursor-pointer"
-                      >
-                        <Send className="h-3.5 w-3.5" />
-                        <span>Post Transaction</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setDiscardDraftId(d.id)}
-                        className="p-1.5 rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
-                        title="Discard"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
+                    <p className="text-[11px] text-slate-600 mt-0.5 truncate">
+                      {txn.transactionType.replace('_', ' ')} · {txn.providerName} · Ref:{' '}
+                      <span className="font-mono">{txn.officialReference}</span>
+                    </p>
+                    <p className="text-[10px] text-slate-400 mt-0.5 truncate">
+                      {txn.userName} · {txn.branchName} · {new Date(txn.postedAt || txn.createdAt).toLocaleString()}
+                    </p>
                   </div>
-                ))}
-              </div>
-            )}
-          </div>
 
-          {/* Recent Ingested Scans Table */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between px-0.5">
-              <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                Ingested Optical Scans ({recentScans.length})
-              </h3>
-            </div>
-
-            {recentScans.length === 0 ? (
-              <div className="p-6 rounded-xl bg-white border border-slate-200/90 shadow-2xs text-center text-xs text-slate-400">
-                No recent scans in session.
-              </div>
-            ) : (
-              <div className="rounded-xl bg-white border border-slate-200/90 shadow-2xs divide-y divide-slate-100 overflow-hidden">
-                {recentScans.map((scan) => (
-                  <div
-                    key={scan.scanId}
-                    onClick={() => openScanAuditPage(scan.scanId)}
-                    className="p-3.5 flex items-center justify-between hover:bg-slate-50 transition-colors cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="h-9 w-9 rounded-xl bg-orange-50 text-orange-600 border border-orange-200 flex items-center justify-center font-semibold text-xs shrink-0">
-                        <ScanLine className="h-4 w-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-xs font-semibold text-slate-900 truncate">
-                            {scan.detectedProvider}
-                          </span>
-                          <span
-                            className={cn(
-                              'px-1.5 py-0.2 rounded text-[9px] font-semibold',
-                              scan.referenceConfidence >= 85
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-amber-100 text-amber-800'
-                            )}
-                          >
-                            {scan.referenceConfidence}% conf
-                          </span>
-                          {scan.duplicateCandidate && (
-                            <span className="px-1.5 py-0.2 rounded text-[9px] font-semibold bg-red-100 text-red-800">
-                              Duplicate
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-slate-500 truncate mt-0.5 font-mono">
-                          {scan.officialReference}
-                        </p>
-                      </div>
+                  <div className="text-right shrink-0 flex items-center gap-1.5">
+                    <div className="tabular-nums">
+                      <CurrencyText
+                        amount={txn.serviceAmount}
+                        size="sm"
+                        className="font-semibold text-slate-900 block"
+                      />
+                      <span className="text-[10px] text-emerald-700 font-semibold block">
+                        Fee: Rs {txn.feeAmount.toLocaleString()}
+                      </span>
                     </div>
-
-                    <div className="text-right shrink-0 flex items-center gap-2">
-                      <div>
-                        <span className="text-xs font-semibold text-slate-900 block">
-                          Rs {scan.amount.toLocaleString()}
-                        </span>
-                        <span className="text-[10px] text-slate-400 block font-mono">
-                          {scan.transactionTime}
-                        </span>
-                      </div>
-                      <ChevronRight className="h-4 w-4 text-slate-300" />
-                    </div>
+                    <ChevronRight className="h-4 w-4 text-slate-300" />
                   </div>
-                ))}
-              </div>
+                </div>
+              ))
             )}
           </div>
         </div>
@@ -719,8 +925,8 @@ export const ManagementMoneyScreen: React.FC = () => {
 
       {/* REVERSAL REVIEW MODAL */}
       {reviewModalOpen && activeReversalRequest && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="w-full max-w-[430px] flex flex-col bg-white rounded-t-2xl sm:rounded-xl shadow-md overflow-hidden animate-in slide-in-from-bottom duration-200">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="w-full max-w-[430px] flex flex-col bg-white rounded-t-2xl sm:rounded-xl shadow-md overflow-hidden">
             <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-slate-50">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900">Authorize Reversal</h3>
@@ -744,12 +950,16 @@ export const ManagementMoneyScreen: React.FC = () => {
 
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
                 <div className="flex justify-between text-slate-500">
-                  <span>Service Amount:</span>
-                  <span className="font-semibold text-slate-900">Rs {activeReversalRequest.serviceAmount.toLocaleString()}</span>
+                  <span>Principal Amount:</span>
+                  <span className="font-semibold text-slate-900">
+                    Rs {activeReversalRequest.serviceAmount.toLocaleString()}
+                  </span>
                 </div>
                 <div className="flex justify-between text-slate-500">
                   <span>Fee Charged:</span>
-                  <span className="font-semibold text-emerald-700">Rs {activeReversalRequest.feeAmount.toLocaleString()}</span>
+                  <span className="font-semibold text-emerald-700">
+                    Rs {activeReversalRequest.feeAmount.toLocaleString()}
+                  </span>
                 </div>
                 <div className="flex justify-between text-slate-500">
                   <span>Reason Code:</span>
@@ -757,65 +967,55 @@ export const ManagementMoneyScreen: React.FC = () => {
                 </div>
               </div>
 
-              <div>
-                <label className="text-xs font-semibold text-slate-700 block mb-1">
-                  Supervisor Decision
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setReviewDecision('APPROVED')}
-                    className={cn(
-                      'p-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer',
-                      reviewDecision === 'APPROVED'
-                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
-                        : 'bg-white border-slate-200 text-slate-700'
-                    )}
-                  >
-                    <Check className="h-3.5 w-3.5" />
-                    <span>Approve & Reverse</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setReviewDecision('REJECTED')}
-                    className={cn(
-                      'p-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer',
-                      reviewDecision === 'REJECTED'
-                        ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
-                        : 'bg-white border-slate-200 text-slate-700'
-                    )}
-                  >
-                    <X className="h-3.5 w-3.5" />
-                    <span>Reject Request</span>
-                  </button>
-                </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setReviewDecision('APPROVED')}
+                  className={cn(
+                    'p-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer',
+                    reviewDecision === 'APPROVED'
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-white border-slate-200 text-slate-700'
+                  )}
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  <span>Approve & Reverse</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReviewDecision('REJECTED')}
+                  className={cn(
+                    'p-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer',
+                    reviewDecision === 'REJECTED'
+                      ? 'bg-rose-600 text-white border-rose-600'
+                      : 'bg-white border-slate-200 text-slate-700'
+                  )}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Reject Request</span>
+                </button>
               </div>
 
-              <div>
-                <label className="text-xs font-semibold text-slate-700 block mb-1">
-                  Manager Review Notes
-                </label>
-                <textarea
-                  rows={2}
-                  placeholder="Reason for decision, custody handover instructions..."
-                  value={reviewNotes}
-                  onChange={(e) => setReviewNotes(e.target.value)}
-                  className="w-full p-2.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-orange-500"
-                />
-              </div>
+              <textarea
+                rows={2}
+                placeholder="Manager review notes..."
+                value={reviewNotes}
+                onChange={(e) => setReviewNotes(e.target.value)}
+                className="w-full p-2.5 rounded-lg border border-slate-300 bg-white text-xs"
+              />
 
-              <div className="pt-2 flex items-center justify-end gap-2">
+              <div className="flex items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setReviewModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 font-semibold text-xs hover:bg-slate-50"
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 font-semibold text-xs cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={isProcessingReview}
-                  className="px-5 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold text-xs shadow-2xs disabled:opacity-50"
+                  className="px-5 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold text-xs disabled:opacity-50 cursor-pointer"
                 >
                   {isProcessingReview ? 'Executing...' : 'Submit Decision'}
                 </button>

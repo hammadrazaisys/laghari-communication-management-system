@@ -283,6 +283,12 @@ class MoneyServiceMockService {
         error: 'No active physical cash till / collection account found for this branch.',
       };
     }
+    if (cashAccount.type !== 'PHYSICAL_CASH' || cashAccount.id === sourceAccount.id) {
+      return {
+        success: false,
+        error: 'Physical cash custody (PHYSICAL_CASH) must remain separate from Money Service digital accounts.',
+      };
+    }
     if (cashAccount.branchId !== params.branchId) {
       return {
         success: false,

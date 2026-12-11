@@ -10,7 +10,8 @@ export type StatusType =
   | 'PENDING_REVIEW'
   | 'APPROVED'
   | 'POSTED'
-  | 'RETURNED';
+  | 'RETURNED'
+  | 'REVERSED';
 
 export interface StatusBadgeProps {
   status: StatusType | string;
@@ -87,6 +88,13 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({
     },
     RETURNED: {
       label: 'RETURNED',
+      bg: 'bg-rose-50',
+      text: 'text-rose-800',
+      dot: 'bg-rose-600',
+      border: 'border-rose-300',
+    },
+    REVERSED: {
+      label: 'REVERSED',
       bg: 'bg-rose-50',
       text: 'text-rose-800',
       dot: 'bg-rose-600',

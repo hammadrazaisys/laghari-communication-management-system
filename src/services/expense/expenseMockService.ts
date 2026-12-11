@@ -1,20 +1,50 @@
 /**
  * Expense Mock Service
- * Handles operating expense tracking, supervisor approval gating,
- * payment account deductions, and audit-safe reversals.
+ * Handles direct operating expense posting, category/account validation,
+ * payment account deductions, actor attribution, and audit-safe reversals.
  */
 
 import { paymentAccountMockService, PaymentAccountType } from '../account/paymentAccountMockService';
 import { accountLedgerMockService } from '../account/accountLedgerMockService';
 import { shiftMockService } from '../shift/shiftMockService';
+import { userMockService } from '../user/userMockService';
 import { expenseCategoryMockService } from './expenseCategoryMockService';
-import { isTodayInLocalBusinessDay, localDayTimestampIso } from '../../utils/dateRange';
+import {
+  formatLocalDateKey,
+  isTodayInLocalBusinessDay,
+  isValidIsoTimestamp,
+} from '../../utils/dateRange';
 import { loadPersistedData, savePersistedData } from '../storage/appDataPersistence';
 
 const EXPENSES_STORAGE_KEY = 'lc_store_expenses';
 
 export type ExpenseStatus = 'POSTED' | 'PENDING_APPROVAL' | 'REJECTED' | 'REVERSED';
 export type ExpenseReversalStatus = 'NONE' | 'REVERSAL_REQUESTED' | 'REVERSED';
+
+const INVENTORY_PURCHASE_PATTERNS = [
+  /\binventory\s+purchase\b/i,
+  /\bphone\s+stock\b/i,
+  /\bmobile\s+stock\b/i,
+  /\baccessory\s+stock\b/i,
+  /\bstock\s+purchase\b/i,
+  /\binventory\s+restock\b/i,
+  /\bpurchase\s+inventory\b/i,
+  /\brestock\s+stock\b/i,
+];
+
+function isInventoryPurchaseAttempt(
+  categoryId: string,
+  categoryName: string,
+  payeeVendor: string,
+  description: string
+): boolean {
+  const combined = `${categoryId} ${categoryName} ${payeeVendor} ${description}`;
+  return INVENTORY_PURCHASE_PATTERNS.some((re) => re.test(combined));
+}
+
+function roundMoney(value: number): number {
+  return Math.round((Number(value) || 0) * 100) / 100;
+}
 
 export interface ExpenseRecord {
   id: string;
@@ -33,18 +63,19 @@ export interface ExpenseRecord {
   reversalReason?: string;
   reversedBy?: string;
   reversedAt?: string;
-  approvalThreshold: number;
+  approvalThreshold?: number;
   branchId: string;
   branchName: string;
   shiftId?: string;
   userId: string;
   userName: string;
   userRole: string;
+  sourcePortal?: 'MANAGEMENT' | 'SALES';
+  expenseDate?: string;
+  attachmentName?: string;
+  attachmentDataUrl?: string;
   createdAt: string;
   postedAt?: string;
-  approvedBy?: string;
-  approvedAt?: string;
-  rejectionReason?: string;
   notes?: string;
 }
 
@@ -52,7 +83,7 @@ export interface CreateExpenseParams {
   categoryId: string;
   amount: number;
   paymentAccountId: string;
-  payeeVendor: string;
+  payeeVendor?: string;
   description: string;
   reference?: string;
   branchId: string;
@@ -61,6 +92,10 @@ export interface CreateExpenseParams {
   userId: string;
   userName: string;
   userRole: string;
+  sourcePortal?: 'MANAGEMENT' | 'SALES';
+  expenseDate?: string;
+  attachmentName?: string;
+  attachmentDataUrl?: string;
   notes?: string;
   createdAt?: string;
 }
@@ -100,21 +135,54 @@ class ExpenseMockService {
     expense?: ExpenseRecord;
     error?: string;
   } {
-    // 1. Concrete branch & input validation (branchId="ALL" strictly prohibited)
+    // 1. Concrete branch & actor validation (branchId="ALL" strictly prohibited)
     if (!params.branchId || params.branchId === 'ALL') {
       return {
         success: false,
         error: 'A concrete branch must be selected before posting an expense (ALL BRANCHES is read-only).',
       };
     }
-    if (params.amount <= 0) {
+
+    const cleanUserId = (params.userId || '').trim();
+    const cleanUserName = (params.userName || '').trim();
+    if (!cleanUserId || !cleanUserName) {
+      return {
+        success: false,
+        error: 'Authenticated user attribution is required to post an expense.',
+      };
+    }
+
+    const actor = userMockService.getUserById(cleanUserId);
+    if (actor && actor.status !== 'ACTIVE') {
+      return {
+        success: false,
+        error: `User ${actor.fullName} is ${actor.status}. Inactive users cannot post expenses.`,
+      };
+    }
+
+    const effectiveRole = (actor?.role || params.userRole || '').toUpperCase();
+    if (effectiveRole === 'ADMIN' && actor?.assignedBranchId && actor.assignedBranchId !== params.branchId) {
+      return {
+        success: false,
+        error: `Branch isolation: Admin "${actor.fullName}" can only post expenses for their assigned branch.`,
+      };
+    }
+    if (effectiveRole === 'SALES' && actor?.assignedBranchId && actor.assignedBranchId !== params.branchId) {
+      return {
+        success: false,
+        error: `Branch isolation: Cashier "${actor.fullName}" can only post expenses for their assigned branch.`,
+      };
+    }
+
+    const amount = roundMoney(Number(params.amount));
+    if (!Number.isFinite(amount) || amount <= 0) {
       return { success: false, error: 'Expense amount must be greater than zero.' };
     }
-    if (!params.payeeVendor.trim()) {
-      return { success: false, error: 'Payee / Vendor name is required.' };
-    }
-    if (!params.description.trim()) {
-      return { success: false, error: 'Expense description is required.' };
+
+    const cleanPayee = (params.payeeVendor || '').trim();
+    const cleanDesc = (params.description || '').trim();
+    if (!cleanDesc) {
+      return { success: false, error: 'Expense description / narration is required.' };
     }
 
     const category = expenseCategoryMockService.getCategoryById(params.categoryId);
@@ -122,9 +190,22 @@ class ExpenseMockService {
       return { success: false, error: 'Selected expense category is invalid or inactive.' };
     }
 
+    if (isInventoryPurchaseAttempt(category.id, category.name, cleanPayee, cleanDesc)) {
+      return {
+        success: false,
+        error: 'Inventory purchases must be recorded from Purchases & Suppliers.',
+      };
+    }
+
     const payAcc = paymentAccountMockService.getAccountById(params.paymentAccountId);
     if (!payAcc || payAcc.status !== 'ACTIVE') {
       return { success: false, error: 'Selected payment account is inactive or not found.' };
+    }
+    if (payAcc.type === 'LOAD_WALLET') {
+      return {
+        success: false,
+        error: 'Easy Load wallets cannot be used to pay operating expenses.',
+      };
     }
     if (payAcc.branchId !== params.branchId) {
       return {
@@ -133,102 +214,96 @@ class ExpenseMockService {
       };
     }
 
-    const threshold = category.approvalThreshold || 25000;
-    const requiresApproval = params.amount > threshold;
+    if (effectiveRole === 'SALES') {
+      if (payAcc.isManagementVault || payAcc.custodyTier === 'MANAGEMENT_SAFE') {
+        return {
+          success: false,
+          error: `Permission denied: Cashiers cannot spend directly from management safe "${payAcc.name}".`,
+        };
+      }
+      if (payAcc.assignedUserIds.length > 0) {
+        const cleanCan = cleanUserId.toLowerCase();
+        const isAssigned = payAcc.assignedUserIds.some((uid) => {
+          const uLow = uid.trim().toLowerCase();
+          return (
+            uLow === cleanCan ||
+            (cleanCan === 'usr-sl-001' && uLow === 'usr-sales-001') ||
+            (cleanCan === 'usr-sales-001' && uLow === 'usr-sl-001')
+          );
+        });
+        if (!isAssigned) {
+          return {
+            success: false,
+            error: `Permission denied: Payment account "${payAcc.name}" is not assigned to ${cleanUserName}.`,
+          };
+        }
+      }
+    }
 
-    const nextId = `EXP-${(this.expenses.length + 1).toString().padStart(3, '0')}`;
-    const nowIso = params.createdAt || new Date().toISOString();
+    if (payAcc.currentBalance < amount && !payAcc.allowNegativeBalance) {
+      return {
+        success: false,
+        error: `Insufficient balance in ${payAcc.name}. Available: Rs ${payAcc.currentBalance.toLocaleString()}, Needed: Rs ${amount.toLocaleString()}`,
+      };
+    }
+
+    const todayKey = formatLocalDateKey(new Date());
+    let resolvedIso = new Date().toISOString();
+    let resolvedExpenseDate = todayKey;
+
+    if (params.createdAt && isValidIsoTimestamp(params.createdAt)) {
+      resolvedIso = params.createdAt;
+      resolvedExpenseDate =
+        params.expenseDate && /^\d{4}-\d{2}-\d{2}$/.test(params.expenseDate.trim())
+          ? params.expenseDate.trim()
+          : formatLocalDateKey(new Date(params.createdAt));
+    } else if (params.expenseDate && /^\d{4}-\d{2}-\d{2}$/.test(params.expenseDate.trim())) {
+      resolvedExpenseDate = params.expenseDate.trim();
+      if (resolvedExpenseDate !== todayKey) {
+        const [yr, mo, dy] = resolvedExpenseDate.split('-').map(Number);
+        resolvedIso = new Date(yr, mo - 1, dy, 12, 0, 0, 0).toISOString();
+      }
+    }
+
+    const nextId = `EXP-${(this.expenses.length + 1).toString().padStart(4, '0')}`;
+    const resolvedPortal: 'MANAGEMENT' | 'SALES' =
+      params.sourcePortal || (effectiveRole === 'SALES' ? 'SALES' : 'MANAGEMENT');
 
     const newExpense: ExpenseRecord = {
       id: nextId,
       expenseNo: nextId,
       categoryId: category.id,
       categoryName: category.name,
-      amount: params.amount,
+      amount,
       paymentAccountId: payAcc.id,
       paymentAccountName: payAcc.name,
       paymentAccountType: payAcc.type,
-      payeeVendor: params.payeeVendor.trim(),
-      description: params.description.trim(),
-      reference: params.reference?.trim() || `VCH-${Date.now().toString().slice(-4)}`,
-      status: requiresApproval ? 'PENDING_APPROVAL' : 'POSTED',
+      payeeVendor: cleanPayee || category.name,
+      description: cleanDesc,
+      reference: params.reference?.trim() || nextId,
+      status: 'POSTED',
       reversalStatus: 'NONE',
-      approvalThreshold: threshold,
       branchId: params.branchId,
       branchName: params.branchName,
       shiftId: params.shiftId,
-      userId: params.userId,
-      userName: params.userName,
-      userRole: params.userRole,
-      createdAt: nowIso,
-      postedAt: requiresApproval ? undefined : nowIso,
+      userId: cleanUserId,
+      userName: cleanUserName,
+      userRole: effectiveRole || params.userRole,
+      sourcePortal: resolvedPortal,
+      expenseDate: resolvedExpenseDate,
+      attachmentName: params.attachmentName?.trim() || undefined,
+      attachmentDataUrl: params.attachmentDataUrl,
+      createdAt: resolvedIso,
+      postedAt: resolvedIso,
       notes: params.notes?.trim() || '',
     };
 
-    // If within threshold: execute immediate financial posting
-    if (!requiresApproval) {
-      if (payAcc.currentBalance < params.amount) {
-        return {
-          success: false,
-          error: `Insufficient balance in ${payAcc.name}. Available: Rs ${payAcc.currentBalance.toLocaleString()}, Needed: Rs ${params.amount.toLocaleString()}`,
-        };
-      }
-
-      this.executePostingEffects(newExpense, payAcc);
-    }
+    // Direct financial posting (no pending approval queue)
+    this.executePostingEffects(newExpense, payAcc);
 
     this.expenses.unshift(newExpense);
     this.notify();
     return { success: true, expense: newExpense };
-  }
-
-  approveExpense(expenseId: string, approverName: string, notes?: string): { success: boolean; error?: string } {
-    const expense = this.expenses.find((e) => e.id === expenseId);
-    if (!expense) return { success: false, error: 'Expense record not found.' };
-    if (expense.status !== 'PENDING_APPROVAL') {
-      return { success: false, error: 'Only pending expenses can be approved.' };
-    }
-
-    const payAcc = paymentAccountMockService.getAccountById(expense.paymentAccountId);
-    if (!payAcc || payAcc.status !== 'ACTIVE') {
-      return { success: false, error: 'Associated payment account is inactive or not found.' };
-    }
-
-    if (payAcc.currentBalance < expense.amount) {
-      return {
-        success: false,
-        error: `Insufficient balance in ${payAcc.name} to approve expense. Current: Rs ${payAcc.currentBalance.toLocaleString()}, Required: Rs ${expense.amount.toLocaleString()}`,
-      };
-    }
-
-    this.executePostingEffects(expense, payAcc);
-
-    expense.status = 'POSTED';
-    expense.postedAt = new Date().toISOString();
-    expense.approvedBy = approverName;
-    expense.approvedAt = expense.postedAt;
-    if (notes) {
-      expense.notes = (expense.notes ? `${expense.notes} | ` : '') + `Approved: ${notes}`;
-    }
-
-    this.notify();
-    return { success: true };
-  }
-
-  rejectExpense(expenseId: string, reviewerName: string, reason: string): { success: boolean; error?: string } {
-    const expense = this.expenses.find((e) => e.id === expenseId);
-    if (!expense) return { success: false, error: 'Expense not found.' };
-    if (expense.status !== 'PENDING_APPROVAL') {
-      return { success: false, error: 'Only pending expenses can be rejected.' };
-    }
-
-    expense.status = 'REJECTED';
-    expense.rejectionReason = reason.trim();
-    expense.approvedBy = reviewerName;
-    expense.approvedAt = new Date().toISOString();
-
-    this.notify();
-    return { success: true };
   }
 
   requestReversal(expenseId: string, reason: string): { success: boolean; error?: string } {
@@ -324,23 +399,19 @@ class ExpenseMockService {
       isTodayInLocalBusinessDay(e.postedAt || e.createdAt, referenceDate)
     );
     const postedList = list.filter((e) => e.status === 'POSTED');
-    const pendingList = list.filter((e) => e.status === 'PENDING_APPROVAL');
     const cashList = postedList.filter((e) => e.paymentAccountType === 'PHYSICAL_CASH');
     const bankList = postedList.filter((e) => e.paymentAccountType !== 'PHYSICAL_CASH');
     const reversedList = list.filter((e) => e.status === 'REVERSED');
 
     const totalPosted = postedList.reduce((sum, e) => sum + e.amount, 0);
-    const totalPending = pendingList.reduce((sum, e) => sum + e.amount, 0);
     const totalCash = cashList.reduce((sum, e) => sum + e.amount, 0);
     const totalBank = bankList.reduce((sum, e) => sum + e.amount, 0);
 
     return {
       totalPosted,
-      totalPending,
       totalCash,
       totalBank,
       postedCount: postedList.length,
-      pendingCount: pendingList.length,
       reversedCount: reversedList.length,
       totalCount: list.length,
     };

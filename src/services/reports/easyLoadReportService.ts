@@ -10,6 +10,7 @@
 import { easyLoadMockService } from '../easyLoad/easyLoadMockService';
 import { loadAccountMockService } from '../easyLoad/loadAccountMockService';
 import { loadProviderMockService } from '../easyLoad/loadProviderMockService';
+import { loadPackageMockService } from '../easyLoad/loadPackageMockService';
 import { loadVendorMockService } from '../easyLoad/loadVendorMockService';
 import { loadVendorLedgerMockService } from '../easyLoad/loadVendorLedgerMockService';
 import {
@@ -225,19 +226,68 @@ export class EasyLoadReportService {
       });
   }
 
+  getPurchaseRows(branchId: string, range: DateRangeFilter, userId?: string) {
+    return loadVendorLedgerMockService
+      .getPurchases(branchId)
+      .filter((p) => {
+        const matchRange = reportDateRangeService.isWithinRange(p.timestamp, range);
+        const matchUser = !userId || isUserMatch(p.actorUserId, userId);
+        return matchRange && matchUser;
+      });
+  }
+
+  getPackageRows(branchId: string, range: DateRangeFilter, userId?: string) {
+    const txns = easyLoadMockService
+      .getTransactions(branchId)
+      .filter(
+        (t) =>
+          t.status === 'SUCCESS' &&
+          t.saleType === 'PACKAGE' &&
+          reportDateRangeService.isWithinRange(t.postedAt || t.createdAt, range) &&
+          isUserMatch(t.userId, userId)
+      );
+
+    return loadPackageMockService.getPackages(undefined, true).map((pkg) => {
+      const matched = txns.filter((t) => t.packageId === pkg.id);
+      const soldUnitsInPeriod = matched.reduce((s, t) => s + (t.packageQuantity || 1), 0);
+      const totalCharged = roundMoney(matched.reduce((s, t) => s + t.customerCharged, 0));
+      const totalMargin = roundMoney(matched.reduce((s, t) => s + (t.marginProfit ?? t.serviceFee), 0));
+      const availableQuantity = loadPackageMockService.getAvailableQuantity(pkg.id, branchId);
+      return {
+        packageId: pkg.id,
+        packageName: pkg.packageName,
+        packageCode: pkg.packageCode,
+        providerId: pkg.providerId,
+        providerName: pkg.providerName,
+        faceValue: pkg.faceValue,
+        purchaseCost: pkg.purchaseCost,
+        defaultSellingPrice: pkg.defaultSellingPrice,
+        tracksQuantity: Boolean(pkg.tracksQuantity),
+        availableQuantity,
+        soldUnitsInPeriod,
+        totalCharged,
+        totalMargin,
+        status: pkg.status,
+      };
+    });
+  }
+
   getLoadBalanceRows(branchId: string | 'ALL') {
-    return loadAccountMockService.getLoadAccounts(branchId).map((acc) => ({
-      accountId: acc.id,
-      accountName: acc.name,
-      providerId: acc.providerId,
-      providerName: acc.providerName,
-      branchId: acc.branchId,
-      branchName: acc.branchName,
-      currentBalance: acc.currentBalance,
-      currentCostFactor: acc.currentCostFactor,
-      estimatedCostValue: roundMoney(acc.currentBalance * acc.currentCostFactor),
-      status: acc.status,
-    }));
+    return loadAccountMockService.getLoadAccounts(branchId).map((acc) => {
+      const val = loadAccountMockService.getAccountCostValue(acc.id);
+      return {
+        accountId: acc.id,
+        accountName: acc.name,
+        providerId: acc.providerId,
+        providerName: acc.providerName,
+        branchId: acc.branchId,
+        branchName: acc.branchName,
+        currentBalance: acc.currentBalance,
+        currentCostFactor: acc.currentCostFactor,
+        estimatedCostValue: val.costValue,
+        status: acc.status,
+      };
+    });
   }
 
   getVendorPayableRows(branchId: string | 'ALL') {

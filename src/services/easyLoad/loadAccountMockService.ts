@@ -12,6 +12,7 @@ import { paymentAccountMockService, PaymentAccount } from '../account/paymentAcc
 import { accountLedgerMockService } from '../account/accountLedgerMockService';
 import { loadProviderMockService } from './loadProviderMockService';
 import { branchMockService } from '../branch/branchMockService';
+import { userMockService } from '../user/userMockService';
 import { loadPersistedData, savePersistedData } from '../storage/appDataPersistence';
 
 const LOAD_MOVEMENTS_STORAGE_KEY = 'lc_store_load_movements';
@@ -33,6 +34,7 @@ export interface LoadAccount {
 }
 
 export type LoadWalletMovementType =
+  | 'OPENING_BALANCE'
   | 'PURCHASE_TOP_UP'
   | 'LOAD_SALE'
   | 'PACKAGE_SALE'
@@ -166,13 +168,44 @@ class LoadAccountMockService {
   ensureBranchLoadWallet(
     providerIdOrName: string,
     branchId: string,
-    assignedUserIds: string[] = []
+    assignedUserIds: string[] = [],
+    options?: {
+      openingLoadBalance?: number;
+      openingCostValue?: number;
+      openingDate?: string;
+      status?: 'ACTIVE' | 'INACTIVE';
+      actorUserId?: string;
+      actorUserName?: string;
+      actorRole?: string;
+    }
   ): { success: boolean; loadAccount?: LoadAccount; error?: string } {
     if (!branchId || branchId === 'ALL') {
       return { success: false, error: 'A concrete branchId is required for a Branch Load Wallet.' };
     }
+    if (options?.actorRole && options.actorRole.toUpperCase() === 'SALES') {
+      return { success: false, error: 'Sales users cannot create or configure Branch Load Accounts.' };
+    }
+    if (options?.actorUserId) {
+      const actor = userMockService.getUserById(options.actorUserId);
+      if (actor && actor.role === 'SALES') {
+        return { success: false, error: 'Sales users cannot create or configure Branch Load Accounts.' };
+      }
+      if (actor && actor.role === 'ADMIN' && actor.assignedBranchId && actor.assignedBranchId !== branchId) {
+        return {
+          success: false,
+          error: `Cross-branch setup blocked: Admin belongs to branch ${actor.assignedBranchId}.`,
+        };
+      }
+    }
+
     const existing = this.findLoadAccountForProviderAndBranch(providerIdOrName, branchId);
     if (existing) {
+      if (options?.openingLoadBalance !== undefined) {
+        return {
+          success: false,
+          error: 'Branch Load Account already exists. Opening balance can only be set once during initial setup.',
+        };
+      }
       return { success: true, loadAccount: existing };
     }
 
@@ -183,6 +216,21 @@ class LoadAccountMockService {
     const branch = branchMockService.getBranchById(branchId);
     const branchName = branch?.name || branchId;
 
+    const openingFace = roundMoney(Math.max(0, Number(options?.openingLoadBalance ?? 0)));
+    if ((options?.openingLoadBalance ?? 0) < 0) {
+      return { success: false, error: 'Opening Load Balance cannot be negative.' };
+    }
+    const openingCost =
+      options?.openingCostValue !== undefined
+        ? roundMoney(Math.max(0, Number(options.openingCostValue)))
+        : openingFace;
+
+    const actorUser = {
+      id: options?.actorUserId || 'USR-SA-001',
+      fullName: options?.actorUserName || 'Management',
+      role: options?.actorRole,
+    };
+
     const created = paymentAccountMockService.addAccount(
       {
         name: `${provider.name} Load Wallet (${branchName})`,
@@ -191,22 +239,127 @@ class LoadAccountMockService {
         network: provider.name,
         accountNumber: `LOAD-${provider.providerCode}-${branchId}`,
         branchId,
-        openingBalance: 0,
-        status: 'ACTIVE',
+        openingBalance: openingFace,
+        openingDate: options?.openingDate,
+        status: options?.status || 'ACTIVE',
         assignedUserIds:
           assignedUserIds.length > 0
             ? assignedUserIds
             : ['USR-SA-001', 'USR-AD-001', 'USR-AD-002', 'USR-SL-001', 'USR-SL-002', 'USR-SL-003'],
         notes: `Branch load wallet for ${provider.name} at ${branchName}`,
       },
-      { [branchId]: branchName }
+      { [branchId]: branchName },
+      actorUser
     );
 
     if (!created.success || !created.account) {
       return { success: false, error: created.error || 'Could not provision branch load wallet.' };
     }
 
+    if (openingFace > 0) {
+      const unitCostFactor = openingCost > 0 ? openingCost / openingFace : 1.0;
+      const now = created.account.createdAt || new Date().toISOString();
+      this.costLayers.push({
+        id: `LCL-OPEN-${this.costLayers.length + 1}`,
+        loadAccountId: created.account.id,
+        providerId: provider.id,
+        branchId,
+        referenceNo: `OPEN-${created.account.id}`,
+        originalFaceValue: openingFace,
+        remainingFaceValue: openingFace,
+        purchaseCost: openingCost,
+        unitCostFactor,
+        timestamp: now,
+      });
+
+      this.recordMovement({
+        loadAccountId: created.account.id,
+        providerId: provider.id,
+        providerName: provider.name,
+        branchId,
+        type: 'OPENING_BALANCE',
+        referenceId: created.account.id,
+        referenceNo: `OPEN-${created.account.id}`,
+        faceValueDelta: openingFace,
+        costDelta: openingCost,
+        unitCostFactor,
+        balanceAfter: openingFace,
+        actorUserId: actorUser.id,
+        actorUserName: actorUser.fullName,
+        timestamp: now,
+        notes: `Opening Load Balance Rs ${openingFace.toLocaleString()} (Cost Rs ${openingCost.toLocaleString()})`,
+      });
+    }
+
     return { success: true, loadAccount: this.mapToLoadAccount(created.account) };
+  }
+
+  getProviderBalanceBreakdown(
+    providerIdOrName: string,
+    branchId: string | 'ALL' = 'ALL'
+  ): {
+    openingLoad: number;
+    loadPurchased: number;
+    normalLoadSold: number;
+    packageConsumption: number;
+    adjustmentsReturns: number;
+    currentAvailableLoad: number;
+    costValue: number;
+  } {
+    const provider = loadProviderMockService.getProviderById(providerIdOrName);
+    const targetProvId = normalizeProviderId(provider?.id || providerIdOrName);
+    const rawAccounts = paymentAccountMockService.getAccounts(branchId).filter((a) => {
+      if (a.type !== 'LOAD_WALLET') return false;
+      return normalizeProviderId(a.network || a.provider) === targetProvId;
+    });
+
+    const accIds = new Set(rawAccounts.map((a) => a.id));
+    const openingLoad = roundMoney(rawAccounts.reduce((s, a) => s + a.openingBalance, 0));
+    const currentAvailableLoad = roundMoney(rawAccounts.reduce((s, a) => s + a.currentBalance, 0));
+    const costValue = roundMoney(
+      rawAccounts.reduce((s, a) => s + this.getAccountCostValue(a.id).costValue, 0)
+    );
+
+    const matchedMovs = this.movements.filter((m) => accIds.has(m.loadAccountId));
+    const loadPurchased = roundMoney(
+      matchedMovs.filter((m) => m.type === 'PURCHASE_TOP_UP').reduce((s, m) => s + m.faceValueDelta, 0)
+    );
+    const normalLoadSold = roundMoney(
+      matchedMovs.filter((m) => m.type === 'LOAD_SALE').reduce((s, m) => s + Math.abs(m.faceValueDelta), 0)
+    );
+    const packageConsumption = roundMoney(
+      matchedMovs.filter((m) => m.type === 'PACKAGE_SALE').reduce((s, m) => s + Math.abs(m.faceValueDelta), 0)
+    );
+    const adjustmentsReturns = roundMoney(
+      matchedMovs
+        .filter(
+          (m) =>
+            m.type === 'VENDOR_RETURN' ||
+            m.type === 'APPROVED_ADJUSTMENT' ||
+            m.type === 'INTERNAL_REVERSAL'
+        )
+        .reduce((s, m) => s + m.faceValueDelta, 0)
+    );
+
+    return {
+      openingLoad,
+      loadPurchased,
+      normalLoadSold,
+      packageConsumption,
+      adjustmentsReturns,
+      currentAvailableLoad,
+      costValue,
+    };
+  }
+
+  getOpeningLoadCostMap(branchId: string): Map<string, number> {
+    const map = new Map<string, number>();
+    for (const m of this.movements) {
+      if (m.branchId === branchId && m.type === 'OPENING_BALANCE') {
+        map.set(m.loadAccountId, roundMoney((map.get(m.loadAccountId) || 0) + m.costDelta));
+      }
+    }
+    return map;
   }
 
   getCurrentCostFactor(loadAccountId: string): number {

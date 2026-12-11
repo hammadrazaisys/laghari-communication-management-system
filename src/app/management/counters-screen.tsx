@@ -2,12 +2,14 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
 import { counterMockService, Counter, CounterFormData } from '../../services/counter/counterMockService';
+import { userMockService } from '../../services/user/userMockService';
 import { StatusBadge } from '../../components/ui/status-badge';
 import {
   Layers,
   Plus,
   Search,
   Building2,
+  UserCheck,
   ArrowLeft,
   Edit2,
   PowerOff,
@@ -38,10 +40,25 @@ export const CountersScreen: React.FC = () => {
     name: '',
     code: '',
     branchId: session?.assignedBranch || branches[0]?.id || '',
+    assignedCashierId: '',
+    assignedCashierName: '',
     status: 'ACTIVE',
     notes: '',
   });
   const [formError, setFormError] = useState<string | null>(null);
+
+  const branchCashiers = useMemo(() => {
+    const allUsers = userMockService.getUsers(
+      session?.user.role || 'ADMIN',
+      session?.assignedBranch || null
+    );
+    return allUsers.filter(
+      (u) =>
+        u.role === 'SALES' &&
+        u.status === 'ACTIVE' &&
+        (!formData.branchId || u.assignedBranchId === formData.branchId)
+    );
+  }, [session, formData.branchId]);
 
   useEffect(() => {
     const unsubscribe = counterMockService.subscribe(() => {
@@ -71,10 +88,17 @@ export const CountersScreen: React.FC = () => {
   }, [counters, searchQuery]);
 
   const handleOpenAdd = () => {
+    const targetBranch = isSuperAdmin
+      ? currentBranchId !== 'ALL'
+        ? currentBranchId
+        : branches[0]?.id || ''
+      : session?.assignedBranch || '';
     setFormData({
       name: '',
       code: '',
-      branchId: isSuperAdmin ? (currentBranchId !== 'ALL' ? currentBranchId : branches[0]?.id || '') : session?.assignedBranch || '',
+      branchId: targetBranch,
+      assignedCashierId: '',
+      assignedCashierName: '',
       status: 'ACTIVE',
       notes: '',
     });
@@ -88,6 +112,8 @@ export const CountersScreen: React.FC = () => {
       name: counter.name,
       code: counter.code,
       branchId: counter.branchId,
+      assignedCashierId: counter.assignedCashierId || '',
+      assignedCashierName: counter.assignedCashierName || '',
       status: counter.status,
       notes: counter.notes || '',
     });
@@ -183,10 +209,19 @@ export const CountersScreen: React.FC = () => {
                         <h3 className="text-sm font-semibold text-slate-900 leading-tight">
                           {counter.name}
                         </h3>
-                        <div className="flex items-center gap-2 mt-0.5 text-xs text-slate-500">
+                        <div className="flex items-center gap-2 mt-0.5 text-xs text-slate-500 flex-wrap">
                           <span className="font-mono font-semibold text-slate-700">{counter.code}</span>
                           <span>·</span>
-                          <span>{counter.branchName}</span>
+                          <span>Branch: {counter.branchName}</span>
+                          {counter.assignedCashierName && (
+                            <>
+                              <span>·</span>
+                              <span className="inline-flex items-center gap-1 text-slate-700 font-medium">
+                                <UserCheck className="h-3 w-3 text-emerald-600" />
+                                Cashier: {counter.assignedCashierName}
+                              </span>
+                            </>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -322,6 +357,31 @@ export const CountersScreen: React.FC = () => {
                     <Lock className="h-3.5 w-3.5 text-slate-400" />
                   </div>
                 )}
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  Assigned Cashier (Optional)
+                </label>
+                <select
+                  value={formData.assignedCashierId || ''}
+                  onChange={(e) => {
+                    const chosen = branchCashiers.find((u) => u.id === e.target.value);
+                    setFormData({
+                      ...formData,
+                      assignedCashierId: chosen?.id || '',
+                      assignedCashierName: chosen?.fullName || '',
+                    });
+                  }}
+                  className="w-full h-11 px-3 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-orange-500"
+                >
+                  <option value="">Unassigned</option>
+                  {branchCashiers.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.fullName}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div>

@@ -11,25 +11,23 @@ import {
   ExpenseCategory,
 } from '../../services/expense/expenseCategoryMockService';
 import {
-  settlementMockService,
-  SettlementRecord,
-} from '../../services/settlement/settlementMockService';
+  paymentAccountMockService,
+  PaymentAccount,
+} from '../../services/account/paymentAccountMockService';
+import { userMockService } from '../../services/user/userMockService';
+import { reportDateRangeService } from '../../services/reports/reportDateRangeService';
+import { formatLocalDateKey } from '../../utils/dateRange';
 import {
-  CreditCard,
   Receipt,
   Search,
-  CheckCircle2,
-  AlertTriangle,
-  Clock,
-  ShieldCheck,
-  Building2,
+  Plus,
   X,
-  Check,
-  ReceiptText,
+  ArrowLeft,
+  AlertCircle,
+  Edit3,
+  Power,
+  Paperclip,
   RotateCcw,
-  Sliders,
-  DollarSign,
-  Banknote,
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
 import { useToast } from '../../components/ui/toast';
@@ -37,17 +35,35 @@ import { Dialog } from '../../components/ui/dialog';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
 
+type ExpenseDateFilterPreset = 'ALL_DATES' | 'TODAY' | 'THIS_WEEK' | 'THIS_MONTH' | 'CUSTOM';
+
+function formatExpenseDateTime(iso: string): string {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  const datePart = dt.toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+  const timePart = dt.toLocaleTimeString('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+  return `${datePart} • ${timePart}`;
+}
+
 export const ManagementExpensesScreen: React.FC = () => {
   const { session } = useAuth();
-  const { currentBranchId } = useBranch();
+  const { branches, currentBranchId, currentBranch } = useBranch();
   const toast = useToast();
+
   const isSuperAdmin = session?.user.role === 'SUPER_ADMIN';
   const branchFilter = isSuperAdmin ? currentBranchId : session?.assignedBranch || '';
+  const todayKey = formatLocalDateKey(new Date());
 
-  const [rejectModal, setRejectModal] = useState<{ type: 'EXPENSE' | 'SETTLEMENT'; id: string } | null>(null);
-  const [rejectReasonInput, setRejectReasonInput] = useState('');
-
-  const [activeTab, setActiveTab] = useState<'EXPENSES' | 'APPROVALS' | 'SETTLEMENTS' | 'CATEGORIES'>('EXPENSES');
+  const [viewMode, setViewMode] = useState<'list' | 'add'>('list');
+  const [activeTab, setActiveTab] = useState<'EXPENSES' | 'CATEGORIES'>('EXPENSES');
 
   const [expenses, setExpenses] = useState<ExpenseRecord[]>(() =>
     expenseMockService.getExpenses(branchFilter)
@@ -55,19 +71,57 @@ export const ManagementExpensesScreen: React.FC = () => {
   const [categories, setCategories] = useState<ExpenseCategory[]>(() =>
     expenseCategoryMockService.getCategories()
   );
-  const [settlements, setSettlements] = useState<SettlementRecord[]>(() =>
-    settlementMockService.getSettlements(branchFilter)
+  const [allAccounts, setAllAccounts] = useState<PaymentAccount[]>(() =>
+    paymentAccountMockService.getAccounts('ALL')
   );
 
+  // Filters
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedExpense, setSelectedExpense] = useState<ExpenseRecord | null>(null);
+  const [datePreset, setDatePreset] = useState<ExpenseDateFilterPreset>('ALL_DATES');
+  const [customStartDate, setCustomStartDate] = useState<string>(todayKey);
+  const [customEndDate, setCustomEndDate] = useState<string>(todayKey);
+  const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
+  const [userFilter, setUserFilter] = useState<string>('ALL');
 
-  // Settlement Ack Modal
-  const [ackModalSettlement, setAckModalSettlement] = useState<SettlementRecord | null>(null);
-  const [ackNotes, setAckNotes] = useState('');
-  const [acceptedAmountInput, setAcceptedAmountInput] = useState<string>('');
-  const [selectedVaultId, setSelectedVaultId] = useState<string>('');
-  const [ackError, setAckError] = useState<string | null>(null);
+  // Detail & safe reversal
+  const [selectedExpense, setSelectedExpense] = useState<ExpenseRecord | null>(null);
+  const [reverseReason, setReverseReason] = useState('');
+  const [showReverseForm, setShowReverseForm] = useState(false);
+
+  // Add Expense form state
+  const activeBranches = useMemo(
+    () => branches.filter((b) => b.status === 'ACTIVE'),
+    [branches]
+  );
+  const activeCategories = useMemo(
+    () => categories.filter((c) => c.status === 'ACTIVE'),
+    [categories]
+  );
+
+  const [formBranchId, setFormBranchId] = useState<string>(() =>
+    branchFilter && branchFilter !== 'ALL' ? branchFilter : ''
+  );
+  const [formCategoryId, setFormCategoryId] = useState<string>(() => activeCategories[0]?.id || '');
+  const [formAmount, setFormAmount] = useState<string>('');
+  const [formAccountId, setFormAccountId] = useState<string>('');
+  const [formExpenseDate, setFormExpenseDate] = useState<string>(todayKey);
+  const [formPayeeVendor, setFormPayeeVendor] = useState<string>('');
+  const [formReference, setFormReference] = useState<string>('');
+  const [formDescription, setFormDescription] = useState<string>('');
+  const [formAttachmentName, setFormAttachmentName] = useState<string>('');
+  const [formError, setFormError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Category management modal/form state
+  const [categoryDialogOpen, setCategoryDialogOpen] = useState(false);
+  const [editingCategory, setEditingCategory] = useState<ExpenseCategory | null>(null);
+  const [catNameInput, setCatNameInput] = useState('');
+  const [catDescInput, setCatDescInput] = useState('');
+  const [catError, setCatError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setExpenses(expenseMockService.getExpenses(branchFilter));
+  }, [branchFilter]);
 
   useEffect(() => {
     const unsubExp = expenseMockService.subscribe(() => {
@@ -76,602 +130,828 @@ export const ManagementExpensesScreen: React.FC = () => {
     const unsubCat = expenseCategoryMockService.subscribe(() => {
       setCategories(expenseCategoryMockService.getCategories());
     });
-    const unsubSet = settlementMockService.subscribe(() => {
-      setSettlements(settlementMockService.getSettlements(branchFilter));
+    const unsubAcc = paymentAccountMockService.subscribe(() => {
+      setAllAccounts(paymentAccountMockService.getAccounts('ALL'));
     });
 
     return () => {
       unsubExp();
       unsubCat();
-      unsubSet();
+      unsubAcc();
     };
   }, [branchFilter]);
 
-  const pendingExpenses = useMemo(() => {
-    return expenses.filter((e) => e.status === 'PENDING_APPROVAL');
-  }, [expenses]);
+  // Eligible branch payment accounts (exclude LOAD_WALLET)
+  const branchEligibleAccounts = useMemo(() => {
+    if (!formBranchId || formBranchId === 'ALL') return [];
+    return allAccounts.filter(
+      (a) =>
+        a.branchId === formBranchId &&
+        a.status === 'ACTIVE' &&
+        a.type !== 'LOAD_WALLET'
+    );
+  }, [allAccounts, formBranchId]);
 
-  const pendingSettlements = useMemo(() => {
-    return settlements.filter((s) => s.status === 'PENDING_APPROVAL' || s.status === 'SUBMITTED');
-  }, [settlements]);
+  useEffect(() => {
+    if (viewMode === 'add') {
+      if (branchEligibleAccounts.length > 0) {
+        if (!branchEligibleAccounts.some((a) => a.id === formAccountId)) {
+          setFormAccountId(branchEligibleAccounts[0].id);
+        }
+      } else {
+        setFormAccountId('');
+      }
+    }
+  }, [viewMode, branchEligibleAccounts, formAccountId]);
+
+  // Distinct Expense By actors for User Filter
+  const userFilterOptions = useMemo(() => {
+    const map = new Map<string, { id: string; name: string; role: string }>();
+    for (const exp of expenses) {
+      if (exp.userId && !map.has(exp.userId)) {
+        map.set(exp.userId, { id: exp.userId, name: exp.userName, role: exp.userRole });
+      }
+    }
+    const staffList = userMockService.getUsers(
+      session?.user.role || 'ADMIN',
+      branchFilter === 'ALL' ? 'ALL' : branchFilter
+    );
+    for (const u of staffList) {
+      if (!map.has(u.id)) {
+        map.set(u.id, { id: u.id, name: u.fullName, role: u.role });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [expenses, session?.user.role, branchFilter]);
+
+  const activeDateRange = useMemo(() => {
+    if (datePreset === 'ALL_DATES') return null;
+    if (datePreset === 'CUSTOM') {
+      return {
+        preset: 'CUSTOM' as const,
+        startDate: customStartDate || todayKey,
+        endDate: customEndDate || todayKey,
+        label: `${customStartDate} to ${customEndDate}`,
+      };
+    }
+    return reportDateRangeService.getDateRange(datePreset);
+  }, [datePreset, customStartDate, customEndDate, todayKey]);
+
+  const filteredExpenses = useMemo(() => {
+    return expenses.filter((exp) => {
+      if (categoryFilter !== 'ALL' && exp.categoryId !== categoryFilter) {
+        return false;
+      }
+      if (userFilter !== 'ALL' && exp.userId !== userFilter) {
+        return false;
+      }
+      if (activeDateRange) {
+        const ts = exp.postedAt || exp.createdAt;
+        if (!reportDateRangeService.isWithinRange(ts, activeDateRange)) {
+          return false;
+        }
+      }
+      if (searchQuery.trim()) {
+        const q = searchQuery.trim().toLowerCase();
+        const hit =
+          exp.expenseNo.toLowerCase().includes(q) ||
+          exp.categoryName.toLowerCase().includes(q) ||
+          exp.payeeVendor.toLowerCase().includes(q) ||
+          exp.description.toLowerCase().includes(q) ||
+          exp.userName.toLowerCase().includes(q) ||
+          exp.paymentAccountName.toLowerCase().includes(q) ||
+          (exp.reference && exp.reference.toLowerCase().includes(q));
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }, [expenses, categoryFilter, userFilter, activeDateRange, searchQuery]);
 
   const totalPostedAmount = useMemo(() => {
-    return expenses
+    return filteredExpenses
       .filter((e) => e.status === 'POSTED')
       .reduce((sum, e) => sum + e.amount, 0);
-  }, [expenses]);
+  }, [filteredExpenses]);
 
-  const handleApproveExpense = (expId: string) => {
-    const approver = session?.user.fullName || 'Branch Manager';
-    const res = expenseMockService.approveExpense(expId, approver);
-    if (!res.success) {
-      toast.error(res.error || 'Failed to approve expense.');
-    }
+  const handleOpenAddExpense = () => {
+    const initialBranch =
+      branchFilter && branchFilter !== 'ALL'
+        ? branchFilter
+        : !isSuperAdmin && session?.assignedBranch
+        ? session.assignedBranch
+        : '';
+    setFormBranchId(initialBranch);
+    setFormCategoryId(activeCategories[0]?.id || '');
+    setFormAmount('');
+    const accs = initialBranch
+      ? allAccounts.filter(
+          (a) => a.branchId === initialBranch && a.status === 'ACTIVE' && a.type !== 'LOAD_WALLET'
+        )
+      : [];
+    setFormAccountId(accs[0]?.id || '');
+    setFormExpenseDate(todayKey);
+    setFormPayeeVendor('');
+    setFormReference('');
+    setFormDescription('');
+    setFormAttachmentName('');
+    setFormError(null);
+    setViewMode('add');
   };
 
-  const handleRejectExpense = (expId: string) => {
-    setRejectReasonInput('');
-    setRejectModal({ type: 'EXPENSE', id: expId });
-  };
-
-  const handleOpenAckModal = (s: SettlementRecord) => {
-    setAckModalSettlement(s);
-    setAckNotes('');
-    const initialAmt = s.submittedAmount || s.handoverAmount;
-    setAcceptedAmountInput(String(initialAmt));
-    const validVaults = settlementMockService.getValidVaultAccounts(s.branchId, s.sourceAccountId);
-    setSelectedVaultId(validVaults[0]?.id || '');
-    setAckError(null);
-  };
-
-  const handleAcknowledgeSettlement = () => {
-    if (!ackModalSettlement) return;
-    if (session?.user.id && session.user.id === ackModalSettlement.userId) {
-      setAckError('Self-approval blocked: You cannot approve your own cash handover.');
-      return;
-    }
-    const acceptedNum = parseFloat(acceptedAmountInput);
-    if (isNaN(acceptedNum) || acceptedNum <= 0) {
-      setAckError('Please enter a valid positive accepted amount.');
-      return;
-    }
-    const approver = session?.user.fullName || 'Branch Manager';
-    const res = settlementMockService.acknowledgeSettlement({
-      settlementId: ackModalSettlement.id,
-      reviewerId: session?.user.id || '',
-      reviewerName: approver,
-      acceptedAmount: acceptedNum,
-      destinationVaultAccountId: selectedVaultId,
-      notes: ackNotes,
-    });
-
-    if (!res.success) {
-      setAckError(res.error || 'Failed to acknowledge settlement.');
-      return;
-    }
-
-    setAckModalSettlement(null);
-    setAckNotes('');
-    setAckError(null);
-  };
-
-  const handleRejectSettlement = (settlementId: string) => {
-    setRejectReasonInput('');
-    setRejectModal({ type: 'SETTLEMENT', id: settlementId });
-  };
-
-  const handleConfirmRejectReason = (e: React.FormEvent) => {
+  const handleSaveExpense = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!rejectModal || !rejectReasonInput.trim()) return;
-    const approver = session?.user.fullName || 'Branch Manager';
-    if (rejectModal.type === 'EXPENSE') {
-      const res = expenseMockService.rejectExpense(rejectModal.id, approver, rejectReasonInput.trim());
-      if (!res.success) {
-        toast.error(res.error || 'Failed to reject expense.');
-      }
-    } else {
-      const res = settlementMockService.rejectSettlement({
-        settlementId: rejectModal.id,
-        reviewerId: session?.user.id || '',
-        reviewerName: approver,
-        reason: rejectReasonInput.trim(),
-      });
-      if (!res.success) {
-        toast.error(res.error || 'Failed to reject settlement.');
-      }
+    setFormError(null);
+
+    if (!formBranchId || formBranchId === 'ALL') {
+      setFormError('Select a concrete branch before recording an expense.');
+      return;
     }
-    setRejectModal(null);
-    setRejectReasonInput('');
+    if (!formCategoryId) {
+      setFormError('Expense category is required.');
+      return;
+    }
+    const parsedAmt = parseFloat(formAmount);
+    if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
+      setFormError('Amount must be greater than zero.');
+      return;
+    }
+    if (!formAccountId) {
+      setFormError('Select a Paid From account.');
+      return;
+    }
+    if (!formExpenseDate) {
+      setFormError('Expense date is required.');
+      return;
+    }
+    if (!formDescription.trim()) {
+      setFormError('Description / narration is required.');
+      return;
+    }
+
+    const branchObj = branches.find((b) => b.id === formBranchId);
+    setIsSubmitting(true);
+    const res = expenseMockService.createExpense({
+      branchId: formBranchId,
+      branchName: branchObj?.name || currentBranch?.name || 'Branch',
+      categoryId: formCategoryId,
+      amount: parsedAmt,
+      paymentAccountId: formAccountId,
+      expenseDate: formExpenseDate,
+      payeeVendor: formPayeeVendor.trim(),
+      reference: formReference.trim() || undefined,
+      description: formDescription.trim(),
+      attachmentName: formAttachmentName || undefined,
+      userId: session?.user.id || '',
+      userName: session?.user.fullName || '',
+      userRole: session?.user.role || 'ADMIN',
+      sourcePortal: 'MANAGEMENT',
+    });
+    setIsSubmitting(false);
+
+    if (!res.success || !res.expense) {
+      setFormError(res.error || 'Failed to post expense.');
+      return;
+    }
+
+    toast.success(`Expense ${res.expense.expenseNo} posted (Rs ${res.expense.amount.toLocaleString()}).`);
+    setActiveTab('EXPENSES');
+    setViewMode('list');
   };
+
+  const handleOpenAddCategory = () => {
+    setEditingCategory(null);
+    setCatNameInput('');
+    setCatDescInput('');
+    setCatError(null);
+    setCategoryDialogOpen(true);
+  };
+
+  const handleOpenEditCategory = (cat: ExpenseCategory) => {
+    setEditingCategory(cat);
+    setCatNameInput(cat.name);
+    setCatDescInput(cat.description);
+    setCatError(null);
+    setCategoryDialogOpen(true);
+  };
+
+  const handleSaveCategory = (e: React.FormEvent) => {
+    e.preventDefault();
+    setCatError(null);
+    const trimmedName = catNameInput.trim();
+    if (!trimmedName) {
+      setCatError('Category name is required.');
+      return;
+    }
+    if (editingCategory) {
+      expenseCategoryMockService.updateCategory(editingCategory.id, {
+        name: trimmedName,
+        description: catDescInput.trim(),
+      });
+      toast.success(`Category "${trimmedName}" updated.`);
+    } else {
+      expenseCategoryMockService.addCategory({
+        name: trimmedName,
+        description: catDescInput.trim(),
+      });
+      toast.success(`Category "${trimmedName}" added.`);
+    }
+    setCategoryDialogOpen(false);
+  };
+
+  const handleReverseSelectedExpense = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedExpense) return;
+    if (!reverseReason.trim()) {
+      toast.error('Please provide a clear reversal reason.');
+      return;
+    }
+    const req = expenseMockService.requestReversal(selectedExpense.id, reverseReason.trim());
+    if (!req.success) {
+      toast.error(req.error || 'Could not initiate reversal.');
+      return;
+    }
+    const actorName = session?.user.fullName || 'Manager';
+    const done = expenseMockService.approveReversal(selectedExpense.id, actorName);
+    if (!done.success) {
+      toast.error(done.error || 'Failed to reverse expense.');
+      return;
+    }
+    toast.success(`Expense ${selectedExpense.expenseNo} reversed cleanly.`);
+    setShowReverseForm(false);
+    setReverseReason('');
+    setSelectedExpense(null);
+  };
+
+  if (viewMode === 'add') {
+    const selectedAccount = branchEligibleAccounts.find((a) => a.id === formAccountId);
+
+    return (
+      <div className="space-y-4">
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setViewMode('list')}
+            className="h-9 w-9 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 flex items-center justify-center text-slate-700 cursor-pointer shrink-0"
+            aria-label="Back to Operating Expenses"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+          <div>
+            <h2 className="text-lg font-semibold text-slate-900 leading-tight">Add Expense</h2>
+            <p className="text-xs text-slate-500">Post a direct business operating expense</p>
+          </div>
+        </div>
+
+        <form
+          onSubmit={handleSaveExpense}
+          className="p-4 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-3.5"
+        >
+          {formError && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium flex items-start gap-2">
+              <AlertCircle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+              <span>{formError}</span>
+            </div>
+          )}
+
+          {/* Read-only Actor Attribution */}
+          <div className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-xs">
+            <span className="text-slate-600">
+              Expense By: <strong className="text-slate-900">{session?.user.fullName || 'Authenticated User'}</strong>
+            </span>
+            <span className="text-[11px] font-semibold text-slate-500">{session?.user.role || 'ADMIN'}</span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {/* Branch */}
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-slate-800">
+                Branch <span className="text-rose-500">*</span>
+              </label>
+              {isSuperAdmin ? (
+                <select
+                  required
+                  value={formBranchId}
+                  onChange={(e) => setFormBranchId(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 bg-white focus:outline-hidden focus:border-orange-500"
+                >
+                  <option value="">Select branch...</option>
+                  {activeBranches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name} ({b.code})
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <div className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 flex items-center">
+                  {branches.find((b) => b.id === formBranchId)?.name || currentBranch?.name || 'Assigned Branch'}
+                </div>
+              )}
+            </div>
+
+            {/* Expense Date */}
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-slate-800">
+                Expense Date <span className="text-rose-500">*</span>
+              </label>
+              <input
+                type="date"
+                required
+                value={formExpenseDate}
+                onChange={(e) => setFormExpenseDate(e.target.value)}
+                className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 bg-white focus:outline-hidden focus:border-orange-500"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {/* Expense Category */}
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-slate-800">
+                Expense Category <span className="text-rose-500">*</span>
+              </label>
+              <select
+                required
+                value={formCategoryId}
+                onChange={(e) => setFormCategoryId(e.target.value)}
+                className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 bg-white focus:outline-hidden focus:border-orange-500"
+              >
+                <option value="">Select category...</option>
+                {activeCategories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Amount */}
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-slate-800">
+                Amount (Rs) <span className="text-rose-500">*</span>
+              </label>
+              <input
+                type="number"
+                required
+                min={1}
+                step="any"
+                value={formAmount}
+                onChange={(e) => setFormAmount(e.target.value)}
+                placeholder="3500"
+                className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 bg-white focus:outline-hidden focus:border-orange-500"
+              />
+            </div>
+          </div>
+
+          {/* Paid From */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-xs">
+              <label className="font-semibold text-slate-800">
+                Paid From <span className="text-rose-500">*</span>
+              </label>
+              {selectedAccount && (
+                <span className="text-[11px] font-semibold text-emerald-700">
+                  Available: Rs {selectedAccount.currentBalance.toLocaleString()}
+                </span>
+              )}
+            </div>
+            <select
+              required
+              disabled={!formBranchId}
+              value={formAccountId}
+              onChange={(e) => setFormAccountId(e.target.value)}
+              className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 bg-white focus:outline-hidden focus:border-orange-500 disabled:bg-slate-100"
+            >
+              {!formBranchId ? (
+                <option value="">Select branch first...</option>
+              ) : branchEligibleAccounts.length === 0 ? (
+                <option value="">No active payment accounts in selected branch</option>
+              ) : (
+                branchEligibleAccounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.name} ({acc.type}) — Rs {acc.currentBalance.toLocaleString()}
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {/* Vendor / Payee */}
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-slate-800">Vendor / Payee</label>
+              <input
+                type="text"
+                value={formPayeeVendor}
+                onChange={(e) => setFormPayeeVendor(e.target.value)}
+                placeholder="e.g. K-Electric, PTCL, Landlord"
+                className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs text-slate-900 bg-white focus:outline-hidden focus:border-orange-500"
+              />
+            </div>
+
+            {/* Reference / Voucher */}
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-slate-800">Reference / Voucher</label>
+              <input
+                type="text"
+                value={formReference}
+                onChange={(e) => setFormReference(e.target.value)}
+                placeholder="Optional bill or voucher ref"
+                className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs text-slate-900 bg-white focus:outline-hidden focus:border-orange-500"
+              />
+            </div>
+          </div>
+
+          {/* Description / Narration */}
+          <div className="space-y-1">
+            <label className="text-xs font-semibold text-slate-800">
+              Description / Narration <span className="text-rose-500">*</span>
+            </label>
+            <textarea
+              required
+              rows={2}
+              value={formDescription}
+              onChange={(e) => setFormDescription(e.target.value)}
+              placeholder="e.g. Monthly branch electricity utility bill"
+              className="w-full p-2.5 rounded-xl border border-slate-300 text-xs text-slate-900 bg-white focus:outline-hidden focus:border-orange-500"
+            />
+            <p className="text-[11px] text-slate-500">
+              Inventory/product purchases must be recorded through Purchases &amp; Suppliers.
+            </p>
+          </div>
+
+          {/* Attachment (Optional) */}
+          <div className="space-y-1">
+            <label className="text-xs font-semibold text-slate-800">Attachment (Optional)</label>
+            <label className="flex items-center gap-2 h-10 px-3 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 text-xs text-slate-600 cursor-pointer hover:border-orange-400">
+              <Paperclip className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+              <span className="truncate">
+                {formAttachmentName || 'Attach receipt photo or bill (optional)'}
+              </span>
+              <input
+                type="file"
+                accept="image/*,application/pdf"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  setFormAttachmentName(f ? f.name : '');
+                }}
+              />
+            </label>
+          </div>
+
+          <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => setViewMode('list')}
+              className="flex-1 h-11 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="flex-1 h-11 rounded-xl bg-orange-500 hover:bg-orange-600 active:scale-98 text-white font-semibold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-all cursor-pointer disabled:bg-slate-300"
+            >
+              <Plus className="h-4 w-4" />
+              <span>{isSubmitting ? 'Posting...' : 'Post Expense'}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4">
-      {/* 1. Header */}
-      <div className="flex items-center justify-between">
-        <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-lg font-semibold text-slate-900 leading-tight">Expenses & Cash Control</h2>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-100 text-rose-900 border border-rose-200">
-              Governance & Safe
-            </span>
-          </div>
+      {/* 1. Header + Primary + Add Expense CTA */}
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-lg font-semibold text-slate-900 leading-tight">Operating Expenses</h2>
           <p className="text-xs text-slate-500">
-            Operating expenditure verification, supervisor thresholds & till handover custody
+            Record and review business operating expenses.
           </p>
         </div>
+
+        <button
+          type="button"
+          onClick={handleOpenAddExpense}
+          className="h-10 px-3.5 rounded-xl bg-orange-500 hover:bg-orange-600 active:scale-98 text-white font-semibold text-xs flex items-center gap-1.5 shadow-xs transition-all cursor-pointer shrink-0"
+        >
+          <Plus className="h-4 w-4" />
+          <span>Add Expense</span>
+        </button>
       </div>
 
-      {/* Safety Rule Notice */}
-      <div className="p-3 bg-amber-50/70 border border-amber-200/80 rounded-xl flex items-center gap-2 text-xs text-amber-900">
-        <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
-        <span className="text-[11px] leading-tight">
-          <strong>Accounting Safety:</strong> Phone stock and accessory purchases must be recorded in <strong>Purchases & Suppliers</strong>, not operating expenses, to correctly update inventory stock and vendor payables.
-        </span>
-      </div>
-
-      {/* 2. KPIs */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+      {/* 2. Compact 2-Card Summary */}
+      <div className="grid grid-cols-2 gap-2.5">
         <div className="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-1">
           <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block">
-            Posted Expenses
+            Total Expenses
           </span>
           <CurrencyText amount={totalPostedAmount} size="md" className="font-semibold text-slate-900" />
-          <span className="text-[10px] text-slate-400 block">{expenses.length} total records</span>
-        </div>
-
-        <div className="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-1">
-          <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block">
-            Pending Approval
+          <span className="text-[10px] text-slate-400 block">
+            {filteredExpenses.filter((e) => e.status === 'POSTED').length} posted records
           </span>
-          <span className="text-base font-semibold text-amber-700 font-mono block">
-            {pendingExpenses.length}
-          </span>
-          <span className="text-[10px] text-slate-400 block">Exceeds threshold</span>
-        </div>
-
-        <div className="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-1">
-          <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block">
-            Pending Settlements
-          </span>
-          <span className="text-base font-semibold text-orange-600 font-mono block">
-            {pendingSettlements.length}
-          </span>
-          <span className="text-[10px] text-slate-400 block">Awaiting safe drop</span>
         </div>
 
         <div className="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-1">
           <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block">
             Categories
           </span>
-          <span className="text-base font-semibold text-slate-800 font-mono block">
-            {categories.length}
+          <span className="text-base font-semibold text-slate-800 block tabular-nums">
+            {activeCategories.length} Active
           </span>
-          <span className="text-[10px] text-slate-400 block">Policy rules active</span>
+          <span className="text-[10px] text-slate-400 block">
+            {categories.length} total configured
+          </span>
         </div>
       </div>
 
-      {/* 3. Navigation Tabs */}
+      {/* 3. Simplified 2-Tab Bar (Expenses | Categories) */}
       <div className="flex bg-slate-100 p-0.5 rounded-xl border border-slate-200 text-xs">
         <button
           type="button"
           onClick={() => setActiveTab('EXPENSES')}
           className={cn(
-            'flex-1 py-1.5 rounded-lg font-semibold transition-all cursor-pointer text-center truncate',
+            'flex-1 py-2 rounded-lg font-semibold transition-all cursor-pointer text-center',
             activeTab === 'EXPENSES' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
           )}
         >
-          Expenses ({expenses.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('APPROVALS')}
-          className={cn(
-            'flex-1 py-1.5 rounded-lg font-semibold transition-all cursor-pointer text-center relative truncate',
-            activeTab === 'APPROVALS' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-          )}
-        >
-          <span>Approvals</span>
-          {pendingExpenses.length > 0 && (
-            <span className="ml-1 px-1.5 py-0.2 rounded-full text-[9px] bg-amber-600 text-white font-semibold">
-              {pendingExpenses.length}
-            </span>
-          )}
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('SETTLEMENTS')}
-          className={cn(
-            'flex-1 py-1.5 rounded-lg font-semibold transition-all cursor-pointer text-center relative truncate',
-            activeTab === 'SETTLEMENTS' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-          )}
-        >
-          <span>Settlements</span>
-          {pendingSettlements.length > 0 && (
-            <span className="ml-1 px-1.5 py-0.2 rounded-full text-[9px] bg-orange-500 text-white font-semibold">
-              {pendingSettlements.length}
-            </span>
-          )}
+          Expenses ({filteredExpenses.length})
         </button>
         <button
           type="button"
           onClick={() => setActiveTab('CATEGORIES')}
           className={cn(
-            'flex-1 py-1.5 rounded-lg font-semibold transition-all cursor-pointer text-center truncate',
+            'flex-1 py-2 rounded-lg font-semibold transition-all cursor-pointer text-center',
             activeTab === 'CATEGORIES' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
           )}
         >
-          Categories
+          Categories ({categories.length})
         </button>
       </div>
 
       {/* ========================================================================= */}
-      {/* TAB 1: EXPENSES LIST */}
+      {/* TAB 1: EXPENSES LIST & FILTERS */}
       {/* ========================================================================= */}
       {activeTab === 'EXPENSES' && (
         <div className="space-y-3">
-          <div className="relative">
-            <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search vendor, voucher, category, or staff..."
-              className="w-full h-9 pl-8 pr-3 rounded-xl border border-slate-300 text-xs bg-white focus:outline-hidden focus:border-orange-500"
-            />
+          {/* Search & Compact Filters */}
+          <div className="space-y-2">
+            <div className="relative">
+              <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search vendor, narration, category, reference, or staff..."
+                className="w-full h-9 pl-9 pr-3 rounded-xl border border-slate-300 text-xs bg-white focus:outline-hidden focus:border-orange-500"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <select
+                value={datePreset}
+                onChange={(e) => setDatePreset(e.target.value as ExpenseDateFilterPreset)}
+                aria-label="Filter by date"
+                className="h-9 px-2.5 rounded-xl border border-slate-300 text-xs font-medium text-slate-800 bg-white focus:outline-hidden focus:border-orange-500"
+              >
+                <option value="ALL_DATES">All Dates</option>
+                <option value="TODAY">Today</option>
+                <option value="THIS_WEEK">This Week</option>
+                <option value="THIS_MONTH">This Month</option>
+                <option value="CUSTOM">Custom Range</option>
+              </select>
+
+              <select
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value)}
+                aria-label="Filter by category"
+                className="h-9 px-2.5 rounded-xl border border-slate-300 text-xs font-medium text-slate-800 bg-white focus:outline-hidden focus:border-orange-500"
+              >
+                <option value="ALL">All Categories</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={userFilter}
+                onChange={(e) => setUserFilter(e.target.value)}
+                aria-label="Filter by Expense By user"
+                className="h-9 px-2.5 rounded-xl border border-slate-300 text-xs font-medium text-slate-800 bg-white focus:outline-hidden focus:border-orange-500"
+              >
+                <option value="ALL">All Staff</option>
+                {userFilterOptions.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name} ({u.role})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {datePreset === 'CUSTOM' && (
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="date"
+                  value={customStartDate}
+                  onChange={(e) => setCustomStartDate(e.target.value)}
+                  className="h-9 px-2.5 rounded-xl border border-slate-300 text-xs text-slate-900 bg-white focus:outline-hidden focus:border-orange-500"
+                />
+                <input
+                  type="date"
+                  value={customEndDate}
+                  onChange={(e) => setCustomEndDate(e.target.value)}
+                  className="h-9 px-2.5 rounded-xl border border-slate-300 text-xs text-slate-900 bg-white focus:outline-hidden focus:border-orange-500"
+                />
+              </div>
+            )}
+          </div>
+
+          {filteredExpenses.length === 0 ? (
+            <div className="p-8 rounded-xl bg-white border border-slate-200/90 text-center space-y-1.5">
+              <Receipt className="h-8 w-8 text-slate-300 mx-auto" />
+              <p className="text-xs font-semibold text-slate-700">No operating expenses found</p>
+              <p className="text-[11px] text-slate-400">
+                Tap + Add Expense to record an operating expense.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {filteredExpenses.map((exp) => {
+                const isReversed = exp.status === 'REVERSED';
+                return (
+                  <div
+                    key={exp.id}
+                    className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <span className="h-8 w-8 rounded-xl bg-rose-50 text-rose-600 border border-rose-200 flex items-center justify-center shrink-0 mt-0.5">
+                          <Receipt className="h-4 w-4" />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="font-semibold text-xs text-slate-900 truncate">
+                            {exp.payeeVendor || exp.categoryName}
+                          </p>
+                          <p className="text-[11px] text-slate-500 truncate">{exp.categoryName}</p>
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <CurrencyText
+                          amount={exp.amount}
+                          size="sm"
+                          className={cn(
+                            'font-semibold',
+                            isReversed ? 'line-through text-slate-400' : 'text-slate-900'
+                          )}
+                        />
+                        <span
+                          className={cn(
+                            'inline-block mt-0.5 text-[10px] font-semibold px-1.5 py-0.2 rounded',
+                            isReversed
+                              ? 'bg-slate-100 text-slate-600'
+                              : 'bg-emerald-100 text-emerald-800'
+                          )}
+                        >
+                          {isReversed ? 'Reversed' : 'Posted'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-slate-600 pt-2 border-t border-slate-100">
+                      <div className="truncate">
+                        <span className="text-slate-400 block text-[10px]">Paid From</span>
+                        <span className="font-medium text-slate-800">{exp.paymentAccountName}</span>
+                      </div>
+                      <div className="truncate">
+                        <span className="text-slate-400 block text-[10px]">Expense By</span>
+                        <span className="font-medium text-slate-800">{exp.userName}</span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between pt-1 border-t border-slate-100 text-[11px] text-slate-500">
+                      <div className="truncate space-x-1.5">
+                        <span>{formatExpenseDateTime(exp.postedAt || exp.createdAt)}</span>
+                        <span>·</span>
+                        <span>Ref: {exp.expenseNo}</span>
+                        {branchFilter === 'ALL' && (
+                          <>
+                            <span>·</span>
+                            <span>{exp.branchName}</span>
+                          </>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedExpense(exp);
+                          setShowReverseForm(false);
+                          setReverseReason('');
+                        }}
+                        className="text-[11px] text-orange-600 hover:text-orange-700 font-semibold cursor-pointer shrink-0 ml-2"
+                      >
+                        View Details
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* TAB 2: CATEGORIES */}
+      {/* ========================================================================= */}
+      {activeTab === 'CATEGORIES' && (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs text-slate-500">
+              Manage active categories used for operating expenses.
+            </p>
+            <button
+              type="button"
+              onClick={handleOpenAddCategory}
+              className="h-9 px-3 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold text-xs flex items-center gap-1 cursor-pointer shrink-0"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Add Category</span>
+            </button>
           </div>
 
           <div className="space-y-2">
-            {expenses.map((exp) => (
-              <div
-                key={exp.id}
-                className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-2"
-              >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="h-8 w-8 rounded-xl bg-rose-50 text-rose-600 border border-rose-200 flex items-center justify-center font-semibold text-xs">
-                      <Receipt className="h-4 w-4" />
-                    </span>
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-semibold text-xs text-slate-900">{exp.payeeVendor}</span>
-                        <span
-                          className={cn(
-                            'text-[9px] font-semibold px-1.5 py-0.2 rounded',
-                            exp.status === 'POSTED'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : exp.status === 'PENDING_APPROVAL'
-                              ? 'bg-amber-100 text-amber-800'
-                              : 'bg-red-100 text-red-800'
-                          )}
-                        >
-                          {exp.status}
-                        </span>
-                      </div>
-                      <p className="text-[10px] text-slate-400">
-                        {exp.categoryName} · {exp.createdAt} · By {exp.userName}
-                      </p>
+            {categories.map((c) => {
+              const isActive = c.status === 'ACTIVE';
+              return (
+                <div
+                  key={c.id}
+                  className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <h4 className="text-xs font-semibold text-slate-900 truncate">{c.name}</h4>
+                      <span
+                        className={cn(
+                          'px-1.5 py-0.2 rounded text-[10px] font-semibold',
+                          isActive
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-slate-100 text-slate-600'
+                        )}
+                      >
+                        {isActive ? 'Active' : 'Inactive'}
+                      </span>
                     </div>
+                    {c.description && (
+                      <p className="text-[11px] text-slate-500 truncate mt-0.5">{c.description}</p>
+                    )}
                   </div>
 
-                  <CurrencyText amount={exp.amount} size="sm" className="font-semibold text-slate-900" />
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEditCategory(c)}
+                      className="h-8 px-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Edit3 className="h-3 w-3" />
+                      <span>Edit</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        expenseCategoryMockService.toggleCategoryStatus(c.id);
+                        toast.info(
+                          `${c.name} ${isActive ? 'deactivated' : 'activated'}.`
+                        );
+                      }}
+                      className={cn(
+                        'h-8 px-2.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer border',
+                        isActive
+                          ? 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                          : 'border-emerald-200 text-emerald-700 bg-emerald-50 hover:bg-emerald-100'
+                      )}
+                    >
+                      <Power className="h-3 w-3" />
+                      <span>{isActive ? 'Deactivate' : 'Activate'}</span>
+                    </button>
+                  </div>
                 </div>
-
-                <div className="flex items-center justify-between pt-1 border-t border-slate-100 text-[11px] text-slate-500">
-                  <span>Paid from: {exp.paymentAccountName}</span>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedExpense(exp)}
-                    className="text-[10px] text-slate-600 hover:text-slate-900 font-semibold cursor-pointer"
-                  >
-                    View Details
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
 
-      {/* ========================================================================= */}
-      {/* TAB 2: PENDING EXPENSES APPROVALS */}
-      {/* ========================================================================= */}
-      {activeTab === 'APPROVALS' && (
-        <div className="space-y-3">
-          {pendingExpenses.length === 0 ? (
-            <div className="p-8 rounded-xl bg-white border border-slate-200/90 text-center text-xs text-slate-500">
-              <CheckCircle2 className="h-8 w-8 text-emerald-500 mx-auto mb-2" />
-              <p className="font-semibold text-slate-700">No expenses awaiting approval</p>
-              <p className="text-[11px] text-slate-400 mt-0.5">
-                Expenses within configured thresholds are auto-posted immediately.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              {pendingExpenses.map((exp) => (
-                <div
-                  key={exp.id}
-                  className="p-4 rounded-xl bg-white border border-amber-200 shadow-2xs space-y-3"
-                >
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-semibold text-xs text-slate-900">{exp.payeeVendor}</span>
-                        <span className="text-[10px] font-semibold text-slate-500 font-mono">
-                          {exp.expenseNo}
-                        </span>
-                      </div>
-                      <p className="text-[10px] text-slate-400">
-                        {exp.categoryName} · Submitted by {exp.userName}
-                      </p>
-                    </div>
-
-                    <CurrencyText amount={exp.amount} size="md" className="font-semibold text-rose-600" />
-                  </div>
-
-                  <div className="p-2.5 rounded-xl bg-amber-50 text-[11px] text-amber-900 space-y-1">
-                    <p><strong>Description:</strong> {exp.description}</p>
-                    <p className="text-[10px] text-amber-700">
-                      Amount exceeds threshold of Rs {exp.approvalThreshold.toLocaleString()} for this category.
-                    </p>
-                  </div>
-
-                  <div className="flex items-center justify-end gap-2 pt-1 border-t border-slate-100">
-                    <button
-                      type="button"
-                      onClick={() => handleRejectExpense(exp.id)}
-                      className="px-3 py-1.5 rounded-xl border border-slate-300 text-slate-700 font-semibold text-xs hover:bg-slate-50 cursor-pointer"
-                    >
-                      Reject
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleApproveExpense(exp.id)}
-                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs cursor-pointer"
-                    >
-                      Approve & Debit Account
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* ========================================================================= */}
-      {/* TAB 3: SETTLEMENTS & CASH HANDOVERS */}
-      {/* ========================================================================= */}
-      {activeTab === 'SETTLEMENTS' && (
-        <div className="space-y-3">
-          {pendingSettlements.length === 0 ? (
-            <div className="p-8 rounded-xl bg-white border border-slate-200/90 text-center text-xs text-slate-500">
-              <CheckCircle2 className="h-8 w-8 text-emerald-500 mx-auto mb-2" />
-              <p className="font-semibold text-slate-700">No pending till handovers</p>
-              <p className="text-[11px] text-slate-400 mt-0.5">
-                When cashiers submit end-of-day till handovers, they will appear here for physical count sign-off.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              {pendingSettlements.map((s) => (
-                <div
-                  key={s.id}
-                  className="p-4 rounded-xl bg-white border border-emerald-200 shadow-2xs space-y-3"
-                >
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-semibold text-xs text-slate-900">{s.settlementNo}</span>
-                        <span className="px-1.5 py-0.2 rounded text-[9px] font-semibold bg-amber-100 text-amber-800">
-                          AWAITING ACKNOWLEDGMENT
-                        </span>
-                      </div>
-                      <p className="text-[10px] text-slate-400">
-                        From Cashier: <strong>{s.userName}</strong> ({s.sourceAccountName})
-                      </p>
-                    </div>
-
-                    <CurrencyText amount={s.handoverAmount} size="md" className="font-semibold text-slate-900" />
-                  </div>
-
-                  {s.denominations && (
-                    <div className="p-2 rounded-xl bg-slate-50 text-[10px] font-mono grid grid-cols-4 gap-1 text-slate-600">
-                      <span>5000: {s.denominations.note5000}</span>
-                      <span>1000: {s.denominations.note1000}</span>
-                      <span>500: {s.denominations.note500}</span>
-                      <span>100: {s.denominations.note100}</span>
-                    </div>
-                  )}
-
-                  <div className="flex items-center justify-end gap-2 pt-1 border-t border-slate-100">
-                    <button
-                      type="button"
-                      onClick={() => handleRejectSettlement(s.id)}
-                      className="px-3 py-1.5 rounded-xl border border-slate-300 text-slate-700 font-semibold text-xs hover:bg-slate-50 cursor-pointer"
-                    >
-                      Reject Handover
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenAckModal(s)}
-                      className="px-3 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold text-xs cursor-pointer"
-                    >
-                      Verify Count & Deposit to Safe
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* ========================================================================= */}
-      {/* TAB 4: CATEGORIES & THRESHOLDS */}
-      {/* ========================================================================= */}
-      {activeTab === 'CATEGORIES' && (
-        <div className="space-y-2">
-          {categories.map((c) => (
-            <div
-              key={c.id}
-              className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs flex items-center justify-between"
-            >
-              <div>
-                <h4 className="text-xs font-semibold text-slate-900">{c.name}</h4>
-                <p className="text-[10px] text-slate-500 max-w-xs">{c.description}</p>
-              </div>
-              <div className="text-right">
-                <span className="text-[10px] text-slate-400 block font-semibold">Supervisor Threshold</span>
-                <span className="text-xs font-semibold font-mono text-amber-700">
-                  Rs {c.approvalThreshold.toLocaleString()}
-                </span>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Acknowledge Settlement Modal */}
-      {ackModalSettlement && (() => {
-        const isSelfApproval = Boolean(session?.user?.id && session.user.id === ackModalSettlement.userId);
-        const submitted = ackModalSettlement.submittedAmount || ackModalSettlement.handoverAmount;
-        const acceptedVal = parseFloat(acceptedAmountInput) || 0;
-        const discrepancy = Math.max(0, submitted - acceptedVal);
-        const validVaults = settlementMockService.getValidVaultAccounts(
-          ackModalSettlement.branchId,
-          ackModalSettlement.sourceAccountId
-        );
-
-        return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-            <div className="w-full max-w-md rounded-xl bg-white shadow-lg p-5 space-y-4">
-              <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
-                <Banknote className="h-5 w-5 text-orange-600" />
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900">Acknowledge Cash Handover</h3>
-                  <p className="text-[11px] text-slate-400 font-mono">{ackModalSettlement.settlementNo}</p>
-                </div>
-              </div>
-
-              {isSelfApproval && (
-                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2">
-                  <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
-                  <div>
-                    <strong className="block font-semibold">Self-Approval Prohibited</strong>
-                    <span>
-                      You submitted this till handover ({ackModalSettlement.userName}). Only an authorized second supervisor or manager can accept custody.
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              {ackError && (
-                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
-                  {ackError}
-                </div>
-              )}
-
-              <div className="space-y-3 text-xs">
-                <div className="bg-slate-50 p-3 rounded-xl space-y-1.5 border border-slate-100">
-                  <div className="flex justify-between text-slate-600">
-                    <span>Cashier:</span>
-                    <strong className="text-slate-900">{ackModalSettlement.userName}</strong>
-                  </div>
-                  <div className="flex justify-between text-slate-600">
-                    <span>Source Drawer:</span>
-                    <span className="font-semibold text-slate-800">{ackModalSettlement.sourceAccountName}</span>
-                  </div>
-                  <div className="flex justify-between text-slate-600 pt-1 border-t border-slate-200/60">
-                    <span>Submitted Amount:</span>
-                    <strong className="font-mono text-slate-900">Rs {submitted.toLocaleString()}</strong>
-                  </div>
-                </div>
-
-                {/* Vault Selection */}
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-slate-800">
-                    Deposit to Safe / Vault Account <span className="text-rose-500">*</span>
-                  </label>
-                  {validVaults.length === 0 ? (
-                    <p className="text-xs text-rose-600">No active physical safe vault accounts found for this branch.</p>
-                  ) : (
-                    <select
-                      value={selectedVaultId}
-                      onChange={(e) => setSelectedVaultId(e.target.value)}
-                      className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs bg-white text-slate-900 font-semibold focus:outline-hidden focus:border-orange-500"
-                    >
-                      {validVaults.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.name} (Current: Rs {v.currentBalance.toLocaleString()})
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                </div>
-
-                {/* Accepted Amount */}
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-slate-800">
-                    Counted / Accepted Physical Cash (Rs) <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="number"
-                    value={acceptedAmountInput}
-                    onChange={(e) => setAcceptedAmountInput(e.target.value)}
-                    max={submitted}
-                    min={0}
-                    className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs bg-white font-mono font-semibold text-slate-900 focus:outline-hidden focus:border-orange-500"
-                  />
-                  {discrepancy > 0 && (
-                    <div className="p-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
-                      <strong>Partial Acceptance Notice:</strong> Rs {discrepancy.toLocaleString()} will remain unaccepted in cashier custody until reconciled.
-                    </div>
-                  )}
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-slate-800">Verification / Safe Drop Notes</label>
-                  <textarea
-                    value={ackNotes}
-                    onChange={(e) => setAckNotes(e.target.value)}
-                    placeholder="e.g. Physical count verified and cash safely locked in management safe."
-                    rows={2}
-                    className="w-full p-2.5 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-hidden focus:border-orange-500"
-                  />
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAckModalSettlement(null);
-                    setAckError(null);
-                  }}
-                  className="flex-1 h-10 rounded-xl border border-slate-300 hover:bg-slate-100 text-slate-700 font-semibold text-xs cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={isSelfApproval || !selectedVaultId || acceptedVal <= 0}
-                  onClick={handleAcknowledgeSettlement}
-                  className="flex-1 h-10 rounded-xl bg-orange-500 hover:bg-orange-600 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-semibold text-xs cursor-pointer"
-                >
-                  Confirm & Transfer Custody
-                </button>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* Expense Detail Modal */}
+      {/* Expense Details Modal (Clean operational details only — zero COA codes / journal IDs) */}
       {selectedExpense && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="w-full max-w-sm rounded-xl bg-white shadow-lg p-5 space-y-4">
+          <div className="w-full max-w-md rounded-xl bg-white shadow-lg p-5 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-              <h3 className="text-sm font-semibold text-slate-900">Expense Voucher</h3>
+              <h3 className="text-sm font-semibold text-slate-900">Expense Details</h3>
               <button
                 type="button"
                 onClick={() => setSelectedExpense(null)}
@@ -683,70 +963,177 @@ export const ManagementExpensesScreen: React.FC = () => {
 
             <div className="space-y-2 text-xs">
               <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-500">Voucher No:</span>
-                <span className="font-mono font-semibold text-slate-900">{selectedExpense.expenseNo}</span>
+                <span className="text-slate-500">Expense ID:</span>
+                <span className="font-semibold text-slate-900">{selectedExpense.expenseNo}</span>
               </div>
               <div className="flex justify-between py-1 border-b border-slate-100">
                 <span className="text-slate-500">Category:</span>
                 <span className="font-semibold text-slate-800">{selectedExpense.categoryName}</span>
               </div>
               <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-500">Payee:</span>
-                <span className="font-semibold text-slate-900">{selectedExpense.payeeVendor}</span>
-              </div>
-              <div className="flex justify-between py-1 border-b border-slate-100">
                 <span className="text-slate-500">Amount:</span>
                 <CurrencyText amount={selectedExpense.amount} size="sm" className="font-semibold text-rose-600" />
               </div>
               <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-500">Entered By:</span>
-                <span className="font-semibold text-slate-800">{selectedExpense.userName} ({selectedExpense.userRole})</span>
+                <span className="text-slate-500">Date:</span>
+                <span className="text-slate-800">
+                  {selectedExpense.expenseDate || formatLocalDateKey(new Date(selectedExpense.createdAt))}
+                </span>
               </div>
               <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-500">Payment Source Account:</span>
+                <span className="text-slate-500">Vendor / Payee:</span>
+                <span className="font-semibold text-slate-900">{selectedExpense.payeeVendor}</span>
+              </div>
+              <div className="flex justify-between py-1 border-b border-slate-100">
+                <span className="text-slate-500">Reference:</span>
+                <span className="text-slate-800">{selectedExpense.reference || selectedExpense.expenseNo}</span>
+              </div>
+              <div className="flex justify-between py-1 border-b border-slate-100 gap-4">
+                <span className="text-slate-500 shrink-0">Narration:</span>
+                <span className="text-slate-800 text-right">{selectedExpense.description}</span>
+              </div>
+              <div className="flex justify-between py-1 border-b border-slate-100">
+                <span className="text-slate-500">Paid From:</span>
                 <span className="font-medium text-slate-800">{selectedExpense.paymentAccountName}</span>
               </div>
               <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-500">Description:</span>
-                <span className="text-slate-800">{selectedExpense.description}</span>
+                <span className="text-slate-500">Expense By:</span>
+                <span className="font-semibold text-slate-800">{selectedExpense.userName}</span>
               </div>
               <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-500">Status:</span>
-                <span className="font-semibold text-slate-900">{selectedExpense.status}</span>
+                <span className="text-slate-500">Role:</span>
+                <span className="text-slate-800">{selectedExpense.userRole}</span>
               </div>
+              <div className="flex justify-between py-1 border-b border-slate-100">
+                <span className="text-slate-500">Branch:</span>
+                <span className="text-slate-800">{selectedExpense.branchName}</span>
+              </div>
+              <div className="flex justify-between py-1 border-b border-slate-100">
+                <span className="text-slate-500">Created Date/Time:</span>
+                <span className="text-slate-800">{formatExpenseDateTime(selectedExpense.createdAt)}</span>
+              </div>
+              {selectedExpense.attachmentName && (
+                <div className="flex justify-between py-1 border-b border-slate-100">
+                  <span className="text-slate-500">Attachment:</span>
+                  <span className="text-slate-800">{selectedExpense.attachmentName}</span>
+                </div>
+              )}
+              <div className="flex justify-between py-1 border-b border-slate-100">
+                <span className="text-slate-500">Status:</span>
+                <span className="font-semibold text-slate-900">
+                  {selectedExpense.status === 'REVERSED' ? 'Reversed' : 'Posted'}
+                </span>
+              </div>
+              {selectedExpense.status === 'REVERSED' && selectedExpense.reversalReason && (
+                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-700">
+                  Reversal Reason: {selectedExpense.reversalReason}
+                </div>
+              )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => setSelectedExpense(null)}
-              className="w-full h-10 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-xs cursor-pointer"
-            >
-              Close
-            </button>
+            {selectedExpense.status === 'POSTED' && (
+              showReverseForm ? (
+                <form onSubmit={handleReverseSelectedExpense} className="space-y-2.5 pt-2 border-t border-slate-100">
+                  <label className="block text-xs font-semibold text-slate-800">
+                    Reversal Reason <span className="text-rose-500">*</span>
+                  </label>
+                  <Input
+                    required
+                    value={reverseReason}
+                    onChange={(e) => setReverseReason(e.target.value)}
+                    placeholder="Reason for reversing posted expense..."
+                  />
+                  <div className="flex gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="flex-1"
+                      onClick={() => setShowReverseForm(false)}
+                    >
+                      Cancel
+                    </Button>
+                    <Button type="submit" variant="destructive" className="flex-1">
+                      Confirm Reverse
+                    </Button>
+                  </div>
+                </form>
+              ) : (
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowReverseForm(true)}
+                    className="h-10 px-3 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Reverse / Correct</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedExpense(null)}
+                    className="flex-1 h-10 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-xs cursor-pointer"
+                  >
+                    Close
+                  </button>
+                </div>
+              )
+            )}
+
+            {selectedExpense.status !== 'POSTED' && (
+              <button
+                type="button"
+                onClick={() => setSelectedExpense(null)}
+                className="w-full h-10 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-xs cursor-pointer"
+              >
+                Close
+              </button>
+            )}
           </div>
         </div>
       )}
 
-      {rejectModal && (
+      {/* Add / Edit Category Dialog */}
+      {categoryDialogOpen && (
         <Dialog
-          open={Boolean(rejectModal)}
-          onOpenChange={(open) => !open && setRejectModal(null)}
-          title={rejectModal.type === 'EXPENSE' ? 'Reject Expense' : 'Reject Cash Settlement'}
+          open={categoryDialogOpen}
+          onOpenChange={(open) => !open && setCategoryDialogOpen(false)}
+          title={editingCategory ? 'Edit Expense Category' : 'Add Expense Category'}
         >
-          <form onSubmit={handleConfirmRejectReason} className="space-y-3 text-xs">
-            <label className="block font-medium text-slate-700">Rejection reason</label>
-            <Input
-              required
-              value={rejectReasonInput}
-              onChange={(e) => setRejectReasonInput(e.target.value)}
-              placeholder="Enter clear reason..."
-            />
+          <form onSubmit={handleSaveCategory} className="space-y-3 text-xs">
+            {catError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-medium">
+                {catError}
+              </div>
+            )}
+            <div className="space-y-1">
+              <label className="block font-semibold text-slate-800">
+                Category Name <span className="text-rose-500">*</span>
+              </label>
+              <Input
+                required
+                value={catNameInput}
+                onChange={(e) => setCatNameInput(e.target.value)}
+                placeholder="e.g. Marketing, Office Expense, Repair & Maintenance"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="block font-semibold text-slate-800">Description</label>
+              <Input
+                value={catDescInput}
+                onChange={(e) => setCatDescInput(e.target.value)}
+                placeholder="Optional short notes"
+              />
+            </div>
             <div className="flex gap-2 pt-2">
-              <Button type="button" variant="outline" className="flex-1" onClick={() => setRejectModal(null)}>
+              <Button
+                type="button"
+                variant="outline"
+                className="flex-1"
+                onClick={() => setCategoryDialogOpen(false)}
+              >
                 Cancel
               </Button>
-              <Button type="submit" variant="destructive" className="flex-1">
-                Confirm Reject
+              <Button type="submit" className="flex-1">
+                {editingCategory ? 'Save Changes' : 'Add Category'}
               </Button>
             </div>
           </form>

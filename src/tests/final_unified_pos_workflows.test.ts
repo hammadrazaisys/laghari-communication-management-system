@@ -58,8 +58,12 @@ import { ROLE_PERMISSIONS } from '../constants/permissions';
 import { AuthProvider } from '../store/authContext';
 import { BranchProvider } from '../store/branchContext';
 import { SalesLayout } from '../components/layout/sales-layout';
+import { SalesPosScreen } from '../app/sales/sales-pos-screen';
 import { posCartService } from '../services/sales/posCartService';
+import { salesCalculationService } from '../services/sales/salesCalculationService';
 import { salesMockService } from '../services/sales/salesMockService';
+import { stockMovementMockService } from '../services/inventory/stockMovementMockService';
+import { inventoryDeviceMockService } from '../services/inventory/inventoryDeviceMockService';
 import { salesReturnMockService } from '../services/sales/salesReturnMockService';
 import { salesReversalMockService } from '../services/sales/salesReversalMockService';
 import { customerMockService } from '../services/customer/customerMockService';
@@ -171,7 +175,7 @@ async function runTests() {
   );
   assert(
     JSON.stringify(SALES_BOTTOM_ROUTES) ===
-      JSON.stringify(['home', 'pos', 'scan-receipt', 'history', 'more']),
+    JSON.stringify(['home', 'pos', 'scan-receipt', 'history', 'more']),
     'Bottom nav contains exact 5 slots: Home, POS, Scan, History, More'
   );
   assert(
@@ -226,28 +230,28 @@ async function runTests() {
 
   assert(
     legacyMoneyAccess.allowed &&
-      legacyMoneyAccess.resolvedModule === 'pos' &&
-      legacyMoneyAccess.initialSubTab === 'money' &&
-      SALES_POS_MODE_ALIASES['money-services']?.initialSubTab === 'money',
+    legacyMoneyAccess.resolvedModule === 'pos' &&
+    legacyMoneyAccess.initialSubTab === 'money' &&
+    SALES_POS_MODE_ALIASES['money-services']?.initialSubTab === 'money',
     '#/sales/money-services aliases cleanly into POS Money Transfer mode'
   );
   assert(
     legacyLoadAccess.allowed &&
-      legacyLoadAccess.resolvedModule === 'pos' &&
-      legacyLoadAccess.initialSubTab === 'easy-load' &&
-      SALES_POS_MODE_ALIASES['easy-load']?.initialSubTab === 'easy-load',
+    legacyLoadAccess.resolvedModule === 'pos' &&
+    legacyLoadAccess.initialSubTab === 'easy-load' &&
+    SALES_POS_MODE_ALIASES['easy-load']?.initialSubTab === 'easy-load',
     '#/sales/easy-load aliases cleanly into POS Easy Load mode'
   );
   assert(
     queryLoadAccess.allowed &&
-      queryLoadAccess.resolvedModule === 'pos' &&
-      queryLoadAccess.initialSubTab === 'easy-load',
+    queryLoadAccess.resolvedModule === 'pos' &&
+    queryLoadAccess.initialSubTab === 'easy-load',
     '#/sales/pos?mode=easy-load opens POS Easy Load mode directly'
   );
   assert(
     queryMoneyAccess.allowed &&
-      queryMoneyAccess.resolvedModule === 'pos' &&
-      queryMoneyAccess.initialSubTab === 'money',
+    queryMoneyAccess.resolvedModule === 'pos' &&
+    queryMoneyAccess.initialSubTab === 'money',
     '#/sales/pos?mode=money&action=CASH_OUT opens POS Money Transfer mode directly'
   );
 
@@ -297,10 +301,10 @@ async function runTests() {
   const stockAfterSale = inventoryStockService.getAvailableQuantity(accessoryProduct.id, 'BR-001');
   assert(
     splitInvoice.status === 'PAID' &&
-      splitInvoice.payments.length === 2 &&
-      stockAfterSale === stockBeforeSale - 2 &&
-      cashAcc.currentBalance === cashBeforeSale + accessoryProduct.defaultSalePrice &&
-      jcAcc.currentBalance === jcBeforeSale + accessoryProduct.defaultSalePrice,
+    splitInvoice.payments.length === 2 &&
+    stockAfterSale === stockBeforeSale - 2 &&
+    cashAcc.currentBalance === cashBeforeSale + accessoryProduct.defaultSalePrice &&
+    jcAcc.currentBalance === jcBeforeSale + accessoryProduct.defaultSalePrice,
     'POS Split Sale deducts stock canonically and splits collections across CASH + JAZZCASH'
   );
 
@@ -339,10 +343,10 @@ async function runTests() {
 
   assert(
     easyLoadRes.success &&
-      Boolean(easyLoadRes.transaction) &&
-      easyLoadRes.transaction!.faceValue === 1000 &&
-      easyLoadRes.transaction!.serviceFee === 20 &&
-      cashAcc.currentBalance === cashBeforeLoad + 1020,
+    Boolean(easyLoadRes.transaction) &&
+    easyLoadRes.transaction!.faceValue === 1000 &&
+    easyLoadRes.transaction!.serviceFee === 20 &&
+    cashAcc.currentBalance === cashBeforeLoad + 1020,
     'Easy Load recharge posts through canonical engine with Rs 1000 face value + Rs 20 fee'
   );
 
@@ -427,7 +431,7 @@ async function runTests() {
 
   assert(
     Math.abs(pnlAfterOps.totalServiceIncome - pnlBeforeOps.totalServiceIncome - expectedFeeGain) <
-      0.01 && pnlAfterOps.netRetailSales === pnlBeforeOps.netRetailSales,
+    0.01 && pnlAfterOps.netRetailSales === pnlBeforeOps.netRetailSales,
     'Only fee/commission revenue hits Income (principal Rs 9000 & load face Rs 1000 strictly excluded)'
   );
 
@@ -465,7 +469,7 @@ async function runTests() {
   const moneyCountAfterDraft = moneyServiceMockService.getTransactions('BR-001').length;
   assert(
     (savedDraft.status === 'DRAFT' || savedDraft.status === 'EXTRACTED') &&
-      moneyCountAfterDraft === moneyCountBeforeScan,
+    moneyCountAfterDraft === moneyCountBeforeScan,
     'Scanning receipt creates an unposted draft only with zero financial posting'
   );
 
@@ -493,8 +497,8 @@ async function runTests() {
 
   assert(
     confirmScanRes.success &&
-      moneyServiceDraftService.getDraftById(savedDraft.id)?.status === 'POSTED' &&
-      moneyServiceMockService.getTransactions('BR-001').length === moneyCountBeforeScan + 1,
+    moneyServiceDraftService.getDraftById(savedDraft.id)?.status === 'POSTED' &&
+    moneyServiceMockService.getTransactions('BR-001').length === moneyCountBeforeScan + 1,
     'Verified draft posts cleanly into moneyServiceMockService and transitions draft to POSTED'
   );
 
@@ -513,7 +517,7 @@ async function runTests() {
   );
   assert(
     customerMockService.getCustomerById(newCustomer.id)?.mobile === uniqueMobile &&
-      customerMockService.searchCustomers(uniqueMobile).some((c) => c.id === newCustomer.id),
+    customerMockService.searchCustomers(uniqueMobile).some((c) => c.id === newCustomer.id),
     '+ New Customer saves into canonical customerMockService and is immediately searchable'
   );
 
@@ -585,8 +589,8 @@ async function runTests() {
   posCartService.clearCart();
   assert(
     regCreditInv.status === 'UNPAID' &&
-      customerLedgerMockService.getCustomerBalance(newCustomer.id, 'BR-001') ===
-        regCreditInv.grandTotal,
+    customerLedgerMockService.getCustomerBalance(newCustomer.id, 'BR-001') ===
+    regCreditInv.grandTotal,
     'Registered customer allows UNPAID credit sale and updates Customer Ledger balance'
   );
 
@@ -604,9 +608,9 @@ async function runTests() {
   posCartService.clearCart();
   assert(
     posCartService.getItems().length === 0 &&
-      salesMockService.getAllInvoices('BR-001').length === invCountPre &&
-      inventoryStockService.getAvailableQuantity(accessoryProduct.id, 'BR-001') === stockPreCancel &&
-      cashAcc.currentBalance === cashPreCancel,
+    salesMockService.getAllInvoices('BR-001').length === invCountPre &&
+    inventoryStockService.getAvailableQuantity(accessoryProduct.id, 'BR-001') === stockPreCancel &&
+    cashAcc.currentBalance === cashPreCancel,
     'Unposted Cancel Sale / Clear Cart produces zero stock, cash, or invoice mutation'
   );
 
@@ -625,8 +629,8 @@ async function runTests() {
   );
   assert(
     revReq.status === 'PENDING' &&
-      inventoryStockService.getAvailableQuantity(accessoryProduct.id, 'BR-001') ===
-        stockBeforeVoidReq,
+    inventoryStockService.getAvailableQuantity(accessoryProduct.id, 'BR-001') ===
+    stockBeforeVoidReq,
     'Void / Reverse Sale submits PENDING request without premature stock/ledger mutation'
   );
 
@@ -638,10 +642,10 @@ async function runTests() {
   });
   assert(
     revApproved.status === 'POSTED' &&
-      salesMockService.getInvoiceById(regCreditInv.id)?.status === 'REVERSED' &&
-      inventoryStockService.getAvailableQuantity(accessoryProduct.id, 'BR-001') ===
-        stockBeforeVoidReq + 1 &&
-      customerLedgerMockService.getCustomerBalance(newCustomer.id, 'BR-001') === 0,
+    salesMockService.getInvoiceById(regCreditInv.id)?.status === 'REVERSED' &&
+    inventoryStockService.getAvailableQuantity(accessoryProduct.id, 'BR-001') ===
+    stockBeforeVoidReq + 1 &&
+    customerLedgerMockService.getCustomerBalance(newCustomer.id, 'BR-001') === 0,
     'Supervisor approval voids invoice cleanly, restoring stock and clearing receivable'
   );
 
@@ -669,9 +673,9 @@ async function runTests() {
   });
   assert(
     (retRec.refundDue ?? retRec.totalRefundAmount) === line.unitSalePrice &&
-      inventoryStockService.getAvailableQuantity(accessoryProduct.id, 'BR-001') === stockPreRet + 1 &&
-      cashAcc.currentBalance === retCashBefore - line.unitSalePrice &&
-      salesMockService.getInvoiceById(splitInvoice.id)?.status !== 'REVERSED',
+    inventoryStockService.getAvailableQuantity(accessoryProduct.id, 'BR-001') === stockPreRet + 1 &&
+    cashAcc.currentBalance === retCashBefore - line.unitSalePrice &&
+    salesMockService.getInvoiceById(splitInvoice.id)?.status !== 'REVERSED',
     'Customer Return / Refund restocks item and refunds cash without wrongly marking sale REVERSED'
   );
 
@@ -687,25 +691,25 @@ async function runTests() {
   );
   assert(
     historySource.includes("'All'") &&
-      historySource.includes("'Sales'") &&
-      historySource.includes("'Money'") &&
-      historySource.includes("'Easy Load'") &&
-      !historySource.includes("'Expenses'"),
+    historySource.includes("'Sales'") &&
+    historySource.includes("'Money'") &&
+    historySource.includes("'Easy Load'") &&
+    !historySource.includes("'Expenses'"),
     'SalesHistoryScreen exposes operational tabs All | Sales | Money | Easy Load without Expenses noise'
   );
   assert(
     historySource.includes('#/sales/invoices/') &&
-      historySource.includes('#/sales/money-services/') &&
-      historySource.includes('selectedLoadTxn'),
+    historySource.includes('#/sales/money-services/') &&
+    historySource.includes('selectedLoadTxn'),
     'SalesHistoryScreen navigates to full detail pages for Sales & Money Services and opens Easy Load quick receipt'
   );
 
   // O: SalesHome live counter feed
   assert(
     salesHomeSource.includes('recentCounterActivity') &&
-      salesHomeSource.includes('moneyServiceMockService') &&
-      salesHomeSource.includes('easyLoadMockService') &&
-      salesHomeSource.includes('Recent Counter Activity'),
+    salesHomeSource.includes('moneyServiceMockService') &&
+    salesHomeSource.includes('easyLoadMockService') &&
+    salesHomeSource.includes('Recent Counter Activity'),
     'SalesHomeScreen builds live read-only Recent Counter Activity from canonical Sales, Money, and Easy Load services'
   );
 
@@ -738,9 +742,9 @@ async function runTests() {
   );
   assert(
     ROLE_PERMISSIONS.ADMIN.includes('OPERATE_POS') &&
-      ROLE_PERMISSIONS.SUPER_ADMIN.includes('OPERATE_POS') &&
-      ROLE_PERMISSIONS.SALES.includes('OPERATE_POS') &&
-      mgmtSalesSource.includes('OPERATE_POS'),
+    ROLE_PERMISSIONS.SUPER_ADMIN.includes('OPERATE_POS') &&
+    ROLE_PERMISSIONS.SALES.includes('OPERATE_POS') &&
+    mgmtSalesSource.includes('OPERATE_POS'),
     'Final Scope Alignment: SUPER_ADMIN, ADMIN, and SALES can all operate canonical POS within branch scope'
   );
 
@@ -758,8 +762,8 @@ async function runTests() {
   const routerSource = fs.readFileSync(path.resolve('src/app/router.tsx'), 'utf8');
   assert(
     !routerSource.includes('SalesMoneyScreen') &&
-      !routerSource.includes('SalesEasyLoadScreen') &&
-      routerSource.includes('<SalesPosScreen'),
+    !routerSource.includes('SalesEasyLoadScreen') &&
+    routerSource.includes('<SalesPosScreen'),
     'router.tsx contains zero standalone duplicate SalesMoneyScreen or SalesEasyLoadScreen routes'
   );
 
@@ -774,9 +778,9 @@ async function runTests() {
   );
   assert(
     invoiceModalSource.includes('Void Sale') &&
-      !invoiceModalSource.includes('Customer Return / Refund') &&
-      voidWorkflowSource.includes('WRONG_ENTRY') &&
-      voidWorkflowSource.includes('CUSTOMER_PRODUCT_RETURN'),
+    !invoiceModalSource.includes('Customer Return / Refund') &&
+    voidWorkflowSource.includes('WRONG_ENTRY') &&
+    voidWorkflowSource.includes('CUSTOMER_PRODUCT_RETURN'),
     'InvoiceDetailModal uses unified Void Sale UI while VoidSaleWorkflowPage distinguishes internal Void types'
   );
 
@@ -790,7 +794,7 @@ async function runTests() {
         null,
         React.createElement(
           SalesLayout as React.FC<any>,
-          { currentTab: 'pos', onNavigate: () => {} },
+          { currentTab: 'pos', onNavigate: () => { } },
           React.createElement('div', null, 'Unified POS Body')
         )
       )
@@ -798,20 +802,213 @@ async function runTests() {
   );
   assert(
     ssrHtml.includes('Home') &&
-      ssrHtml.includes('POS') &&
-      ssrHtml.includes('Scan') &&
-      ssrHtml.includes('History') &&
-      ssrHtml.includes('More') &&
-      !ssrHtml.includes('>Money<'),
+    ssrHtml.includes('POS') &&
+    ssrHtml.includes('Scan') &&
+    ssrHtml.includes('History') &&
+    ssrHtml.includes('More') &&
+    !ssrHtml.includes('>Money<'),
     'SalesLayout SSR renders Home | POS | Scan | History | More bottom nav without standalone Money tab'
   );
 
   // V: Secondary Sales routes accessible via More drawer
   assert(
     SALES_SECONDARY_ROUTES.includes('expenses') &&
-      SALES_SECONDARY_ROUTES.includes('my-shift') &&
-      SALES_SECONDARY_ROUTES.includes('settlement'),
+    SALES_SECONDARY_ROUTES.includes('my-shift') &&
+    SALES_SECONDARY_ROUTES.includes('settlement'),
     'Secondary Sales routes remain cleanly accessible through More drawer'
+  );
+
+  // W: Targeted POS Cart -> View Cart -> Checkout Navigation, Layout & Idempotency Tests (Cases A-H)
+  const posSource = fs.readFileSync(path.resolve('src/app/sales/sales-pos-screen.tsx'), 'utf8');
+
+  // Case C structural: checkoutOpen block must be a sibling AFTER {!checkoutOpen && (...)}, NEVER nested inside it
+  const openCheckoutFalseIdx = posSource.indexOf('{!checkoutOpen && (');
+  const openCheckoutTrueIdx = posSource.indexOf('{checkoutOpen && (');
+  const receiptModalIdx = posSource.indexOf('{receiptModalOpen && (');
+  const firstCloseBeforeCheckout = posSource.lastIndexOf('</>', openCheckoutTrueIdx);
+  assert(
+    openCheckoutFalseIdx > 0 &&
+      firstCloseBeforeCheckout > openCheckoutFalseIdx &&
+      openCheckoutTrueIdx > firstCloseBeforeCheckout &&
+      receiptModalIdx > openCheckoutTrueIdx,
+    'C: Checkout and Receipt blocks render as siblings outside {!checkoutOpen && (...)}'
+  );
+
+  // Persist active session for BR-001 SSR POS check
+  paymentAccountMockService.getAccounts('BR-001');
+  const br1Products = productMockService.getProducts(true);
+  const nonSerializedProd = br1Products.find(
+    (p) => !p.imeiTracking && inventoryStockService.getAvailableQuantity(p.id, 'BR-001') >= 2
+  )!;
+  const serializedProd = br1Products.find(
+    (p) =>
+      p.imeiTracking &&
+      inventoryDeviceMockService.getDevicesByProductAndBranch(p.id, 'BR-001', true).length >= 1
+  )!;
+
+  // Case E (Empty cart): View Cart CTA is hidden in SSR when cart is empty & disabled guards exist
+  posCartService.clearCart();
+  const emptyPosHtml = renderToStaticMarkup(
+    React.createElement(
+      AuthProvider,
+      null,
+      React.createElement(
+        BranchProvider,
+        null,
+        React.createElement(SalesPosScreen as React.FC<any>, { initialMode: 'sale' })
+      )
+    )
+  );
+  assert(
+    !emptyPosHtml.includes('data-testid="pos-view-cart-cta"') &&
+      posSource.includes('if (cartItems.length === 0) return;') &&
+      posSource.includes('disabled={cartItems.length === 0}'),
+    'E: Empty cart hides View Cart CTA and blocks empty checkout continuation'
+  );
+
+  // Case A (Add 1 product -> View Cart CTA becomes visible)
+  posCartService.addItem(nonSerializedProd, 'BR-001');
+  assert(posCartService.getItems().length === 1, 'A1: Cart stores 1 added non-serialized product');
+  const oneItemPosHtml = renderToStaticMarkup(
+    React.createElement(
+      AuthProvider,
+      null,
+      React.createElement(
+        BranchProvider,
+        null,
+        React.createElement(SalesPosScreen as React.FC<any>, { initialMode: 'sale' })
+      )
+    )
+  );
+  assert(
+    oneItemPosHtml.includes('data-testid="pos-view-cart-cta"') &&
+      oneItemPosHtml.includes('View Cart (1)'),
+    'A2: Sticky View Cart (1) CTA renders when 1 product is in cart'
+  );
+
+  // Case B (Add multiple products -> count & subtotal accurate) & Case G (Serialized product)
+  posCartService.addItem(nonSerializedProd, 'BR-001'); // qty -> 2
+  const availDev = inventoryDeviceMockService.getDevicesByProductAndBranch(
+    serializedProd.id,
+    'BR-001',
+    true
+  )[0];
+  const phoneAddRes = posCartService.addItem(serializedProd, 'BR-001', availDev);
+  assert(phoneAddRes.success, 'G1: Serialized IMEI handset adds cleanly into canonical cart');
+  const multiItems = posCartService.getItems();
+  const multiCount = multiItems.reduce((s, it) => s + it.quantity, 0);
+  const multiTotals = salesCalculationService.calculateCartTotals(multiItems, 'FIXED', 0, []);
+  const expectedGrandTotal =
+    nonSerializedProd.defaultSalePrice * 2 +
+    (availDev.salePriceSnapshot || serializedProd.defaultSalePrice);
+  assert(
+    multiCount === 3 && Math.abs(multiTotals.grandTotal - expectedGrandTotal) < 0.01,
+    `B & G2: Multi-product cart count=${multiCount}, grandTotal=Rs ${multiTotals.grandTotal}`
+  );
+  const multiItemPosHtml = renderToStaticMarkup(
+    React.createElement(
+      AuthProvider,
+      null,
+      React.createElement(
+        BranchProvider,
+        null,
+        React.createElement(SalesPosScreen as React.FC<any>, { initialMode: 'sale' })
+      )
+    )
+  );
+  assert(
+    multiItemPosHtml.includes('View Cart (3)') &&
+      multiItemPosHtml.includes('pos-sticky-cart-bar'),
+    'B2 & F: Sticky View Cart (3) CTA visible & anchored safely above mobile nav'
+  );
+
+  // Case D (Closing/backing out of checkout preserves cart state)
+  const checkoutStartIdx = posSource.indexOf('testId="pos-checkout-page"');
+  const checkoutHeaderSlice = posSource.slice(
+    Math.max(0, openCheckoutTrueIdx),
+    checkoutStartIdx > openCheckoutTrueIdx ? checkoutStartIdx + 40 : openCheckoutTrueIdx + 500
+  );
+  assert(
+    checkoutHeaderSlice.includes('onBack={() => setCheckoutOpen(false)}') &&
+      !checkoutHeaderSlice.includes('clearCart') &&
+      posCartService.getItems().reduce((s, it) => s + it.quantity, 0) === 3,
+    'D: Navigating back from checkout closes overlay cleanly without clearing posCartService'
+  );
+
+  // Case F (Mobile safe-area bottom nav clearance & Checkout height sizing)
+  assert(
+    posSource.includes('bottom-[calc(4.75rem+env(safe-area-inset-bottom))]') &&
+      posSource.includes('env(safe-area-inset-bottom))') &&
+      posSource.includes('pb-28'),
+    'F2: Sticky View Cart CTA clears elevated center Scan button and safe-area insets on Android'
+  );
+
+  // Case H (Idempotent Sale Posting: same idempotencyKey posts ONE invoice and ONE stock deduction)
+  const br1Shift =
+    shiftMockService.getShifts('BR-001', 'ACTIVE')[0] ||
+    shiftMockService.startShift({
+      userId: 'USR-SL-001',
+      userName: 'Counter Sales User',
+      branchId: 'BR-001',
+      branchName: 'Main Branch',
+      counterId: 'CTR-001',
+      counterName: 'Counter 1',
+      openingCash: 5000,
+    }).shift!;
+  const cashAccBr1 = paymentAccountMockService
+    .getAccounts('BR-001')
+    .find((a) => a.status === 'ACTIVE' && a.type === 'PHYSICAL_CASH')!;
+  const stockBefore = inventoryStockService.getAvailableQuantity(nonSerializedProd.id, 'BR-001');
+  const invoicesBefore = salesMockService.getAllInvoices('BR-001').length;
+  const movementsBefore = stockMovementMockService.getMovementsByProduct(
+    nonSerializedProd.id,
+    'BR-001'
+  ).length;
+  const saleKey = `TEST-POS-IDEMP-${Date.now()}`;
+  const firstPosted = salesMockService.postSale({
+    branchId: 'BR-001',
+    shiftId: br1Shift.id,
+    items: multiItems,
+    payments: [
+      {
+        paymentMethod: 'CASH',
+        paymentAccountId: cashAccBr1.id,
+        appliedAmount: multiTotals.grandTotal,
+        tenderedAmount: multiTotals.grandTotal,
+      },
+    ],
+    idempotencyKey: saleKey,
+    user: { id: br1Shift.userId, fullName: br1Shift.userName, role: 'SALES' },
+  });
+  const duplicatePosted = salesMockService.postSale({
+    branchId: 'BR-001',
+    shiftId: br1Shift.id,
+    items: multiItems,
+    payments: [
+      {
+        paymentMethod: 'CASH',
+        paymentAccountId: cashAccBr1.id,
+        appliedAmount: multiTotals.grandTotal,
+        tenderedAmount: multiTotals.grandTotal,
+      },
+    ],
+    idempotencyKey: saleKey,
+    user: { id: br1Shift.userId, fullName: br1Shift.userName, role: 'SALES' },
+  });
+  posCartService.clearCart();
+  const stockAfter = inventoryStockService.getAvailableQuantity(nonSerializedProd.id, 'BR-001');
+  const invoicesAfter = salesMockService.getAllInvoices('BR-001').length;
+  const movementsAfter = stockMovementMockService.getMovementsByProduct(
+    nonSerializedProd.id,
+    'BR-001'
+  ).length;
+  assert(
+    firstPosted.id === duplicatePosted.id &&
+      invoicesAfter === invoicesBefore + 1 &&
+      stockAfter === stockBefore - 2 &&
+      movementsAfter === movementsBefore + 1 &&
+      inventoryDeviceMockService.getDeviceById(availDev.id)?.stockStatus === 'SOLD',
+    'H: Double submission with same idempotencyKey returns original invoice with strictly 1 invoice and 1 stock deduction'
   );
 
   // ---------------------------------------------------------------------------

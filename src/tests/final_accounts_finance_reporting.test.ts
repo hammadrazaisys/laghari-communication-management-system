@@ -1,4 +1,4 @@
-﻿/**
+/**
  * FINAL ACCOUNTS & FINANCE + 7-FAMILY REPORTING CONSOLIDATION & ACCOUNTING RECONCILIATION SUITE
  * Tests A through AJ (Section 61 Complete Verification Matrix)
  */
@@ -205,10 +205,10 @@ function runSuite() {
         accSrc.includes("id: 'accounts'") &&
         accSrc.includes("id: 'transfers'") &&
         accSrc.includes("id: 'settlements'") &&
-        accSrc.includes("id: 'accounting'"),
-      'Consolidated 6 sections missing in AccountsCashScreen'
+        !accSrc.includes('ChartOfAccountsPanel'),
+      'Simplified 5 operational sections missing or COA panel still attached in AccountsCashScreen'
     );
-    return 'All 6 consolidated sections (Overview, Cash & Custody, Accounts, Transfers, Settlements, Accounting) verified.';
+    return 'All 5 simplified sections (Overview, Cash & Custody, Accounts, Transfers, Settlements) verified; Chart of Accounts UI removed.';
   });
 
   runCase('C', 'Unified Transfers section separates Account Transfer vs Inter-Branch Cash Transfer', () => {

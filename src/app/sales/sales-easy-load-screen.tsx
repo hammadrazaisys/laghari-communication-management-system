@@ -114,6 +114,7 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
   const [saleType, setSaleType] = useState<EasyLoadSaleType>('LOAD');
   const [selectedProviderId, setSelectedProviderId] = useState<string>('PROV-JAZZ');
   const [selectedPackageId, setSelectedPackageId] = useState<string>('');
+  const [packageQuantity, setPackageQuantity] = useState<string>('1');
   const [selectedLoadAccountId, setSelectedLoadAccountId] = useState<string>('');
   const [selectedCollectionAccountId, setSelectedCollectionAccountId] = useState<string>('');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('WALK-IN');
@@ -237,6 +238,21 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
     return providerPackages.find((p) => p.id === selectedPackageId);
   }, [providerPackages, selectedPackageId]);
 
+  const resolvedPkgQty = useMemo(() => {
+    if (saleType !== 'PACKAGE') return 1;
+    return Math.max(1, Math.floor(Number(packageQuantity) || 1));
+  }, [saleType, packageQuantity]);
+
+  const selectedPkgAvailQty = useMemo(() => {
+    if (!selectedPackage || !selectedPackage.tracksQuantity) return undefined;
+    return loadPackageMockService.getAvailableQuantity(selectedPackage.id, branchId);
+  }, [selectedPackage, branchId]);
+
+  const isDiscreteSelectedPkg = useMemo(() => {
+    if (!selectedPackage || !branchId) return false;
+    return loadPackageMockService.hasDiscretePurchaseStock(selectedPackage.id, branchId);
+  }, [selectedPackage, branchId]);
+
   const selectedCustomer = useMemo(() => {
     if (!selectedCustomerId || selectedCustomerId === 'WALK-IN') return undefined;
     return customers.find((c) => c.id === selectedCustomerId);
@@ -246,13 +262,23 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
   const calcResult = useMemo(() => {
     const numFace =
       saleType === 'PACKAGE' && selectedPackage
-        ? selectedPackage.faceValue
+        ? selectedPackage.faceValue * resolvedPkgQty
         : parseFloat(faceValue) || 0;
     const numCharged =
       parseFloat(customerCharged) ||
-      (saleType === 'PACKAGE' && selectedPackage ? selectedPackage.defaultSellingPrice : numFace);
+      (saleType === 'PACKAGE' && selectedPackage
+        ? selectedPackage.defaultSellingPrice * resolvedPkgQty
+        : numFace);
+    const discreteUnitCost =
+      isDiscreteSelectedPkg && selectedPackage
+        ? loadPackageMockService.getUnitCostForBranch(selectedPackage.id, branchId) ??
+          selectedPackage.purchaseCost ??
+          selectedPackage.faceValue
+        : undefined;
     const costPreview =
-      selectedLoadAccountId && numFace > 0
+      isDiscreteSelectedPkg && discreteUnitCost !== undefined
+        ? Math.round(discreteUnitCost * resolvedPkgQty * 100) / 100
+        : selectedLoadAccountId && numFace > 0
         ? loadAccountMockService.consumeCostBasisForLoad(selectedLoadAccountId, numFace, false).totalCostBasis
         : numFace;
     return calculateEasyLoadTransaction({
@@ -261,7 +287,16 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
       costBasis: costPreview,
       providerCommissionRate: 0,
     });
-  }, [saleType, selectedPackage, faceValue, customerCharged, selectedLoadAccountId]);
+  }, [
+    saleType,
+    selectedPackage,
+    resolvedPkgQty,
+    isDiscreteSelectedPkg,
+    branchId,
+    faceValue,
+    customerCharged,
+    selectedLoadAccountId,
+  ]);
 
   const resolvedPaidAmount = useMemo(() => {
     if (!selectedCustomer) return calcResult.customerCharged;
@@ -293,7 +328,19 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
       return;
     }
 
-    if (!selectedLoadAccountId) {
+    if (
+      saleType === 'PACKAGE' &&
+      selectedPackage?.tracksQuantity &&
+      selectedPkgAvailQty !== undefined &&
+      selectedPkgAvailQty < resolvedPkgQty
+    ) {
+      setFormError(
+        `Insufficient stock for package "${selectedPackage.packageName}". Available: ${selectedPkgAvailQty}, Needed: ${resolvedPkgQty}.`
+      );
+      return;
+    }
+
+    if (!isDiscreteSelectedPkg && !selectedLoadAccountId) {
       setFormError('Please select a load account wallet.');
       return;
     }
@@ -313,7 +360,11 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
       return;
     }
 
-    if (selectedLoadAccount && selectedLoadAccount.currentBalance < calcResult.faceValue) {
+    if (
+      !isDiscreteSelectedPkg &&
+      selectedLoadAccount &&
+      selectedLoadAccount.currentBalance < calcResult.faceValue
+    ) {
       setFormError(
         `Insufficient balance in ${selectedLoadAccount.name}. Available: Rs ${selectedLoadAccount.currentBalance.toLocaleString()}, Needed: Rs ${calcResult.faceValue.toLocaleString()}`
       );
@@ -335,6 +386,7 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
     const postParams: PostEasyLoadParams = {
       saleType,
       packageId: saleType === 'PACKAGE' ? selectedPackage?.id : undefined,
+      packageQuantity: saleType === 'PACKAGE' ? resolvedPkgQty : undefined,
       providerId: selectedProvider!.id,
       providerName: selectedProvider!.name,
       loadAccountId: selectedLoadAccountId,
@@ -374,6 +426,7 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
     setCustomerCharged('');
     setPaidAmountInput('');
     setSelectedPackageId('');
+    setPackageQuantity('1');
     setOfficialReference('');
     setNotes('');
   };
@@ -669,15 +722,30 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
               </select>
             </div>
 
-            {/* Package Selector when Sale Type = PACKAGE */}
+            {/* Package Selector & Controlled Qty when Sale Type = PACKAGE */}
             {saleType === 'PACKAGE' && (
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-slate-800">Select Telecom Package</label>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-semibold text-slate-800">Select Telecom Package</label>
+                  {selectedPackage?.tracksQuantity && (
+                    <span
+                      className={cn(
+                        'px-2 py-0.5 rounded-full text-[10px] font-semibold',
+                        (selectedPkgAvailQty ?? 0) > 0
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-rose-100 text-rose-800'
+                      )}
+                    >
+                      Available: {selectedPkgAvailQty ?? 0}
+                    </span>
+                  )}
+                </div>
                 <select
                   value={selectedPackageId}
                   onChange={(e) => {
                     const pkgId = e.target.value;
                     setSelectedPackageId(pkgId);
+                    setPackageQuantity('1');
                     const pkg = providerPackages.find((item) => item.id === pkgId);
                     if (pkg) {
                       setFaceValue(String(pkg.faceValue));
@@ -688,12 +756,53 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
                   className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs font-semibold text-slate-800 bg-white focus:outline-hidden focus:border-orange-500"
                 >
                   <option value="">-- Choose {selectedProvider?.name} Package --</option>
-                  {providerPackages.map((pkg) => (
-                    <option key={pkg.id} value={pkg.id}>
-                      {pkg.packageName} ({pkg.packageType}) · Face Rs {pkg.faceValue} · Sell Rs {pkg.defaultSellingPrice}
-                    </option>
-                  ))}
+                  {providerPackages.map((pkg) => {
+                    const avail = pkg.tracksQuantity
+                      ? loadPackageMockService.getAvailableQuantity(pkg.id, branchId) ?? 0
+                      : null;
+                    return (
+                      <option key={pkg.id} value={pkg.id} disabled={avail !== null && avail <= 0}>
+                        {pkg.packageName} ({pkg.packageType}) · Sell Rs {pkg.defaultSellingPrice}
+                        {avail !== null ? ` · Avail: ${avail}` : ` · Face Rs ${pkg.faceValue}`}
+                      </option>
+                    );
+                  })}
                 </select>
+
+                {selectedPackage && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-semibold text-slate-700">Package Qty</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={selectedPkgAvailQty !== undefined ? Math.max(1, selectedPkgAvailQty) : undefined}
+                        value={packageQuantity}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setPackageQuantity(raw);
+                          const q = Math.max(1, Math.floor(Number(raw) || 1));
+                          setFaceValue(String(selectedPackage.faceValue * q));
+                          setCustomerCharged(String(selectedPackage.defaultSellingPrice * q));
+                        }}
+                        disabled={!isShiftActive}
+                        className="w-full h-9 px-2.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 bg-white focus:outline-hidden focus:border-orange-500"
+                      />
+                    </div>
+                    <div className="flex items-end">
+                      <div className="w-full h-9 px-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-[11px] text-slate-600">
+                        <span>Stock Mode</span>
+                        <strong className="text-slate-800">
+                          {isDiscreteSelectedPkg
+                            ? 'Unit Stock'
+                            : selectedPackage.tracksQuantity
+                            ? 'Tracked + Load'
+                            : 'Provider Load'}
+                        </strong>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -928,7 +1037,9 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
                   {selectedPackage && (
                     <div className="flex justify-between">
                       <span className="text-slate-500">Package:</span>
-                      <strong className="text-slate-900">{selectedPackage.packageName}</strong>
+                      <strong className="text-slate-900">
+                        {selectedPackage.packageName} ×{resolvedPkgQty}
+                      </strong>
                     </div>
                   )}
                   <div className="flex justify-between">

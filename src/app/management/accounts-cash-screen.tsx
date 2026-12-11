@@ -9,7 +9,6 @@ import { settlementMockService } from '../../services/settlement/settlementMockS
 import { generalLedgerReportService } from '../../services/reports/generalLedgerReportService';
 import { InterBranchCashTransferPanel } from '../../components/accounts/inter-branch-cash-transfer-modal';
 import { SettlementsOperationsPanel } from '../../components/accounts/settlements-operations-panel';
-import { ChartOfAccountsPanel } from '../../components/accounts/chart-of-accounts-panel';
 import { CurrencyText } from '../../components/ui/currency-text';
 import { Badge } from '../../components/ui/badge';
 import { cn } from '../../utils/cn';
@@ -18,7 +17,6 @@ import {
   WalletCards,
   ArrowLeftRight,
   ShieldCheck,
-  BookOpen,
   CheckCircle2,
   ChevronRight,
   ScrollText,
@@ -38,13 +36,17 @@ export interface AccountsCashScreenProps {
   initialTab?: AccountsCashTab;
 }
 
+const normalizeAccountsTab = (tab: AccountsCashTab): AccountsCashTab => {
+  if (tab === 'cash-transfers') return 'transfers';
+  if (tab === 'accounting') return 'overview';
+  return tab;
+};
+
 export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
   initialTab = 'overview',
 }) => {
   const { currentBranchId } = useBranch();
-  const [activeTab, setActiveTab] = useState<AccountsCashTab>(() =>
-    initialTab === 'cash-transfers' ? 'transfers' : initialTab
-  );
+  const [activeTab, setActiveTab] = useState<AccountsCashTab>(() => normalizeAccountsTab(initialTab));
   const [transferMode, setTransferMode] = useState<'account' | 'cash'>(() =>
     initialTab === 'cash-transfers' ? 'cash' : 'account'
   );
@@ -56,7 +58,7 @@ export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
       setActiveTab('transfers');
       setTransferMode('cash');
     } else {
-      setActiveTab(initialTab);
+      setActiveTab(normalizeAccountsTab(initialTab));
     }
   }, [initialTab]);
 
@@ -127,7 +129,6 @@ export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
     { id: 'accounts', label: 'Accounts', icon: <WalletCards className="h-3.5 w-3.5" /> },
     { id: 'transfers', label: 'Transfers', icon: <ArrowLeftRight className="h-3.5 w-3.5" /> },
     { id: 'settlements', label: 'Settlements', icon: <CheckCircle2 className="h-3.5 w-3.5" /> },
-    { id: 'accounting', label: 'Accounting', icon: <BookOpen className="h-3.5 w-3.5" /> },
   ];
 
   return (
@@ -240,7 +241,7 @@ export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
                   Receivables Rs {overviewStats.customerReceivables.toLocaleString()} · Suppliers Rs {overviewStats.supplierPayables.toLocaleString()} · Load Vendors Rs {overviewStats.loadVendorPayables.toLocaleString()}
                 </span>
                 <span className="text-[10px] text-orange-700 font-medium">
-                  Open P&amp;L, Cash Book, Trial Balance &amp; Balance Sheet
+                  Open P&amp;L, Trial Balance &amp; Balance Sheet
                 </span>
               </div>
               <ChevronRight className="h-4 w-4 text-slate-400 shrink-0" />
@@ -436,9 +437,6 @@ export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
 
       {/* SECTION 5: SETTLEMENTS */}
       {activeTab === 'settlements' && <SettlementsOperationsPanel />}
-
-      {/* SECTION 6: ACCOUNTING (System-Managed Chart of Accounts & Financial Links) */}
-      {activeTab === 'accounting' && <ChartOfAccountsPanel />}
 
       {/* PRESERVED LEGACY LEDGER SUB-VIEW */}
       {activeTab === 'ledger' && (

@@ -8,6 +8,8 @@ export interface Counter {
   code: string;
   branchId: string;
   branchName: string;
+  assignedCashierId?: string;
+  assignedCashierName?: string;
   status: 'ACTIVE' | 'INACTIVE';
   notes?: string;
   createdAt: string;
@@ -17,6 +19,8 @@ export interface CounterFormData {
   name: string;
   code: string;
   branchId: string;
+  assignedCashierId?: string;
+  assignedCashierName?: string;
   status: 'ACTIVE' | 'INACTIVE';
   notes?: string;
 }
@@ -57,6 +61,8 @@ class CounterMockService {
       code: data.code.trim().toUpperCase(),
       branchId: data.branchId,
       branchName: branchNameMap[data.branchId] || 'Branch',
+      assignedCashierId: data.assignedCashierId || undefined,
+      assignedCashierName: data.assignedCashierName?.trim() || undefined,
       status: data.status || 'ACTIVE',
       notes: data.notes?.trim() || '',
       createdAt: new Date().toISOString().split('T')[0],
