@@ -20,7 +20,7 @@ import {
   clearQaTestDataV2,
   ensureQaTestDataV2Seeded,
   seedQaTestDataV2,
-} from '../seed/qaTestDataV2';
+} from './fixtures/qaTestDataV2';
 import {
   APP_DATA_VERSION,
   ensureCleanAppDataMigration,

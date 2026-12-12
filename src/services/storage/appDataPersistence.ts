@@ -13,14 +13,6 @@ export const APP_DATA_VERSION_STORAGE_KEY = 'lc_app_data_version';
 const LEGACY_TEST_SEED_MARKER_KEY = 'lc_test_apk_dataset_version';
 const QA_TEST_DATA_MARKER_KEY = 'lc_qa_test_data_version';
 
-function isQaSeedEnvEnabled(): boolean {
-  try {
-    return import.meta.env?.VITE_ENABLE_QA_TEST_DATA_V2 === 'true';
-  } catch {
-    return false;
-  }
-}
-
 const LEGACY_KEYS_TO_CLEAR = [
   'lc_auth_session',
   'lc_remember_me',
@@ -49,7 +41,7 @@ export function ensureCleanAppDataMigration(qaModeActiveOverride?: boolean): voi
   try {
     const existingVersion = storage.getItem(APP_DATA_VERSION_STORAGE_KEY);
     const hasLegacyTestSeed = storage.getItem(LEGACY_TEST_SEED_MARKER_KEY) !== null;
-    const isQaActive = qaModeActiveOverride ?? isQaSeedEnvEnabled();
+    const isQaActive = qaModeActiveOverride === true;
     const hasStaleQaSeed = !isQaActive && storage.getItem(QA_TEST_DATA_MARKER_KEY) !== null;
     if (existingVersion !== APP_DATA_VERSION || hasLegacyTestSeed || hasStaleQaSeed) {
       // Remove any obsolete persisted demo state ONCE

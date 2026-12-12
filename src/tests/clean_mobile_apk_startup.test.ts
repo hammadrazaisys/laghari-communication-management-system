@@ -302,6 +302,7 @@ async function main() {
   await runCase('CLEAN-05', 'CLEAN_HANDOFF_V1 clears stale TEST_APK_DATASET_V1 ONCE, verifies first-time onboarding setup & persists across restarts', () => {
     const firstBootStorage = createMemoryStorage();
     firstBootStorage.setItem('lc_test_apk_dataset_version', 'TEST_APK_DATASET_V1');
+    firstBootStorage.setItem('lc_qa_test_data_version', 'QA_TEST_DATA_V2');
     firstBootStorage.setItem('lc_app_data_version', 'CLEAN_APK_V1');
     firstBootStorage.setItem('lc_store_branches', JSON.stringify([{ id: 'BR-001', name: 'Main Branch' }]));
     firstBootStorage.setItem('lc_store_sales', JSON.stringify([{ id: 'OLD-SALE' }]));
@@ -312,6 +313,7 @@ async function main() {
     ensureCleanAppDataMigration();
     assert(firstBootStorage.getItem(APP_DATA_VERSION_STORAGE_KEY) === 'CLEAN_HANDOFF_V1', 'CLEAN_HANDOFF_V1 version marker missing');
     assert(firstBootStorage.getItem('lc_test_apk_dataset_version') === null, 'Old TEST_APK_DATASET_V1 marker not cleared');
+    assert(firstBootStorage.getItem('lc_qa_test_data_version') === null, 'Old QA_TEST_DATA_V2 marker not cleared');
     assert(firstBootStorage.getItem('lc_store_branches') === null, 'Old demo branches key not cleared');
     assert(firstBootStorage.getItem('lc_store_sales') === null, 'Old demo sales key not cleared');
     assert(firstBootStorage.getItem('lc_store_users') === null, 'Old test users key not cleared');

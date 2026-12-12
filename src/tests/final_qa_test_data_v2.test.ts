@@ -24,7 +24,7 @@ import {
   QA_TEST_DATA_VERSION,
   QaTestDataV2Summary,
   seedQaTestDataV2,
-} from '../seed/qaTestDataV2';
+} from './fixtures/qaTestDataV2';
 import {
   APP_DATA_VERSION,
   APP_DATA_VERSION_STORAGE_KEY,

@@ -76,7 +76,7 @@ import { accountReportService } from '../services/reports/accountReportService';
 import { financialReportService } from '../services/reports/financialReportService';
 import { generalLedgerReportService } from '../services/reports/generalLedgerReportService';
 import { reportDateRangeService } from '../services/reports/reportDateRangeService';
-import { seedQaTestDataV2, clearQaTestDataV2 } from '../seed/qaTestDataV2';
+import { seedQaTestDataV2, clearQaTestDataV2 } from './fixtures/qaTestDataV2';
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) {

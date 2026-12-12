@@ -93,7 +93,7 @@ import {
   clearQaTestDataV2,
   isQaTestDataV2Present,
   seedQaTestDataV2,
-} from '../seed/qaTestDataV2';
+} from './fixtures/qaTestDataV2';
 import {
   ensureCleanAppDataMigration,
   resetCleanMigrationCacheForTests,
