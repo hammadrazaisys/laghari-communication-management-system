@@ -148,7 +148,7 @@ export const SalesHomeScreen: React.FC<SalesHomeScreenProps> = ({ onNavigateTab 
       {
         id: 'cash',
         title: 'Expected Cash',
-        amount: activeShift ? activeShift.expectedBalances.cash : 0,
+        amount: activeShift ? shiftMockService.getShiftExpectedCashBreakdown(activeShift.id).expectedCash : 0,
         accountLabel: 'Physical Till Drawer',
         icon: <Banknote className="h-4 w-4 text-emerald-600" strokeWidth={1.75} />,
         bg: 'bg-white border-emerald-200/80',
@@ -406,7 +406,7 @@ export const SalesHomeScreen: React.FC<SalesHomeScreenProps> = ({ onNavigateTab 
             </div>
             <div className="text-right">
               <span className="text-[10px] text-slate-400 block font-semibold">Expected Cash</span>
-              <CurrencyText amount={activeShift.expectedBalances.cash} size="md" className="font-semibold text-slate-900" />
+              <CurrencyText amount={shiftMockService.getShiftExpectedCashBreakdown(activeShift.id).expectedCash} size="md" className="font-semibold text-slate-900" />
               {pendingSettlementSummary.count > 0 && (
                 <button
                   type="button"

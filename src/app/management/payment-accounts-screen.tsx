@@ -6,6 +6,7 @@ import {
   PaymentAccount,
   PaymentAccountFormData,
   PaymentAccountType,
+  PhysicalCashCustodyTier,
 } from '../../services/account/paymentAccountMockService';
 import { accountLedgerMockService, AccountLedgerEntry } from '../../services/account/accountLedgerMockService';
 import { userMockService, ManagedUserRecord } from '../../services/user/userMockService';
@@ -87,6 +88,37 @@ export const PaymentAccountsScreen: React.FC = () => {
     });
     return unsubscribe;
   }, [currentBranchId, isSuperAdmin, session]);
+
+  const activeBranches = useMemo(
+    () => branches.filter((b) => b.status === 'ACTIVE'),
+    [branches]
+  );
+
+  useEffect(() => {
+    if (viewMode !== 'add') return;
+    if (!isSuperAdmin) {
+      const assigned = session?.assignedBranch || '';
+      setFormData((prev) => (prev.branchId === assigned ? prev : { ...prev, branchId: assigned }));
+      return;
+    }
+    if (currentBranchId === 'ALL') {
+      setFormData((prev) => (prev.branchId === '' ? prev : { ...prev, branchId: '' }));
+      setFormError('Global branch is set to ALL (Read-Only). Please select an operational branch to create an account.');
+      return;
+    }
+    const matched = activeBranches.find((b) => b.id === currentBranchId);
+    if (matched) {
+      setFormData((prev) => (prev.branchId === matched.id ? prev : { ...prev, branchId: matched.id }));
+      setFormError((prev) =>
+        prev && (prev.includes('ALL (Read-Only)') || prev.includes('branch') || prev.includes('Branch'))
+          ? null
+          : prev
+      );
+    } else {
+      setFormData((prev) => (prev.branchId === '' ? prev : { ...prev, branchId: '' }));
+      setFormError('Selected branch is inactive or unavailable. Please select an active branch.');
+    }
+  }, [viewMode, isSuperAdmin, currentBranchId, activeBranches, session?.assignedBranch]);
 
   const branchNameMap = useMemo(() => {
     const map: Record<string, string> = {};
@@ -228,17 +260,26 @@ export const PaymentAccountsScreen: React.FC = () => {
   };
 
   const handleOpenAdd = () => {
+    if (isSuperAdmin && currentBranchId === 'ALL') {
+      toast.error('Please select an operational branch before adding a payment account.');
+      return;
+    }
+    const initialBranchId = isSuperAdmin
+      ? (activeBranches.some((b) => b.id === currentBranchId) ? currentBranchId : '')
+      : session?.assignedBranch || '';
     setFormData({
       name: '',
       type: 'PHYSICAL_CASH',
       provider: 'Till Cash',
       accountNumber: '',
-      branchId: isSuperAdmin ? (currentBranchId !== 'ALL' ? currentBranchId : '') : session?.assignedBranch || '',
+      branchId: initialBranchId,
       openingBalance: 0,
       openingDate: todayIsoDate,
       status: 'ACTIVE',
       notes: '',
       network: '',
+      custodyTier: 'SALES_CUSTODY',
+      isManagementVault: false,
     });
     setFormError(null);
     setViewMode('add');
@@ -257,6 +298,11 @@ export const PaymentAccountsScreen: React.FC = () => {
       status: acc.status,
       notes: acc.notes || '',
       network: acc.network || '',
+      custodyTier:
+        acc.type === 'PHYSICAL_CASH'
+          ? acc.custodyTier || (acc.isManagementVault ? 'MANAGEMENT_SAFE' : 'SALES_CUSTODY')
+          : undefined,
+      isManagementVault: acc.type === 'PHYSICAL_CASH' ? Boolean(acc.isManagementVault) : undefined,
     });
     setFormError(null);
     setViewMode('edit');
@@ -267,6 +313,18 @@ export const PaymentAccountsScreen: React.FC = () => {
     setFormError(null);
 
     if (viewMode === 'add') {
+      if (isSuperAdmin && currentBranchId === 'ALL') {
+        setFormError('Global branch is set to ALL (Read-Only). Please select an operational branch to create an account.');
+        return;
+      }
+      if (!formData.branchId) {
+        setFormError('Please select a branch.');
+        return;
+      }
+      if (!activeBranches.some((b) => b.id === formData.branchId)) {
+        setFormError('Selected branch is invalid or inactive. Please select an active branch.');
+        return;
+      }
       if ((Number(formData.openingBalance) || 0) < 0) {
         setFormError('Opening balance cannot be negative.');
         return;
@@ -844,7 +902,15 @@ export const PaymentAccountsScreen: React.FC = () => {
                 </label>
                 <select
                   value={formData.type}
-                  onChange={(e) => setFormData({ ...formData, type: e.target.value as PaymentAccountType })}
+                  onChange={(e) => {
+                    const nextType = e.target.value as PaymentAccountType;
+                    setFormData({
+                      ...formData,
+                      type: nextType,
+                      custodyTier: nextType === 'PHYSICAL_CASH' ? (formData.custodyTier || 'SALES_CUSTODY') : undefined,
+                      isManagementVault: nextType === 'PHYSICAL_CASH' ? (formData.custodyTier === 'MANAGEMENT_SAFE') : undefined,
+                    });
+                  }}
                   className="w-full h-11 px-3 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-orange-500"
                 >
                   <option value="PHYSICAL_CASH">PHYSICAL CASH (Till / Safe)</option>
@@ -856,6 +922,36 @@ export const PaymentAccountsScreen: React.FC = () => {
                   <option value="OTHER">OTHER CUSTODY</option>
                 </select>
               </div>
+
+              {/* Physical Cash Custody Tier */}
+              {formData.type === 'PHYSICAL_CASH' && (
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 block mb-1">
+                    Cash Custody Tier
+                  </label>
+                  <select
+                    value={formData.custodyTier || 'SALES_CUSTODY'}
+                    onChange={(e) => {
+                      const nextTier = e.target.value as PhysicalCashCustodyTier;
+                      setFormData({
+                        ...formData,
+                        custodyTier: nextTier,
+                        isManagementVault: nextTier === 'MANAGEMENT_SAFE',
+                      });
+                    }}
+                    className="w-full h-11 px-3 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-orange-500"
+                  >
+                    {isSuperAdmin && (
+                      <option value="MANAGEMENT_SAFE">Management Safe (Branch Vault)</option>
+                    )}
+                    {isSuperAdmin && (
+                      <option value="SUPER_ADMIN_CUSTODY">Super Admin Custody</option>
+                    )}
+                    <option value="ADMIN_CUSTODY">Admin Custody</option>
+                    <option value="SALES_CUSTODY">Sales Custody (Cashier Till)</option>
+                  </select>
+                </div>
+              )}
 
               {/* Provider Name */}
               <div>
@@ -895,10 +991,19 @@ export const PaymentAccountsScreen: React.FC = () => {
                 {isSuperAdmin ? (
                   <select
                     value={formData.branchId}
-                    onChange={(e) => setFormData({ ...formData, branchId: e.target.value })}
+                    onChange={(e) => {
+                      const nextBranchId = e.target.value;
+                      setFormData({ ...formData, branchId: nextBranchId });
+                      if (nextBranchId) {
+                        setFormError((prev) =>
+                          prev && (prev.includes('branch') || prev.includes('Branch')) ? null : prev
+                        );
+                      }
+                    }}
                     className="w-full h-11 px-3 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-orange-500"
                   >
-                    {branches.map((b) => (
+                    <option value="">Select Branch</option>
+                    {(viewMode === 'add' ? activeBranches : branches).map((b) => (
                       <option key={b.id} value={b.id}>
                         {b.name} ({b.city})
                       </option>
@@ -980,7 +1085,11 @@ export const PaymentAccountsScreen: React.FC = () => {
             <div className="pt-2 sticky bottom-2 z-10">
               <button
                 type="submit"
-                className="w-full h-12 rounded-xl bg-orange-500 hover:bg-orange-600 active:scale-98 text-white font-semibold text-sm shadow-md transition-all cursor-pointer flex items-center justify-center gap-2"
+                disabled={
+                  viewMode === 'add' &&
+                  ((isSuperAdmin && currentBranchId === 'ALL') || !formData.branchId)
+                }
+                className="w-full h-12 rounded-xl bg-orange-500 hover:bg-orange-600 active:scale-98 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-sm shadow-md transition-all cursor-pointer flex items-center justify-center gap-2"
               >
                 <CheckCircle2 className="h-4 w-4" />
                 <span>{viewMode === 'add' ? 'Create Account' : 'Save Changes'}</span>

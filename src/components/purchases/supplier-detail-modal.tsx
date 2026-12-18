@@ -146,7 +146,9 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
   }
 
   const totalPurchasesAmount = purchases.reduce((sum, p) => sum + p.grandTotal, 0);
-  const totalPaymentsAmount = payments.reduce((sum, p) => sum + p.amount, 0);
+  const totalPaymentsAmount = ledgerEntries
+    .filter((e) => e.entryType === 'SUPPLIER_PAYMENT')
+    .reduce((sum, e) => sum + e.debit, 0);
   const totalReturnsAmount = returns.reduce((sum, r) => sum + r.totalReturnValue, 0);
   const lastTxnDate = ledgerEntries[0]?.createdAt || supplier.createdAt;
 

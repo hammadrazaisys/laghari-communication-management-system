@@ -275,7 +275,12 @@ class MoneyServiceMockService {
     const branchAccounts = paymentAccountMockService.getAccounts(params.branchId);
     const cashAccount = params.cashAccountId
       ? paymentAccountMockService.getAccountById(params.cashAccountId)
-      : branchAccounts.find((a) => a.type === 'PHYSICAL_CASH');
+      : paymentAccountMockService.getAuthorizedPosAccounts(
+          params.userId,
+          params.userRole,
+          params.branchId,
+          'CASH'
+        )[0];
 
     if (!cashAccount || cashAccount.status !== 'ACTIVE') {
       return {
@@ -293,6 +298,18 @@ class MoneyServiceMockService {
       return {
         success: false,
         error: `Cross-branch till account blocked: "${cashAccount.name}" belongs to ${cashAccount.branchId}.`,
+      };
+    }
+    const cashAuth = paymentAccountMockService.isUserAuthorizedForPosAccount(
+      cashAccount,
+      params.userId,
+      params.userRole,
+      params.branchId
+    );
+    if (!cashAuth.authorized) {
+      return {
+        success: false,
+        error: cashAuth.reason || `Not authorized to operate cash till "${cashAccount.name}".`,
       };
     }
 

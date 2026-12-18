@@ -169,7 +169,7 @@ export const SupplierStatementModal: React.FC<SupplierStatementModalProps> = ({
               <div>
                 <span className="text-[10px] text-slate-400 block uppercase">Net Closing Balance</span>
                 <span className="text-xl font-semibold text-white">
-                  <CurrencyText amount={Math.abs(closingBalance)} size="lg" />
+                  <CurrencyText amount={Math.abs(closingBalance)} size="lg" className="text-white text-xl font-semibold" />
                 </span>
               </div>
               <span

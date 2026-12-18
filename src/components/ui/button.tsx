@@ -83,7 +83,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         ) : (
           <>
             {leftIcon && <span className="inline-flex shrink-0">{leftIcon}</span>}
-            <span>{children}</span>
+            <span className="inline-flex items-center justify-center [gap:inherit]">{children}</span>
             {rightIcon && <span className="inline-flex shrink-0">{rightIcon}</span>}
           </>
         )}

@@ -341,7 +341,7 @@ export const SalesReportsScreen: React.FC<SalesReportsScreenProps> = () => {
                   </div>
                   <div className="flex items-center justify-between text-[11px] text-slate-600">
                     <span>Opening: Rs {sh.openingBalances.cash.toLocaleString()}</span>
-                    <span>Expected: Rs {sh.expectedBalances.cash.toLocaleString()}</span>
+                    <span>Expected: Rs {shiftMockService.getShiftExpectedCashBreakdown(sh.id).expectedCash.toLocaleString()}</span>
                     <span>Variance: Rs {sh.variances?.totalVariance || 0}</span>
                   </div>
                   <span className="text-[10px] text-slate-400 font-mono block">

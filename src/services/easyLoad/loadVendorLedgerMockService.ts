@@ -179,6 +179,79 @@ class LoadVendorLedgerMockService {
   );
   private listeners: Set<() => void> = new Set();
 
+  constructor() {
+    this.reconcileMissingPurchaseEntries();
+  }
+
+  private reconcileMissingPurchaseEntries(): void {
+    let changed = false;
+    const purchaseByNo = new Map(this.purchases.map((p) => [p.purchaseNo, p]));
+
+    for (const e of this.entries) {
+      if (!e.timestamp || !Number.isFinite(Date.parse(e.timestamp))) {
+        const matched = e.referenceId ? purchaseByNo.get(e.referenceId) : undefined;
+        e.timestamp =
+          (matched as any)?.timestamp || matched?.createdAt || new Date().toISOString();
+        changed = true;
+      }
+    }
+
+    for (const p of this.purchases) {
+      const validTs = (p as any).timestamp || p.createdAt || new Date().toISOString();
+      const hasPurchaseEntry = this.entries.some(
+        (e) =>
+          e.entryType === 'CREDIT_LOAD_PURCHASE' &&
+          (e.referenceId === p.purchaseNo || e.reference === p.purchaseNo)
+      );
+      if (!hasPurchaseEntry && p.purchaseCost > 0) {
+        this.appendEntry({
+          vendorId: p.vendorId,
+          vendorName: p.vendorName,
+          branchId: p.branchId,
+          entryType: 'CREDIT_LOAD_PURCHASE',
+          reference: p.reference || p.purchaseNo,
+          referenceId: p.purchaseNo,
+          providerId: p.providerId,
+          debit: 0,
+          credit: p.purchaseCost,
+          actorUserId: p.actorUserId,
+          actorUserName: p.actorUserName,
+          timestamp: validTs,
+          notes: `Reconciled Load Purchase ${p.purchaseNo}: Face Rs ${p.faceValue}, Cost Rs ${p.purchaseCost}`,
+        });
+        changed = true;
+      }
+      if (p.paidAmount > 0) {
+        const hasPaymentEntry = this.entries.some(
+          (e) =>
+            e.entryType === 'VENDOR_PAYMENT' &&
+            (e.referenceId === p.purchaseNo || e.reference === p.purchaseNo)
+        );
+        if (!hasPaymentEntry) {
+          this.appendEntry({
+            vendorId: p.vendorId,
+            vendorName: p.vendorName,
+            branchId: p.branchId,
+            entryType: 'VENDOR_PAYMENT',
+            reference: p.reference || p.purchaseNo,
+            referenceId: p.purchaseNo,
+            providerId: p.providerId,
+            debit: p.paidAmount,
+            credit: 0,
+            actorUserId: p.actorUserId,
+            actorUserName: p.actorUserName,
+            timestamp: validTs,
+            notes: `Reconciled upfront payment for ${p.purchaseNo}${p.paymentAccountName ? ` via ${p.paymentAccountName}` : ''}`,
+          });
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      this.notify();
+    }
+  }
+
   _hydrateForTests(): void {
     this.entries = [];
     this.purchases = [];
@@ -489,8 +562,8 @@ class LoadVendorLedgerMockService {
       return { success: false, error: walletRes.error };
     }
 
-    // 3. Record Vendor Payable on credit portion
-    if (creditPayable > 0) {
+    // 3. Record full Purchase Cost (credit) and immediate Payment (debit) in Vendor Ledger
+    if (purchaseCost > 0) {
       this.appendEntry({
         vendorId: vendor.id,
         vendorName: vendor.vendorName,
@@ -500,11 +573,28 @@ class LoadVendorLedgerMockService {
         referenceId: purchaseNo,
         providerId: provider.id,
         debit: 0,
-        credit: creditPayable,
+        credit: purchaseCost,
         actorUserId: auth.user.id,
         actorUserName: auth.user.fullName,
         timestamp: now,
-        notes: `Load Purchase ${purchaseNo}: Face Rs ${faceValue}, Cost Rs ${purchaseCost}, Paid Rs ${paidAmount}`,
+        notes: `Load Purchase ${purchaseNo}: Face Rs ${faceValue}, Cost Rs ${purchaseCost}`,
+      });
+    }
+    if (paidAmount > 0) {
+      this.appendEntry({
+        vendorId: vendor.id,
+        vendorName: vendor.vendorName,
+        branchId: params.branchId,
+        entryType: 'VENDOR_PAYMENT',
+        reference: params.reference?.trim() || purchaseNo,
+        referenceId: purchaseNo,
+        providerId: provider.id,
+        debit: paidAmount,
+        credit: 0,
+        actorUserId: auth.user.id,
+        actorUserName: auth.user.fullName,
+        timestamp: now,
+        notes: `Upfront payment for ${purchaseNo}${payAcc ? ` via ${payAcc.name}` : ''}`,
       });
     }
 

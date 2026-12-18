@@ -101,8 +101,12 @@ export const SalesBalanceScreen: React.FC = () => {
   const totalLoadBalance = useMemo(() => loadAccounts.reduce((sum, a) => sum + a.currentBalance, 0), [loadAccounts]);
   const totalCustodyFloat = totalCashBalance + totalDigitalBalance + totalLoadBalance;
 
-  // Expected Cash (from active shift or primary till account)
-  const expectedTillCash = activeShift?.expectedBalances.cash ?? totalCashBalance;
+  // Expected Cash (from active shift canonical breakdown or primary till account)
+  const shiftCashBreakdown = useMemo(
+    () => (activeShift ? shiftMockService.getShiftExpectedCashBreakdown(activeShift.id) : null),
+    [activeShift, totalCashBalance]
+  );
+  const expectedTillCash = shiftCashBreakdown ? shiftCashBreakdown.expectedCash : totalCashBalance;
 
   // Physical Denomination Count Total
   const countedPhysicalCash = useMemo(() => {
@@ -341,6 +345,16 @@ export const SalesBalanceScreen: React.FC = () => {
             <div className="flex justify-between items-center py-1 border-b border-slate-100 text-emerald-700">
               <span>+ Easy Load Cash Collections:</span>
               <strong className="font-mono">+Rs 0</strong>
+            </div>
+
+            <div className="flex justify-between items-center py-1 border-b border-slate-100 text-emerald-700">
+              <span>+ Cash Transfers Received:</span>
+              <strong className="font-mono">+Rs {(shiftCashBreakdown?.cashTransfersReceived ?? 0).toLocaleString()}</strong>
+            </div>
+
+            <div className="flex justify-between items-center py-1 border-b border-slate-100 text-rose-700">
+              <span>- Cash Transfers Sent:</span>
+              <strong className="font-mono">-Rs {(shiftCashBreakdown?.cashTransfersSent ?? 0).toLocaleString()}</strong>
             </div>
 
             <div className="flex justify-between items-center py-1 border-b border-slate-100 text-rose-700">

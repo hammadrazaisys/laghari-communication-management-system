@@ -87,7 +87,9 @@ export const SalesSettlementScreen: React.FC<SalesSettlementScreenProps> = ({
     return userAccounts.find((a) => a.type === 'PHYSICAL_CASH') || userAccounts[0];
   }, [userAccounts]);
 
-  const expectedCash = activeShift?.expectedBalances.cash ?? selectedSourceAccount?.currentBalance ?? 0;
+  const expectedCash = activeShift
+    ? shiftMockService.getShiftExpectedCashBreakdown(activeShift.id).expectedCash
+    : (selectedSourceAccount?.currentBalance ?? 0);
 
   // Pending settlements
   const pendingSettlement = settlements.find((s) => s.status === 'PENDING_APPROVAL');

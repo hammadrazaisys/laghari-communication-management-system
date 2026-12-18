@@ -24,7 +24,7 @@ import { loadVendorLedgerMockService } from '../easyLoad/loadVendorLedgerMockSer
 import { interBranchCashTransferMockService } from '../account/interBranchCashTransferMockService';
 import { paymentAccountMockService } from '../account/paymentAccountMockService';
 import { branchMockService } from '../branch/branchMockService';
-import { salesMockService } from '../sales/salesMockService';
+import { salesMockService, getCanonicalInvoicePaymentMethod } from '../sales/salesMockService';
 import { salesReturnMockService } from '../sales/salesReturnMockService';
 import { moneyServiceMockService } from '../moneyService/moneyServiceMockService';
 import { easyLoadMockService } from '../easyLoad/easyLoadMockService';
@@ -684,10 +684,11 @@ class NotificationService {
       if (isSales && !normalizeUserMatch(inv.createdBy, params.userId)) continue;
       const bName = inv.branchName || this.getBranchName(inv.branchId);
       const primaryPay = inv.payments[0];
+      const canonicalMethod = getCanonicalInvoicePaymentMethod(inv);
       const payLabel =
-        inv.payments.length > 1
+        canonicalMethod === 'SPLIT'
           ? 'Split Payment'
-          : primaryPay?.paymentAccountName || primaryPay?.paymentMethod || (inv.outstanding > 0 ? 'Credit' : 'Cash');
+          : primaryPay?.paymentAccountName || canonicalMethod || (inv.outstanding > 0 ? 'Credit' : 'Cash');
 
       pushItem({
         id: `txn-sale-${inv.id}`,

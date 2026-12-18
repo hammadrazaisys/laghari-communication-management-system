@@ -221,90 +221,91 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
   };
 
   return (
-    <div className="space-y-4 pb-4">
+    <div className="space-y-4 pb-24 overflow-x-hidden">
       {/* 1. Header & Branch Switcher */}
-      <div className="flex flex-col gap-2 pt-0.5">
-        <div className="flex items-start justify-between">
-          <div>
+      <div className="flex flex-col gap-2.5 pt-0.5">
+        <div className="flex items-start justify-between gap-2.5">
+          <div className="min-w-0 flex-1">
             <h2 className="text-lg font-semibold text-slate-900 leading-tight">
               Sales & Invoices
             </h2>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-slate-500 mt-0.5">
               Counter sales, customer directory, voids and invoice audit
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
-            {canOperatePos && onStartNewSale && (
-              <Button
-                type="button"
-                size="sm"
-                onClick={onStartNewSale}
-                className="h-8 text-xs font-semibold bg-orange-500 hover:bg-orange-600 text-white cursor-pointer"
-              >
-                <Plus className="h-3.5 w-3.5 mr-1" />
-                New Sale
-              </Button>
-            )}
-            {canSwitchBranch && (
-              <select
-                value={currentBranchId}
-                onChange={(e) => setCurrentBranch(e.target.value)}
-                className="text-xs font-semibold px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-slate-800 shadow-2xs focus:outline-none focus:border-orange-500 cursor-pointer"
-              >
-                <option value="ALL">All Branches</option>
-                {branches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
+          {canOperatePos && onStartNewSale && (
+            <Button
+              type="button"
+              size="sm"
+              onClick={onStartNewSale}
+              className="h-9 px-3 rounded-xl text-xs font-semibold bg-orange-500 hover:bg-orange-600 text-white whitespace-nowrap shrink-0 flex items-center gap-1.5 shadow-xs cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5 shrink-0" />
+              <span>New Sale</span>
+            </Button>
+          )}
         </div>
+
+        {canSwitchBranch && (
+          <div className="flex items-center">
+            <select
+              value={currentBranchId}
+              onChange={(e) => setCurrentBranch(e.target.value)}
+              className="w-full h-9 text-xs font-semibold px-3 rounded-xl border border-slate-200 bg-white text-slate-800 shadow-2xs focus:outline-none focus:border-orange-500 cursor-pointer truncate"
+            >
+              <option value="ALL">All Branches</option>
+              {branches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
       </div>
 
       {/* 2. Top KPI Cards */}
       <div className="grid grid-cols-2 gap-2.5">
-        <div className="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-slate-500">Today's Net Sales</span>
-            <div className="p-1.5 rounded-lg bg-orange-50 text-orange-600">
+        <div className="min-w-0 p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs">
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-[11px] font-semibold text-slate-500 truncate">Today's Net Sales</span>
+            <div className="p-1.5 rounded-lg bg-orange-50 text-orange-600 shrink-0">
               <ShoppingCart className="h-3.5 w-3.5" />
             </div>
           </div>
-          <div className="mt-2">
+          <div className="mt-2 min-w-0">
             <CurrencyText amount={todayStats.netSales} size="lg" className="font-semibold text-slate-900" />
-            <p className="text-[10px] text-slate-400 mt-0.5 font-medium">
+            <p className="text-[10px] text-slate-400 mt-0.5 font-medium truncate">
               {todayStats.invoiceCount} invoices recorded today
             </p>
           </div>
         </div>
 
         {canViewMargins ? (
-          <div className="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold text-slate-500">Retail Margin</span>
-              <div className="p-1.5 rounded-lg bg-emerald-50 text-emerald-600">
+          <div className="min-w-0 p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-[11px] font-semibold text-slate-500 truncate">Retail Margin</span>
+              <div className="p-1.5 rounded-lg bg-emerald-50 text-emerald-600 shrink-0">
                 <TrendingUp className="h-3.5 w-3.5" />
               </div>
             </div>
-            <div className="mt-2">
+            <div className="mt-2 min-w-0">
               <CurrencyText amount={todayStats.grossProfit} size="lg" className="font-semibold text-emerald-700" />
-              <p className="text-[10px] text-slate-400 mt-0.5 font-medium">
+              <p className="text-[10px] text-slate-400 mt-0.5 font-medium truncate">
                 COGS: Rs {todayStats.cogs.toLocaleString()}
               </p>
             </div>
           </div>
         ) : (
-          <div className="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold text-slate-500">Avg Invoice Value</span>
-              <div className="p-1.5 rounded-lg bg-slate-50 text-slate-600">
+          <div className="min-w-0 p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-[11px] font-semibold text-slate-500 truncate">Avg Invoice Value</span>
+              <div className="p-1.5 rounded-lg bg-slate-50 text-slate-600 shrink-0">
                 <Receipt className="h-3.5 w-3.5" />
               </div>
             </div>
-            <div className="mt-2">
+            <div className="mt-2 min-w-0">
               <CurrencyText
                 amount={
                   todayStats.invoiceCount > 0
@@ -314,7 +315,7 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
                 size="lg"
                 className="font-semibold text-slate-900"
               />
-              <p className="text-[10px] text-slate-400 mt-0.5 font-medium">
+              <p className="text-[10px] text-slate-400 mt-0.5 font-medium truncate">
                 Collections: Rs {todayStats.collectionsToday.toLocaleString()}
               </p>
             </div>
@@ -323,7 +324,7 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
       </div>
 
       {/* 3. Primary Segmented Tabs */}
-      <div className="flex gap-1 bg-slate-100/80 p-1 rounded-xl overflow-x-auto no-scrollbar">
+      <div className="flex gap-1 bg-slate-100/80 p-1 rounded-xl border border-slate-200/80 overflow-x-auto scroll-smooth no-scrollbar">
         {[
           { id: 'invoices', label: `Invoices (${invoices.length})` },
           { id: 'customers', label: `Customers (${customers.length})` },
@@ -335,7 +336,7 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
             type="button"
             onClick={() => setActiveTab(tab.id as any)}
             className={cn(
-              'px-2.5 py-1.5 rounded-xl text-[11px] font-medium whitespace-nowrap transition-all cursor-pointer text-center shrink-0 flex-1',
+              'min-h-[36px] px-3 py-1.5 rounded-xl text-[11px] font-medium whitespace-nowrap transition-all cursor-pointer text-center shrink-0 flex items-center justify-center',
               activeTab === tab.id ? 'bg-white text-slate-900 font-semibold shadow-2xs' : 'text-slate-500 hover:text-slate-800'
             )}
           >
@@ -346,7 +347,7 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
 
       {/* 4. Search Bar */}
       <div className="flex items-center gap-2">
-        <div className="relative flex-1">
+        <div className="relative flex-1 min-w-0">
           <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
             <Search className="h-4 w-4" />
           </div>
@@ -379,14 +380,14 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
       {activeTab === 'invoices' && (
         <div className="space-y-2">
           {/* Status Sub-Filters */}
-          <div className="flex gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+          <div className="flex gap-1.5 overflow-x-auto scroll-smooth no-scrollbar py-0.5">
             {(['ALL', 'PAID', 'PARTIAL', 'UNPAID', 'VOIDED'] as const).map((chip) => (
               <button
                 key={chip}
                 type="button"
                 onClick={() => setInvoiceFilterChip(chip)}
                 className={cn(
-                  'px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer select-none',
+                  'px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer select-none',
                   invoiceFilterChip === chip
                     ? 'bg-slate-900 text-white shadow-2xs'
                     : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
@@ -411,9 +412,9 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
                         window.location.hash = `#/management/sales/invoices/${encodeURIComponent(inv.id)}`;
                       }
                     }}
-                    className="p-3.5 flex items-center justify-between hover:bg-slate-50 active:bg-slate-100 transition-colors cursor-pointer select-none"
+                    className="p-3.5 flex items-center justify-between gap-2.5 hover:bg-slate-50 active:bg-slate-100 transition-colors cursor-pointer select-none"
                   >
-                    <div className="flex items-start gap-2.5 min-w-0">
+                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
                       <div className="p-2 rounded-xl border border-orange-100 bg-orange-50 text-orange-600 shadow-2xs shrink-0 mt-0.5">
                         <ShoppingCart className="h-4 w-4" />
                       </div>

@@ -113,7 +113,7 @@ export const AccountTransferScreen: React.FC = () => {
     }
 
     const branchId = isSuperAdmin ? currentBranchId : session?.assignedBranch || '';
-    if (!branchId || branchId === 'ALL') {
+    if (!branchId || !branchId === 'ALL') {
       setFormError('ALL BRANCHES is read-only. Select a concrete branch in the header before executing an internal transfer.');
       return;
     }

@@ -14,7 +14,7 @@
  * - Review -> Post step with Actor Attribution Snapshot (Voided By, Role, Branch, Refunded By)
  */
 
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   SalesInvoice,
   SalesReturn,
@@ -151,7 +151,38 @@ export const SalesReturnModal: React.FC<SalesReturnModalProps> = ({
     buildInitialLineSelections(invoice)
   );
 
-  const [refundMethod, setRefundMethod] = useState<SalesRefundMethod>('CASH');
+  const originalPaymentGroups = useMemo(() => {
+    if (!invoice?.payments?.length) return [];
+    const map = new Map<string, { paymentAccountId: string; paymentMethod: string; paidAmount: number }>();
+    for (const p of invoice.payments) {
+      if ((p as any).isReversed || (p as any).status === 'REVERSED' || (p as any).status === 'VOIDED') {
+        continue;
+      }
+      const amt = Math.round((Number(p.appliedAmount ?? p.amount) || 0) * 100) / 100;
+      if (amt <= 0 || !p.paymentAccountId) continue;
+      const existing = map.get(p.paymentAccountId);
+      if (existing) {
+        existing.paidAmount = Math.round((existing.paidAmount + amt) * 100) / 100;
+      } else {
+        map.set(p.paymentAccountId, {
+          paymentAccountId: p.paymentAccountId,
+          paymentMethod: p.paymentMethod || 'CASH',
+          paidAmount: amt,
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [invoice]);
+
+  const [refundMethod, setRefundMethod] = useState<SalesRefundMethod>(() =>
+    originalPaymentGroups.length > 1 ? 'ORIGINAL_ACCOUNT' : 'CASH'
+  );
+
+  React.useEffect(() => {
+    if (originalPaymentGroups.length > 1) {
+      setRefundMethod('ORIGINAL_ACCOUNT');
+    }
+  }, [invoice?.id, originalPaymentGroups.length]);
   const [refundAccountId, setRefundAccountId] = useState<string>(
     invoice?.payments.find((p) => p.paymentMethod === 'CASH')?.paymentAccountId ||
       accounts[0]?.id ||
@@ -362,21 +393,58 @@ export const SalesReturnModal: React.FC<SalesReturnModalProps> = ({
       );
       return false;
     }
+    const effectiveRefundAllocations: { paymentAccountId: string; amount: number; paymentMethod: any }[] = [];
+    if (
+      calculatedTotals.refundDue > 0 &&
+      refundMethod === 'ORIGINAL_ACCOUNT' &&
+      originalPaymentGroups.length > 1
+    ) {
+      let remaining = calculatedTotals.refundDue;
+      for (const grp of originalPaymentGroups) {
+        if (remaining <= 0) break;
+        const take = Math.min(remaining, grp.paidAmount);
+        if (take > 0) {
+          effectiveRefundAllocations.push({
+            paymentAccountId: grp.paymentAccountId,
+            amount: Math.round(take * 100) / 100,
+            paymentMethod: grp.paymentMethod,
+          });
+          remaining = Math.round((remaining - take) * 100) / 100;
+        }
+      }
+    }
+
     if (calculatedTotals.refundDue > 0) {
-      if (!refundAccountId) {
-        setFormError('Select a valid Refund Source Account.');
-        return false;
-      }
-      const refundAcc = accounts.find((a) => a.id === refundAccountId);
-      if (!refundAcc) {
-        setFormError('Refund source account not found or inactive in this branch.');
-        return false;
-      }
-      if (refundAcc.currentBalance < calculatedTotals.refundDue && !refundAcc.allowNegativeBalance) {
-        setFormError(
-          `Insufficient balance in ${refundAcc.name}. Available: Rs ${refundAcc.currentBalance.toLocaleString()}, refund requires: Rs ${calculatedTotals.refundDue.toLocaleString()}.`
-        );
-        return false;
+      if (effectiveRefundAllocations.length > 1) {
+        for (const alloc of effectiveRefundAllocations) {
+          const acc = accounts.find((a) => a.id === alloc.paymentAccountId);
+          if (!acc) {
+            setFormError('One or more original refund source accounts are not found or inactive in this branch.');
+            return false;
+          }
+          if (acc.currentBalance < alloc.amount && !acc.allowNegativeBalance) {
+            setFormError(
+              `Insufficient balance in ${acc.name}. Available: Rs ${acc.currentBalance.toLocaleString()}, refund requires: Rs ${alloc.amount.toLocaleString()}.`
+            );
+            return false;
+          }
+        }
+      } else {
+        if (!refundAccountId) {
+          setFormError('Select a valid Refund Source Account.');
+          return false;
+        }
+        const refundAcc = accounts.find((a) => a.id === refundAccountId);
+        if (!refundAcc) {
+          setFormError('Refund source account not found or inactive in this branch.');
+          return false;
+        }
+        if (refundAcc.currentBalance < calculatedTotals.refundDue && !refundAcc.allowNegativeBalance) {
+          setFormError(
+            `Insufficient balance in ${refundAcc.name}. Available: Rs ${refundAcc.currentBalance.toLocaleString()}, refund requires: Rs ${calculatedTotals.refundDue.toLocaleString()}.`
+          );
+          return false;
+        }
       }
     }
     return true;
@@ -394,11 +462,36 @@ export const SalesReturnModal: React.FC<SalesReturnModalProps> = ({
 
     setIsSubmitting(true);
     try {
+      const splitAllocs =
+        calculatedTotals.refundDue > 0 &&
+        refundMethod === 'ORIGINAL_ACCOUNT' &&
+        originalPaymentGroups.length > 1
+          ? (() => {
+              let rem = calculatedTotals.refundDue;
+              const list: { paymentAccountId: string; amount: number; paymentMethod: any }[] = [];
+              for (const grp of originalPaymentGroups) {
+                if (rem <= 0) break;
+                const take = Math.min(rem, grp.paidAmount);
+                if (take > 0) {
+                  list.push({
+                    paymentAccountId: grp.paymentAccountId,
+                    amount: Math.round(take * 100) / 100,
+                    paymentMethod: grp.paymentMethod,
+                  });
+                  rem = Math.round((rem - take) * 100) / 100;
+                }
+              }
+              return list;
+            })()
+          : undefined;
+
       const createdVoid = salesReturnMockService.postVoidSale({
         invoiceId: invoice.id,
         items: selectedItemsPayload,
         refundMethod: calculatedTotals.refundDue > 0 ? refundMethod : 'NONE',
-        refundAccountId: calculatedTotals.refundDue > 0 ? refundAccountId : undefined,
+        refundAccountId:
+          calculatedTotals.refundDue > 0 && !splitAllocs ? refundAccountId : undefined,
+        refundAllocations: splitAllocs,
         reason: reason.trim(),
         voidReasonType,
         operationalBranchId: effectiveBranchId || undefined,
@@ -673,12 +766,39 @@ export const SalesReturnModal: React.FC<SalesReturnModalProps> = ({
                 </span>
               </div>
               {calculatedTotals.refundDue > 0 && (
-                <div className="py-2 flex justify-between">
-                  <span className="text-slate-500">Refund Source:</span>
-                  <span className="font-semibold text-slate-900">
-                    {accounts.find((a) => a.id === refundAccountId)?.name || refundMethod}
-                  </span>
-                </div>
+                refundMethod === 'ORIGINAL_ACCOUNT' && originalPaymentGroups.length > 1 ? (
+                  <div className="py-2 space-y-1">
+                    <span className="text-slate-500 block">Refund Sources (Split):</span>
+                    {(() => {
+                      let rem = calculatedTotals.refundDue;
+                      return originalPaymentGroups.map((grp: { paymentAccountId: string; paymentMethod: string; paidAmount: number }) => {
+                        if (rem <= 0) return null;
+                        const take = Math.round(Math.min(rem, grp.paidAmount) * 100) / 100;
+                        rem = Math.round((rem - take) * 100) / 100;
+                        if (take <= 0) return null;
+                        return (
+                          <div
+                            key={grp.paymentAccountId}
+                            className="flex justify-between text-xs font-semibold text-slate-900"
+                          >
+                            <span>
+                              {accounts.find((a) => a.id === grp.paymentAccountId)?.name ||
+                                grp.paymentAccountId}
+                            </span>
+                            <span className="text-rose-700">Rs {take.toLocaleString()}</span>
+                          </div>
+                        );
+                      });
+                    })()}
+                  </div>
+                ) : (
+                  <div className="py-2 flex justify-between">
+                    <span className="text-slate-500">Refund Source:</span>
+                    <span className="font-semibold text-slate-900">
+                      {accounts.find((a) => a.id === refundAccountId)?.name || refundMethod}
+                    </span>
+                  </div>
+                )
               )}
               <div className="py-2">
                 <span className="text-slate-500 block">Narration:</span>

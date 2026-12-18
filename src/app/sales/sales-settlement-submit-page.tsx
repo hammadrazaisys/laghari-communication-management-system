@@ -68,8 +68,9 @@ export const SalesSettlementSubmitPage: React.FC<SalesSettlementSubmitPageProps>
     [userAccounts, selectedSourceAccountId]
   );
 
-  const expectedCash =
-    activeShift?.expectedBalances.cash ?? selectedSourceAccount?.currentBalance ?? 0;
+  const expectedCash = activeShift
+    ? shiftMockService.getShiftExpectedCashBreakdown(activeShift.id).expectedCash
+    : (selectedSourceAccount?.currentBalance ?? 0);
 
   const [handoverAmount, setHandoverAmount] = useState(() =>
     expectedCash > 0 ? expectedCash.toString() : ''

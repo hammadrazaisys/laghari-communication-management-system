@@ -140,33 +140,27 @@ export const CollectPaymentModal: React.FC<CollectPaymentModalProps> = ({
 
   const invoiceBranch = activeInvoice?.branchId || (branchId !== 'ALL' ? branchId : '');
 
-  // Filter strictly ACTIVE non-LOAD_WALLET accounts belonging to invoice's branch
+  // Filter strictly ACTIVE, authorized, non-LOAD_WALLET accounts compatible with selected paymentMethod
   const eligibleAccounts = useMemo(() => {
-    return paymentAccountMockService
-      .getAccounts(invoiceBranch)
-      .filter((a) => a.status === 'ACTIVE' && a.type !== 'LOAD_WALLET');
-  }, [invoiceBranch, paymentMethod, isOpen]);
+    return paymentAccountMockService.getAuthorizedPosAccounts(
+      actorUser.id,
+      actorUser.role,
+      invoiceBranch,
+      paymentMethod
+    );
+  }, [actorUser.id, actorUser.role, invoiceBranch, paymentMethod, isOpen]);
 
-  // Auto-select matching branch account for chosen method
+  // Auto-select first valid authorized account for chosen method, or clear if none
   useEffect(() => {
     if (!isOpen || postedResult) return;
-    const matched = eligibleAccounts.find((a) => {
-      const t = a.type.toUpperCase();
-      if (paymentMethod === 'CASH') return t === 'CASH_DRAWER' || t.includes('CASH');
-      if (paymentMethod === 'JAZZCASH') return t.includes('JAZZ');
-      if (paymentMethod === 'EASYPAISA') return t.includes('EASY');
-      if (paymentMethod === 'BANK') return t.includes('BANK');
-      if (paymentMethod === 'ONLINE_ACCOUNT') return t.includes('ONLINE') || t.includes('BANK');
-      return true;
-    });
-    if (matched) {
-      setSelectedAccountId(matched.id);
-    } else if (eligibleAccounts.length > 0) {
-      setSelectedAccountId(eligibleAccounts[0].id);
+    if (eligibleAccounts.length > 0) {
+      if (!eligibleAccounts.some((a) => a.id === selectedAccountId)) {
+        setSelectedAccountId(eligibleAccounts[0].id);
+      }
     } else {
       setSelectedAccountId('');
     }
-  }, [paymentMethod, invoiceBranch, eligibleAccounts.length, isOpen, postedResult]);
+  }, [paymentMethod, invoiceBranch, eligibleAccounts, selectedAccountId, isOpen, postedResult]);
 
   if (!isOpen) return null;
 

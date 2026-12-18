@@ -908,14 +908,14 @@ export const ManagementEasyLoadScreen: React.FC = () => {
       </div>
 
       {/* 5 Clean Mobile-First Tabs */}
-      <div className="flex gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs overflow-x-auto no-scrollbar">
+      <div className="flex flex-wrap gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs">
         {tabs.map((tab) => (
           <button
             key={tab.id}
             type="button"
             onClick={() => setActiveTab(tab.id)}
             className={cn(
-              'px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap transition-all cursor-pointer shrink-0',
+              'px-2.5 py-1.5 rounded-lg font-semibold whitespace-nowrap transition-all cursor-pointer flex-1 text-center',
               activeTab === tab.id
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'

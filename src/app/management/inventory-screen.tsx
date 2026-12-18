@@ -174,18 +174,18 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   };
 
   return (
-    <div className="space-y-4 pb-12 select-none">
+    <div className="space-y-4 pb-24 overflow-x-hidden select-none">
       {/* 1. TOP HEADER & CONTEXT */}
-      <div className="flex items-center justify-between gap-2">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-900 tracking-tight">Inventory</h1>
-          <div className="flex items-center gap-1.5 text-xs text-slate-500 font-medium">
+      <div className="flex items-center justify-between gap-2.5">
+        <div className="min-w-0 flex-1">
+          <h1 className="text-xl font-semibold text-slate-900 tracking-tight leading-tight">Inventory</h1>
+          <div className="flex items-center gap-1.5 text-xs text-slate-500 font-medium mt-0.5 min-w-0">
             <Building2 className="h-3.5 w-3.5 text-orange-600 shrink-0" />
             {canSwitchBranch ? (
               <select
                 value={currentBranchId}
                 onChange={(e) => setCurrentBranch(e.target.value)}
-                className="bg-transparent font-semibold text-slate-800 border-none p-0 cursor-pointer focus:outline-none"
+                className="bg-transparent font-semibold text-slate-800 border-none p-0 cursor-pointer focus:outline-none truncate max-w-full"
               >
                 <option value="ALL">Company-Wide (All Branches)</option>
                 {branches.map((b) => (
@@ -195,7 +195,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 ))}
               </select>
             ) : (
-              <span className="font-semibold text-slate-800">
+              <span className="font-semibold text-slate-800 truncate">
                 {branches.find((b) => b.id === currentBranchId)?.name || 'Selected Branch'}
               </span>
             )}
@@ -247,7 +247,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           className="flex gap-2.5 overflow-x-auto no-scrollbar snap-x snap-mandatory py-1"
         >
           {/* Card 1: Valuation */}
-          <div className="min-w-[78%] sm:min-w-[48%] snap-center p-3.5 rounded-xl bg-[#FCFBF9] border border-orange-200/90 shadow-2xs space-y-1">
+          <div className="min-w-[82%] sm:min-w-[48%] snap-center p-4 rounded-xl bg-[#FCFBF9] border border-orange-200/90 shadow-2xs space-y-1.5">
             <span className="text-[10px] font-semibold text-orange-700 tracking-wider uppercase">
               Total Stock Valuation
             </span>
@@ -261,7 +261,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           </div>
 
           {/* Card 2: Phones & Accessories */}
-          <div className="min-w-[78%] sm:min-w-[48%] snap-center p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-1">
+          <div className="min-w-[82%] sm:min-w-[48%] snap-center p-4 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-1.5">
             <span className="text-[10px] font-semibold text-slate-500 tracking-wider uppercase">
               Devices & Accessories
             </span>
@@ -328,7 +328,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       </div>
 
       {/* 2B. PROMOTED INVENTORY MODULE TABS */}
-      <div className="flex gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200/80 overflow-x-auto no-scrollbar">
+      <div className="flex gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200/80 overflow-x-auto scroll-smooth no-scrollbar">
         {[
           { id: 'stock', label: 'Stock' },
           { id: 'imei', label: 'IMEI' },
@@ -341,7 +341,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             type="button"
             onClick={() => setInventoryTab(t.id as any)}
             className={cn(
-              'px-3 py-1.5 rounded-xl text-[11px] font-medium whitespace-nowrap transition-all cursor-pointer shrink-0',
+              'min-h-[36px] px-3 py-1.5 rounded-xl text-[11px] font-medium whitespace-nowrap transition-all cursor-pointer shrink-0 flex items-center',
               inventoryTab === t.id
                 ? 'bg-white text-slate-900 font-semibold shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -518,15 +518,15 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       {/* 3. SEARCH BAR & FILTER TRIGGER */}
       {inventoryTab === 'stock' && (
         <>
-          <div className="space-y-2">
-            <div className="flex gap-2">
-              <div className="relative flex-1">
-                <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+          <div className="space-y-2.5">
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1 min-w-0">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
                 <Input
                   placeholder="Search product, SKU, barcode, IMEI..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="pl-9 h-10 text-xs bg-white"
+                  className="pl-9 h-10 text-xs bg-white w-full"
                 />
               </div>
 
@@ -544,7 +544,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             </div>
 
             {/* 4. HORIZONTAL FILTER CHIPS */}
-            <div className="flex gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+            <div className="flex gap-1.5 overflow-x-auto scroll-smooth no-scrollbar py-0.5">
               {[
                 { id: 'ALL', label: 'All' },
                 { id: 'PHONES', label: 'Phones' },
@@ -557,7 +557,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   type="button"
                   onClick={() => setSelectedFilterChip(chip.id as any)}
                   className={cn(
-                    'px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all cursor-pointer shadow-2xs',
+                    'px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer shadow-2xs',
                     selectedFilterChip === chip.id
                       ? 'bg-slate-900 text-white shadow-xs'
                       : 'bg-white border border-slate-200/90 text-slate-600 hover:text-slate-900 hover:border-slate-300'

@@ -187,33 +187,33 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
     >
       {/* PROFILE HERO */}
       <div className="bg-white rounded-xl p-4 border border-slate-200/90 shadow-2xs space-y-3">
-          <div className="grid grid-cols-2 gap-3">
-            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
-              <span className="text-[10px] text-slate-500 font-semibold uppercase tracking-wider block">
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="min-w-0 p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+              <span className="text-[10px] text-slate-500 font-semibold uppercase tracking-wider block truncate">
                 Lifetime Purchases
               </span>
-              <span className="text-lg font-semibold text-slate-900 tabular-nums">
+              <span className="text-lg font-semibold text-slate-900 tabular-nums block mt-1">
                 <CurrencyText amount={totalSpend} size="md" />
               </span>
-              <span className="text-[10px] text-slate-500 block mt-0.5">
+              <span className="text-[10px] text-slate-500 block mt-0.5 truncate">
                 {invoices.length} Order(s)
               </span>
             </div>
 
             <div
               className={cn(
-                'p-3 rounded-xl border',
+                'min-w-0 p-3 rounded-xl border',
                 currentReceivable > 0
                   ? 'bg-amber-50 border-amber-200'
                   : 'bg-emerald-50 border-emerald-200'
               )}
             >
-              <span className="text-[10px] text-slate-600 font-semibold uppercase tracking-wider block">
+              <span className="text-[10px] text-slate-600 font-semibold uppercase tracking-wider block truncate">
                 {currentReceivable < 0 ? 'Customer Advance' : 'Customer Receivable'}
               </span>
               <span
                 className={cn(
-                  'text-lg font-semibold tabular-nums',
+                  'text-lg font-semibold tabular-nums block mt-1',
                   currentReceivable > 0 ? 'text-amber-800' : 'text-emerald-700'
                 )}
               >
@@ -223,7 +223,7 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                   className={currentReceivable > 0 ? 'text-amber-800' : 'text-emerald-700'}
                 />
               </span>
-              <span className="text-[10px] text-slate-600 block mt-0.5">
+              <span className="text-[10px] text-slate-600 block mt-0.5 truncate">
                 {currentReceivable < 0
                   ? 'Advance credit held on account'
                   : `${openInvoices.length} Unsettled Invoice(s)`}
@@ -265,7 +265,7 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
         </div>
 
         {/* TABS */}
-        <div className="flex bg-white border border-slate-200 rounded-xl overflow-x-auto no-scrollbar shadow-2xs">
+        <div className="flex bg-white border border-slate-200 rounded-xl overflow-x-auto scroll-smooth no-scrollbar shadow-2xs">
           {[
             { id: 'ledger', label: `Ledger (${ledgerEntries.length})` },
             { id: 'invoices', label: `Invoices (${invoices.length})` },
@@ -278,7 +278,7 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
               type="button"
               onClick={() => setActiveTab(t.id as any)}
               className={cn(
-                'px-3.5 py-2.5 text-xs font-medium border-b-2 whitespace-nowrap transition-colors cursor-pointer',
+                'px-3.5 py-2.5 text-xs font-medium border-b-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer',
                 activeTab === t.id
                   ? 'border-orange-500 text-orange-600 font-semibold'
                   : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -290,48 +290,51 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
         </div>
 
         {/* CONTENT */}
-        <div className="space-y-2">
+        <div className="space-y-2 pb-16">
           {activeTab === 'ledger' && (
             <div className="space-y-2.5">
-              {/* 5-Metric Customer Ledger Summary */}
-              <div className="bg-white rounded-xl border border-slate-200 p-3 shadow-2xs">
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
-                  <div className="p-2 rounded-lg bg-slate-50 border border-slate-200/70">
-                    <span className="text-slate-500 block">Opening Balance</span>
+              {/* Compact Customer Ledger Breakdown */}
+              <div className="bg-white rounded-xl border border-slate-200/90 shadow-2xs overflow-hidden">
+                <div className="divide-y divide-slate-100 text-xs">
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                    <span className="text-slate-600">Opening Balance</span>
                     <span className="font-semibold text-slate-900 tabular-nums">
                       Rs {openingBal.toLocaleString()}
                     </span>
                   </div>
-                  <div className="p-2 rounded-lg bg-slate-50 border border-slate-200/70">
-                    <span className="text-slate-500 block">Credit Sales</span>
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                    <span className="text-slate-600">Credit Sales</span>
                     <span className="font-semibold text-slate-900 tabular-nums">
                       Rs {creditSalesTotal.toLocaleString()}
                     </span>
                   </div>
-                  <div className="p-2 rounded-lg bg-slate-50 border border-slate-200/70">
-                    <span className="text-slate-500 block">Collections</span>
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                    <span className="text-slate-600">Collections</span>
                     <span className="font-semibold text-emerald-700 tabular-nums">
                       Rs {collectionsTotal.toLocaleString()}
                     </span>
                   </div>
-                  <div className="p-2 rounded-lg bg-slate-50 border border-slate-200/70">
-                    <span className="text-slate-500 block">Voids / Credits</span>
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                    <span className="text-slate-600">Voids / Credits</span>
                     <span className="font-semibold text-slate-900 tabular-nums">
                       Rs {voidCreditsTotal.toLocaleString()}
                     </span>
                   </div>
                   <div
                     className={cn(
-                      'p-2 rounded-lg border col-span-2 sm:col-span-1',
+                      'px-3.5 py-3 flex items-center justify-between gap-2 font-semibold',
                       currentReceivable > 0
-                        ? 'bg-amber-50 border-amber-200'
-                        : 'bg-emerald-50 border-emerald-200'
+                        ? 'bg-amber-50/80 text-amber-900'
+                        : 'bg-emerald-50/80 text-emerald-900'
                     )}
                   >
-                    <span className="text-slate-600 block">
-                      {currentReceivable < 0 ? 'Customer Advance' : 'Customer Receivable'}
-                    </span>
-                    <span className="font-semibold text-slate-900 tabular-nums">
+                    <span>{currentReceivable < 0 ? 'Customer Advance' : 'Customer Receivable'}</span>
+                    <span
+                      className={cn(
+                        'text-sm font-semibold tabular-nums',
+                        currentReceivable > 0 ? 'text-amber-800' : 'text-emerald-700'
+                      )}
+                    >
                       Rs {Math.abs(currentReceivable).toLocaleString()}
                     </span>
                   </div>
@@ -340,7 +343,8 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
 
               {ledgerEntries.length === 0 ? (
                 <div className="p-8 text-center text-slate-400 text-xs bg-white rounded-xl border border-slate-200">
-                  No customer ledger entries yet.
+                  <FileText className="h-6 w-6 text-slate-300 mx-auto mb-2" />
+                  <p>No customer ledger entries yet.</p>
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -350,7 +354,7 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                       className="p-3 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-1.5 text-xs"
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div>
+                        <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <Badge variant={entry.debit > 0 ? 'warning' : 'success'} size="sm">
                               {entryLabel(entry.entryType)}

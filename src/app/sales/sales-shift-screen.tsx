@@ -353,7 +353,7 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
               <div className="grid grid-cols-2 gap-2 text-xs">
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                   <span className="text-[10px] text-slate-400 block font-semibold">Physical Cash</span>
-                  <CurrencyText amount={activeShift.expectedBalances.cash} size="md" className="font-semibold text-slate-900 mt-0.5" />
+                  <CurrencyText amount={shiftMockService.getShiftExpectedCashBreakdown(activeShift.id).expectedCash} size="md" className="font-semibold text-slate-900 mt-0.5" />
                   <span className="text-[9px] text-slate-400 block mt-0.5">Opening: Rs {activeShift.openingBalances.cash.toLocaleString()}</span>
                 </div>
 

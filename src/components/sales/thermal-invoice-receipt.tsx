@@ -56,11 +56,18 @@ export const ThermalInvoiceReceipt: React.FC<ThermalInvoiceReceiptProps> = ({
     0
   );
 
-  // Paid Now represents initial settlement at invoice posting (or total of initial payment allocations)
-  const initialPaidNow =
-    invoice.payments.length > 0
-      ? invoice.payments[0]?.appliedAmount ?? invoice.payments[0]?.amount ?? 0
-      : 0;
+  // Paid Now represents the sum of all valid payment allocations belonging to the initial checkout
+  const initialPaidNow = invoice.payments
+    .filter((p) => {
+      if ((p as any).isReversed || (p as any).status === 'REVERSED' || (p as any).status === 'VOIDED') {
+        return false;
+      }
+      if ((p as any).paymentSource === 'LATER_COLLECTION') {
+        return false;
+      }
+      return true;
+    })
+    .reduce((sum, p) => sum + (Number(p.appliedAmount ?? p.amount) || 0), 0);
 
   const invoiceDisc = invoice.invoiceDiscountAmount || 0;
   const lineDiscTotal = Math.max(0, invoice.discountTotal - invoiceDisc);

@@ -117,7 +117,11 @@ export const UsersScreen: React.FC = () => {
   };
 
   const handleOpenAdd = () => {
-    const defaultBranch = isAdmin ? session?.assignedBranch || '' : '';
+    const defaultBranch = isAdmin
+      ? session?.assignedBranch || ''
+      : currentBranch && currentBranch.status === 'ACTIVE'
+      ? currentBranch.id
+      : '';
     setFormData({
       fullName: '',
       username: '',
@@ -642,15 +646,20 @@ export const UsersScreen: React.FC = () => {
                   </div>
                 ) : (
                   <select
-                    value={formData.assignedBranchId}
-                    onChange={(e) => setFormData({ ...formData, assignedBranchId: e.target.value })}
+                    value={formData.assignedBranchId || ''}
+                    onChange={(e) =>
+                      setFormData((prev) => ({ ...prev, assignedBranchId: e.target.value }))
+                    }
                     className="w-full h-11 px-3 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-orange-500"
                   >
-                    {branches.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.name} ({b.city})
-                      </option>
-                    ))}
+                    <option value="">Select Branch</option>
+                    {branches
+                      .filter((b) => b.status === 'ACTIVE' || b.id === formData.assignedBranchId)
+                      .map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name} ({b.city}){b.status === 'INACTIVE' ? ' - Inactive' : ''}
+                        </option>
+                      ))}
                   </select>
                 )}
               </div>

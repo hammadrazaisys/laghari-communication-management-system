@@ -1,5 +1,18 @@
 import { localDayTimestampIso } from '../../utils/dateRange';
 import { loadPersistedData, savePersistedData } from '../storage/appDataPersistence';
+import { paymentAccountMockService } from '../account/paymentAccountMockService';
+import { accountTransferMockService } from '../account/accountTransferMockService';
+import { salesReturnMockService } from '../sales/salesReturnMockService';
+
+export interface ShiftExpectedCashBreakdown {
+  openingCash: number;
+  baseExpectedCash: number;
+  cashTransfersReceived: number;
+  cashTransfersSent: number;
+  netCashTransfers: number;
+  cashRefundsOut: number;
+  expectedCash: number;
+}
 
 const SHIFTS_STORAGE_KEY = 'lc_store_shifts';
 
@@ -294,7 +307,8 @@ class ShiftMockService {
       return { success: false, error: 'Only ACTIVE shifts can be closed.' };
     }
 
-    const cashVar = params.actualCash - shift.expectedBalances.cash;
+    const cashBreakdown = this.getShiftExpectedCashBreakdown(params.shiftId);
+    const cashVar = params.actualCash - cashBreakdown.expectedCash;
     const jcVar = params.actualJazzCash - shift.expectedBalances.jazzCash;
     const epVar = params.actualEasyPaisa - shift.expectedBalances.easyPaisa;
     const loadVar = params.actualLoadWallet - shift.expectedBalances.loadWallet;
@@ -359,6 +373,104 @@ class ShiftMockService {
 
     this.notify();
     return { success: true };
+  }
+
+  getShiftExpectedCashBreakdown(shiftId: string): ShiftExpectedCashBreakdown {
+    const shift = this.shifts.find((s) => s.id === shiftId);
+    if (!shift) {
+      return {
+        openingCash: 0,
+        baseExpectedCash: 0,
+        cashTransfersReceived: 0,
+        cashTransfersSent: 0,
+        netCashTransfers: 0,
+        cashRefundsOut: 0,
+        expectedCash: 0,
+      };
+    }
+
+    const openingCash = Math.round((shift.openingBalances.cash || 0) * 100) / 100;
+    const baseExpectedCash = Math.round((shift.expectedBalances.cash || 0) * 100) / 100;
+
+    const shiftCashAccounts = paymentAccountMockService
+      .getAccounts(shift.branchId)
+      .filter(
+        (acc) =>
+          acc.type === 'PHYSICAL_CASH' &&
+          !acc.isManagementVault &&
+          acc.custodyTier !== 'MANAGEMENT_SAFE' &&
+          acc.assignedUserIds.includes(shift.userId)
+      );
+
+    if (shiftCashAccounts.length === 0) {
+      return {
+        openingCash,
+        baseExpectedCash,
+        cashTransfersReceived: 0,
+        cashTransfersSent: 0,
+        netCashTransfers: 0,
+        cashRefundsOut: 0,
+        expectedCash: Math.max(0, baseExpectedCash),
+      };
+    }
+
+    const shiftCashAccountIds = new Set(shiftCashAccounts.map((a) => a.id));
+    const shiftStartMs = Date.parse(shift.openedAt);
+    const shiftEndMs = shift.closedAt ? Date.parse(shift.closedAt) : Number.POSITIVE_INFINITY;
+
+    let cashTransfersReceived = 0;
+    let cashTransfersSent = 0;
+
+    const transfers = accountTransferMockService.getTransfers(shift.branchId);
+    for (const t of transfers) {
+      if (t.status !== 'COMPLETED') continue;
+      const txMs = Date.parse(t.timestamp);
+      if (!Number.isFinite(txMs) || txMs < shiftStartMs || txMs > shiftEndMs) continue;
+
+      const isFromShiftCash = shiftCashAccountIds.has(t.fromAccountId);
+      const isToShiftCash = shiftCashAccountIds.has(t.toAccountId);
+
+      if (isToShiftCash && !isFromShiftCash) {
+        cashTransfersReceived += Number(t.amount) || 0;
+      } else if (isFromShiftCash && !isToShiftCash) {
+        cashTransfersSent += Number(t.amount) || 0;
+      }
+    }
+
+    let cashRefundsOut = 0;
+    const returns = salesReturnMockService.getAllReturns(shift.branchId);
+    for (const ret of returns) {
+      const retMs = Date.parse(ret.createdAt);
+      if (!Number.isFinite(retMs) || retMs < shiftStartMs || retMs > shiftEndMs) continue;
+      if (ret.refundAllocations && ret.refundAllocations.length > 0) {
+        for (const alloc of ret.refundAllocations) {
+          if (shiftCashAccountIds.has(alloc.paymentAccountId)) {
+            cashRefundsOut += Number(alloc.amount) || 0;
+          }
+        }
+      } else if (ret.refundAccountId && shiftCashAccountIds.has(ret.refundAccountId) && ret.refundDue > 0) {
+        cashRefundsOut += Number(ret.refundDue) || 0;
+      }
+    }
+
+    cashTransfersReceived = Math.round(cashTransfersReceived * 100) / 100;
+    cashTransfersSent = Math.round(cashTransfersSent * 100) / 100;
+    cashRefundsOut = Math.round(cashRefundsOut * 100) / 100;
+    const netCashTransfers = Math.round((cashTransfersReceived - cashTransfersSent) * 100) / 100;
+    const expectedCash = Math.max(
+      0,
+      Math.round((baseExpectedCash + netCashTransfers - cashRefundsOut) * 100) / 100
+    );
+
+    return {
+      openingCash,
+      baseExpectedCash,
+      cashTransfersReceived,
+      cashTransfersSent,
+      netCashTransfers,
+      cashRefundsOut,
+      expectedCash,
+    };
   }
 
   recordShiftSettlementEffect(shiftId: string, acceptedCashOut: number): void {

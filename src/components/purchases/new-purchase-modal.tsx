@@ -743,26 +743,28 @@ export const NewPurchaseModal: React.FC<NewPurchaseModalProps> = ({
 
           {/* TOTALS SUMMARY CARD */}
           <div className="bg-slate-900 text-white rounded-xl p-4 space-y-2 shadow-sm">
-            <div className="flex justify-between text-xs text-slate-300">
-              <span>Subtotal:</span>
-              <span><CurrencyText amount={calculatedTotals.subtotal} size="sm" /></span>
-            </div>
-            <div className="flex justify-between text-xs text-slate-300">
-              <span>Paid Upfront:</span>
-              <span className="text-emerald-400 font-semibold">
-                <CurrencyText amount={calculatedTotals.paidAmount} size="sm" />
+            <div className="flex justify-between items-center gap-2 text-xs text-slate-300">
+              <span className="shrink-0">Subtotal:</span>
+              <span className="min-w-0 text-right">
+                <CurrencyText amount={calculatedTotals.subtotal} size="sm" className="text-slate-100" />
               </span>
             </div>
-            <div className="flex justify-between text-xs text-slate-300">
-              <span>Supplier Credit Payable:</span>
-              <span className="text-amber-400 font-semibold">
-                <CurrencyText amount={calculatedTotals.outstandingAmount} size="sm" />
+            <div className="flex justify-between items-center gap-2 text-xs text-slate-300">
+              <span className="shrink-0">Paid Upfront:</span>
+              <span className="min-w-0 text-right">
+                <CurrencyText amount={calculatedTotals.paidAmount} size="sm" className="text-emerald-400 font-semibold" />
               </span>
             </div>
-            <div className="pt-2 border-t border-slate-800 flex justify-between items-baseline">
-              <span className="text-xs font-semibold text-slate-400 uppercase">Grand Total:</span>
-              <span className="text-xl font-semibold text-white">
-                <CurrencyText amount={calculatedTotals.grandTotal} size="lg" />
+            <div className="flex justify-between items-center gap-2 text-xs text-slate-300">
+              <span className="shrink-0">Supplier Credit Payable:</span>
+              <span className="min-w-0 text-right">
+                <CurrencyText amount={calculatedTotals.outstandingAmount} size="sm" className="text-amber-400 font-semibold" />
+              </span>
+            </div>
+            <div className="pt-2 border-t border-slate-800 flex justify-between items-baseline gap-2">
+              <span className="text-xs font-semibold text-slate-400 uppercase shrink-0">Grand Total:</span>
+              <span className="min-w-0 text-right">
+                <CurrencyText amount={calculatedTotals.grandTotal} size="lg" className="text-white text-xl font-semibold" />
               </span>
             </div>
           </div>

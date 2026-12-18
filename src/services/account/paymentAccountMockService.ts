@@ -1,5 +1,6 @@
 import { accountLedgerMockService } from './accountLedgerMockService';
 import { userMockService } from '../user/userMockService';
+import { branchMockService } from '../branch/branchMockService';
 import { loadPersistedData, savePersistedData } from '../storage/appDataPersistence';
 
 const ACCOUNTS_STORAGE_KEY = 'lc_store_payment_accounts';
@@ -204,6 +205,75 @@ class PaymentAccountMockService {
       const isBranchMatch = !branchId || a.branchId === branchId;
       return a.status === 'ACTIVE' && isAssigned && isBranchMatch;
     });
+  }
+
+  isUserAuthorizedForPosAccount(
+    account: PaymentAccount,
+    userId: string,
+    userRole?: string,
+    branchId?: string | null
+  ): { authorized: boolean; reason?: string } {
+    if (account.status !== 'ACTIVE') {
+      return { authorized: false, reason: `Payment account "${account.name}" is INACTIVE.` };
+    }
+    if (branchId && account.branchId !== branchId) {
+      return {
+        authorized: false,
+        reason: `Cross-branch payment blocked: account "${account.name}" belongs to branch ${account.branchId}, not ${branchId}.`,
+      };
+    }
+    if (account.type === 'LOAD_WALLET') {
+      return {
+        authorized: false,
+        reason: `Account "${account.name}" is a LOAD_WALLET service float and cannot receive retail customer payments.`,
+      };
+    }
+
+    const normalizedRole = (userRole || 'SALES').toUpperCase();
+    if (normalizedRole === 'SALES') {
+      if (!account.assignedUserIds.includes(userId)) {
+        return {
+          authorized: false,
+          reason: `Cashier is not authorized to operate account "${account.name}".`,
+        };
+      }
+      if (account.type === 'PHYSICAL_CASH') {
+        const tier =
+          account.custodyTier || (account.isManagementVault ? 'MANAGEMENT_SAFE' : 'SALES_CUSTODY');
+        if (tier !== 'SALES_CUSTODY' || account.isManagementVault) {
+          return {
+            authorized: false,
+            reason: `Cashier cannot collect physical cash into "${account.name}" (${tier}).`,
+          };
+        }
+      }
+    }
+
+    return { authorized: true };
+  }
+
+  isAccountCompatibleWithMethod(account: PaymentAccount, paymentMethod: string): boolean {
+    const t = account.type.toUpperCase();
+    const m = (paymentMethod || '').toUpperCase();
+    if (m === 'CASH' || m === 'CASH_DRAWER' || m === 'PHYSICAL_CASH') return t === 'PHYSICAL_CASH';
+    if (m === 'JAZZCASH') return t === 'JAZZCASH';
+    if (m === 'EASYPAISA') return t === 'EASYPAISA';
+    if (m === 'BANK') return t === 'BANK';
+    if (m === 'ONLINE_ACCOUNT') return t === 'ONLINE_ACCOUNT' || t === 'BANK';
+    return t !== 'PHYSICAL_CASH' && t !== 'LOAD_WALLET';
+  }
+
+  getAuthorizedPosAccounts(
+    userId: string,
+    userRole?: string,
+    branchId?: string | null,
+    paymentMethod?: string
+  ): PaymentAccount[] {
+    return this.accounts.filter(
+      (a) =>
+        this.isUserAuthorizedForPosAccount(a, userId, userRole, branchId).authorized &&
+        (!paymentMethod || this.isAccountCompatibleWithMethod(a, paymentMethod))
+    );
   }
 
   getAccountById(id: string): PaymentAccount | undefined {
@@ -569,6 +639,13 @@ class PaymentAccountMockService {
     if (!data.accountNumber.trim()) return { success: false, error: 'Account Number is required.' };
     if (!data.branchId || data.branchId === 'ALL') {
       return { success: false, error: 'Concrete branch is required to create an account.' };
+    }
+    const targetBranch = branchMockService.getBranchById(data.branchId);
+    if (!targetBranch || targetBranch.status !== 'ACTIVE') {
+      return {
+        success: false,
+        error: 'Selected branch is invalid or inactive. Please select an active branch.',
+      };
     }
 
     if (data.type !== 'PHYSICAL_CASH' && data.type !== 'LOAD_WALLET') {

@@ -1,5 +1,6 @@
 import { User, UserRole, Permission, PortalType } from '../../types/auth';
 import { permissionMockService } from '../permission/permissionMockService';
+import { branchMockService } from '../branch/branchMockService';
 import { loadPersistedData, savePersistedData } from '../storage/appDataPersistence';
 
 const USERS_STORAGE_KEY = 'lc_store_users';
@@ -146,6 +147,11 @@ class UserMockService {
     }
     const branchId = data.assignedBranchId || data.branchId;
     if (!branchId) return { success: false, error: 'Branch assignment is required.' };
+    const branch = branchMockService.getBranchById(branchId);
+    if (!branch) return { success: false, error: 'Selected branch does not exist.' };
+    if (branch.status !== 'ACTIVE') {
+      return { success: false, error: 'Selected branch is inactive. Please select an active branch.' };
+    }
 
     const newId = `USR-${data.role === 'ADMIN' ? 'AD' : 'SL'}-${(this.users.length + 1).toString().padStart(3, '0')}`;
     const initialPassword = data.password?.trim() || 'Pass@123';
@@ -161,7 +167,7 @@ class UserMockService {
       role: data.role,
       status: data.status || 'ACTIVE',
       assignedBranchId: branchId,
-      assignedBranchName: branchNameMap[branchId] || 'Assigned Branch',
+      assignedBranchName: branchNameMap[branchId] || branch.name || 'Assigned Branch',
       shiftSchedule: data.shiftSchedule,
       shiftHoursLabel: data.shiftHoursLabel,
       permissions: data.permissions || permissionMockService.getDefaultPermissionsForRole(data.role),

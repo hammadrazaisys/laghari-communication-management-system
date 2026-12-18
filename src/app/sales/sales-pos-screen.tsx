@@ -149,10 +149,12 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
   const [partialAmountInput, setPartialAmountInput] = useState<string>('');
   const [paymentMode, setPaymentMode] = useState<'CASH' | 'BANK' | 'JAZZCASH' | 'EASYPAISA' | 'SPLIT'>('CASH');
 
-  // Accounts (strictly exclude LOAD_WALLET from retail collections)
-  const accounts = paymentAccountMockService
-    .getAccounts(branchId)
-    .filter((a) => a.status === 'ACTIVE' && a.type !== 'LOAD_WALLET');
+  // Accounts (strictly authorized for current user, branch, custody tier, and excluding LOAD_WALLET)
+  const accounts = paymentAccountMockService.getAuthorizedPosAccounts(
+    session?.user.id || '',
+    session?.user.role,
+    branchId
+  );
 
   const resolveAccountForMethod = (
     method: SalesPaymentMethod,
@@ -167,7 +169,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
       if (method === 'ONLINE_ACCOUNT') return t === 'ONLINE_ACCOUNT' || t === 'BANK';
       return t !== 'PHYSICAL_CASH';
     });
-    return matched?.id || accList[0]?.id || '';
+    return matched?.id || '';
   };
 
   const [selectedCashAccountId, setSelectedCashAccountId] = useState(() =>
@@ -177,7 +179,12 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
     resolveAccountForMethod('BANK')
   );
 
-  // Cash Tendered
+  useEffect(() => {
+    if (paymentMode === 'BANK' || paymentMode === 'JAZZCASH' || paymentMode === 'EASYPAISA') {
+      const matchedId = resolveAccountForMethod(paymentMode, accounts);
+      setSelectedDigitalAccountId(matchedId);
+    }
+  }, [paymentMode, branchId, accounts.length]);
   const [cashTendered, setCashTendered] = useState<string>('');
 
   // Multi-row Split Payment Allocations (never emits paymentMethod: 'SPLIT')
@@ -255,9 +262,11 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
 
   // Keep branch payment account selections synced to current branch
   useEffect(() => {
-    const branchAccs = paymentAccountMockService
-      .getAccounts(branchId)
-      .filter((a) => a.status === 'ACTIVE' && a.type !== 'LOAD_WALLET');
+    const branchAccs = paymentAccountMockService.getAuthorizedPosAccounts(
+      session?.user.id || '',
+      session?.user.role,
+      branchId
+    );
     if (!branchAccs.some((a) => a.id === selectedCashAccountId)) {
       setSelectedCashAccountId(resolveAccountForMethod('CASH', branchAccs));
     }
@@ -497,7 +506,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
             changeAmount: tendered > targetPayAmount ? Math.round((tendered - targetPayAmount) * 100) / 100 : 0,
           });
         } else if (paymentMode === 'BANK' || paymentMode === 'JAZZCASH' || paymentMode === 'EASYPAISA') {
-          const digAcc = accounts.find((a) => a.id === selectedDigitalAccountId) || accounts[0];
+          const digAcc = accounts.find((a) => a.id === selectedDigitalAccountId);
           if (!digAcc) {
             throw new Error('No active Digital/Bank account configured in this branch.');
           }
@@ -1049,15 +1058,26 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                 {checkoutStep < 4 ? (
                   <Button
                     type="button"
-                    disabled={cartItems.length === 0}
+                    disabled={
+                      cartItems.length === 0 ||
+                      (checkoutStep === 3 &&
+                        settlementType !== 'UNPAID' &&
+                        ((paymentMode === 'CASH' && !selectedCashAccountId) ||
+                          ((paymentMode === 'BANK' ||
+                            paymentMode === 'JAZZCASH' ||
+                            paymentMode === 'EASYPAISA') &&
+                            !selectedDigitalAccountId) ||
+                          (paymentMode === 'SPLIT' &&
+                            splitRows.some((r) => !r.paymentAccountId))))
+                    }
                     onClick={() => {
                       if (cartItems.length === 0) return;
                       setCheckoutStep((prev) => (prev + 1) as any);
                     }}
-                    className="flex-1 h-11 text-xs font-semibold bg-orange-500 hover:bg-orange-600 text-white cursor-pointer shadow-xs flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="flex-1 min-h-[44px] h-11 text-xs font-semibold bg-orange-500 hover:bg-orange-600 text-white cursor-pointer shadow-xs flex flex-row items-center justify-center gap-2 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <span>Continue</span>
-                    <ArrowRight className="h-4 w-4" />
+                    <ArrowRight className="h-4 w-4 shrink-0" />
                   </Button>
                 ) : (
                   <Button
@@ -1513,14 +1533,17 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                               onChange={(e) => setSelectedCashAccountId(e.target.value)}
                               className="w-full h-9 px-2 text-xs bg-white border border-slate-200 rounded-lg font-semibold"
                             >
-                              {(accounts.some((a) => a.type === 'PHYSICAL_CASH')
-                                ? accounts.filter((a) => a.type === 'PHYSICAL_CASH')
-                                : accounts
-                              ).map((a) => (
-                                <option key={a.id} value={a.id}>
-                                  {a.name} (Bal: Rs {a.currentBalance.toLocaleString()})
-                                </option>
-                              ))}
+                              {accounts.filter((a) => a.type === 'PHYSICAL_CASH').length === 0 ? (
+                                <option value="">No authorized cash till available</option>
+                              ) : (
+                                accounts
+                                  .filter((a) => a.type === 'PHYSICAL_CASH')
+                                  .map((a) => (
+                                    <option key={a.id} value={a.id}>
+                                      {a.name} (Bal: Rs {a.currentBalance.toLocaleString()})
+                                    </option>
+                                  ))
+                              )}
                             </select>
                           </FormField>
 
@@ -1557,24 +1580,37 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                       )}
 
                       {/* DIGITAL ACCOUNT */}
-                      {(paymentMode === 'BANK' || paymentMode === 'JAZZCASH' || paymentMode === 'EASYPAISA') && (
-                        <FormField label="Digital / Bank Payment Account">
-                          <select
-                            value={selectedDigitalAccountId}
-                            onChange={(e) => setSelectedDigitalAccountId(e.target.value)}
-                            className="w-full h-10 px-3 text-xs bg-slate-50 border border-slate-200 rounded-lg font-semibold"
-                          >
-                            {(accounts.some((a) => a.type !== 'PHYSICAL_CASH' && a.type !== 'LOAD_WALLET')
-                              ? accounts.filter((a) => a.type !== 'PHYSICAL_CASH' && a.type !== 'LOAD_WALLET')
-                              : accounts
-                            ).map((a) => (
-                              <option key={a.id} value={a.id}>
-                                {a.name} ({a.type})
-                              </option>
-                            ))}
-                          </select>
-                        </FormField>
-                      )}
+                      {(paymentMode === 'BANK' || paymentMode === 'JAZZCASH' || paymentMode === 'EASYPAISA') && (() => {
+                        const digitalMethodAccounts = accounts.filter((a) =>
+                          paymentAccountMockService.isAccountCompatibleWithMethod(a, paymentMode)
+                        );
+                        return (
+                          <FormField label="Digital / Bank Payment Account">
+                            <select
+                              value={selectedDigitalAccountId}
+                              onChange={(e) => setSelectedDigitalAccountId(e.target.value)}
+                              className="w-full h-10 px-3 text-xs bg-slate-50 border border-slate-200 rounded-lg font-semibold"
+                            >
+                              {digitalMethodAccounts.length === 0 ? (
+                                <option value="">
+                                  No authorized {paymentMode} account available
+                                </option>
+                              ) : (
+                                digitalMethodAccounts.map((a) => (
+                                  <option key={a.id} value={a.id}>
+                                    {a.name} ({a.type})
+                                  </option>
+                                ))
+                              )}
+                            </select>
+                            {digitalMethodAccounts.length === 0 && (
+                              <p className="text-[11px] text-rose-600 font-medium mt-1">
+                                No authorized {paymentMode} account available for this cashier/branch.
+                              </p>
+                            )}
+                          </FormField>
+                        );
+                      })()}
 
                       {/* MULTI-ROW SPLIT PAYMENT ALLOCATIONS */}
                       {paymentMode === 'SPLIT' && (() => {
@@ -1587,8 +1623,8 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                         ) / 100;
 
                         return (
-                          <div className="space-y-2.5 p-3 bg-slate-50 rounded-xl border border-slate-200">
-                            <div className="flex items-center justify-between">
+                          <div className="space-y-3 p-3.5 bg-slate-50 rounded-xl border border-slate-200">
+                            <div className="flex items-center justify-between gap-2">
                               <span className="font-semibold text-slate-800 text-xs">
                                 Split Payment Allocations
                               </span>
@@ -1606,13 +1642,13 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                                     },
                                   ])
                                 }
-                                className="text-[11px] font-semibold text-orange-600 hover:text-orange-700 cursor-pointer"
+                                className="px-2.5 py-1 rounded-lg bg-orange-50 border border-orange-200 text-[11px] font-semibold text-orange-600 hover:bg-orange-100 cursor-pointer shrink-0"
                               >
                                 + Add Method
                               </button>
                             </div>
 
-                            <div className="space-y-2">
+                            <div className="space-y-2.5">
                               {splitRows.map((row, idx) => {
                                 const appliedNum = Math.round((Number(row.appliedAmount) || 0) * 100) / 100;
                                 const tenderedNum = Math.round((Number(row.tenderedAmount) || 0) * 100) / 100;
@@ -1620,59 +1656,32 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                                   row.paymentMethod === 'CASH' && tenderedNum > appliedNum
                                     ? Math.round((tenderedNum - appliedNum) * 100) / 100
                                     : 0;
+                                const rowAccounts = accounts.filter((a) =>
+                                  paymentAccountMockService.isAccountCompatibleWithMethod(a, row.paymentMethod)
+                                );
+                                const MethodIcon =
+                                  row.paymentMethod === 'CASH'
+                                    ? Banknote
+                                    : row.paymentMethod === 'JAZZCASH' || row.paymentMethod === 'EASYPAISA'
+                                      ? Smartphone
+                                      : row.paymentMethod === 'BANK'
+                                        ? Building2
+                                        : Wallet;
 
                                 return (
                                   <div
                                     key={row.id}
-                                    className="p-2.5 bg-white rounded-xl border border-slate-200 space-y-2"
+                                    className="p-3.5 bg-white rounded-xl border border-slate-200/90 shadow-2xs space-y-3"
                                   >
-                                    <div className="flex items-center justify-between gap-2">
-                                      <select
-                                        value={row.paymentMethod}
-                                        onChange={(e) => {
-                                          const m = e.target.value as SalesPaymentMethod;
-                                          setSplitRows((prev) =>
-                                            prev.map((item) =>
-                                              item.id === row.id
-                                                ? {
-                                                    ...item,
-                                                    paymentMethod: m,
-                                                    paymentAccountId: resolveAccountForMethod(m),
-                                                  }
-                                                : item
-                                            )
-                                          );
-                                        }}
-                                        className="h-8 px-2 text-[11px] font-semibold bg-slate-50 border border-slate-200 rounded-lg"
-                                      >
-                                        <option value="CASH">Cash</option>
-                                        <option value="JAZZCASH">JazzCash</option>
-                                        <option value="EASYPAISA">Easypaisa</option>
-                                        <option value="BANK">Bank</option>
-                                        <option value="ONLINE_ACCOUNT">Online Account</option>
-                                        <option value="OTHER">Other</option>
-                                      </select>
-
-                                      <select
-                                        value={row.paymentAccountId}
-                                        onChange={(e) => {
-                                          const accId = e.target.value;
-                                          setSplitRows((prev) =>
-                                            prev.map((item) =>
-                                              item.id === row.id
-                                                ? { ...item, paymentAccountId: accId }
-                                                : item
-                                            )
-                                          );
-                                        }}
-                                        className="flex-1 h-8 px-2 text-[11px] font-medium bg-slate-50 border border-slate-200 rounded-lg truncate"
-                                      >
-                                        {accounts.map((a) => (
-                                          <option key={a.id} value={a.id}>
-                                            {a.name}
-                                          </option>
-                                        ))}
-                                      </select>
+                                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <div className="p-1.5 rounded-lg bg-orange-50 text-orange-600 shrink-0">
+                                          <MethodIcon className="h-3.5 w-3.5" />
+                                        </div>
+                                        <span className="text-xs font-semibold text-slate-800 truncate">
+                                          Payment Method #{idx + 1}
+                                        </span>
+                                      </div>
 
                                       {splitRows.length > 2 && (
                                         <button
@@ -1680,7 +1689,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                                           onClick={() =>
                                             setSplitRows((prev) => prev.filter((_, i) => i !== idx))
                                           }
-                                          className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer shrink-0"
                                           title="Remove payment row"
                                         >
                                           <X className="h-3.5 w-3.5" />
@@ -1688,53 +1697,131 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                                       )}
                                     </div>
 
-                                    <div className="grid grid-cols-2 gap-2">
-                                      <Input
-                                        type="number"
-                                        min="0"
-                                        step="0.01"
-                                        placeholder="Applied Amount (Rs)"
-                                        value={row.appliedAmount}
-                                        onChange={(e) => {
-                                          const val = e.target.value;
-                                          setSplitRows((prev) =>
-                                            prev.map((item) =>
-                                              item.id === row.id
-                                                ? { ...item, appliedAmount: val }
-                                                : item
-                                            )
-                                          );
-                                        }}
-                                        className="h-8 text-xs font-semibold tabular-nums"
-                                      />
-                                      {row.paymentMethod === 'CASH' ? (
+                                    <div className="grid grid-cols-1 gap-2.5">
+                                      <div>
+                                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                                          Payment Method
+                                        </label>
+                                        <select
+                                          value={row.paymentMethod}
+                                          onChange={(e) => {
+                                            const m = e.target.value as SalesPaymentMethod;
+                                            setSplitRows((prev) =>
+                                              prev.map((item) =>
+                                                item.id === row.id
+                                                  ? {
+                                                      ...item,
+                                                      paymentMethod: m,
+                                                      paymentAccountId: resolveAccountForMethod(m),
+                                                    }
+                                                  : item
+                                              )
+                                            );
+                                          }}
+                                          className="w-full h-10 px-3 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-orange-500"
+                                        >
+                                          <option value="CASH">Cash</option>
+                                          <option value="JAZZCASH">JazzCash</option>
+                                          <option value="EASYPAISA">Easypaisa</option>
+                                          <option value="BANK">Bank</option>
+                                          <option value="ONLINE_ACCOUNT">Online Account</option>
+                                          <option value="OTHER">Other</option>
+                                        </select>
+                                      </div>
+
+                                      <div>
+                                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                                          Receiving Account
+                                        </label>
+                                        <select
+                                          value={row.paymentAccountId}
+                                          onChange={(e) => {
+                                            const accId = e.target.value;
+                                            setSplitRows((prev) =>
+                                              prev.map((item) =>
+                                                item.id === row.id
+                                                  ? { ...item, paymentAccountId: accId }
+                                                  : item
+                                              )
+                                            );
+                                          }}
+                                          className="w-full h-10 px-3 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg truncate focus:outline-none focus:border-orange-500"
+                                        >
+                                          {rowAccounts.length === 0 ? (
+                                            <option value="">
+                                              No authorized {row.paymentMethod} account available
+                                            </option>
+                                          ) : (
+                                            rowAccounts.map((a) => (
+                                              <option key={a.id} value={a.id}>
+                                                {a.name}
+                                              </option>
+                                            ))
+                                          )}
+                                        </select>
+                                      </div>
+                                    </div>
+
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                      <div>
+                                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                                          Applied Amount (Rs)
+                                        </label>
                                         <Input
                                           type="number"
                                           min="0"
                                           step="0.01"
-                                          placeholder="Tendered (Optional)"
-                                          value={row.tenderedAmount}
+                                          placeholder="0.00"
+                                          value={row.appliedAmount}
                                           onChange={(e) => {
                                             const val = e.target.value;
                                             setSplitRows((prev) =>
                                               prev.map((item) =>
                                                 item.id === row.id
-                                                  ? { ...item, tenderedAmount: val }
+                                                  ? { ...item, appliedAmount: val }
                                                   : item
                                               )
                                             );
                                           }}
-                                          className="h-8 text-xs font-medium tabular-nums"
+                                          className="h-10 text-xs font-semibold tabular-nums"
                                         />
+                                      </div>
+
+                                      {row.paymentMethod === 'CASH' ? (
+                                        <div>
+                                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                                            Cash Tendered (Rs)
+                                          </label>
+                                          <Input
+                                            type="number"
+                                            min="0"
+                                            step="0.01"
+                                            placeholder="Optional"
+                                            value={row.tenderedAmount}
+                                            onChange={(e) => {
+                                              const val = e.target.value;
+                                              setSplitRows((prev) =>
+                                                prev.map((item) =>
+                                                  item.id === row.id
+                                                    ? { ...item, tenderedAmount: val }
+                                                    : item
+                                                )
+                                              );
+                                            }}
+                                            className="h-10 text-xs font-medium tabular-nums"
+                                          />
+                                        </div>
                                       ) : (
-                                        <div className="h-8 px-2 rounded-lg bg-slate-50 border border-slate-100 flex items-center text-[10px] text-slate-500">
-                                          Exact digital transfer
+                                        <div className="flex flex-col justify-end">
+                                          <div className="h-10 px-3 rounded-lg bg-slate-50 border border-slate-200/80 flex items-center text-[11px] text-slate-500">
+                                            Exact digital transfer
+                                          </div>
                                         </div>
                                       )}
                                     </div>
 
                                     {rowChange > 0 && (
-                                      <div className="flex justify-between text-[10px] font-semibold text-emerald-700 tabular-nums">
+                                      <div className="flex justify-between items-center pt-1 text-[11px] font-semibold text-emerald-700 tabular-nums">
                                         <span>Cash Change Return:</span>
                                         <span>Rs {rowChange.toLocaleString()}</span>
                                       </div>
@@ -1744,21 +1831,37 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                               })}
                             </div>
 
-                            <div className="flex items-center justify-between pt-1 border-t border-slate-200 text-[11px] font-semibold tabular-nums">
-                              <span className="text-slate-600">
-                                Allocated: Rs {allocatedNow.toLocaleString()} / Target: Rs {targetNow.toLocaleString()}
-                              </span>
-                              <span
-                                className={
-                                  allocatedNow === targetNow ? 'text-emerald-700' : 'text-amber-700'
-                                }
-                              >
-                                {allocatedNow === targetNow
-                                  ? 'Balanced'
-                                  : allocatedNow > targetNow
-                                    ? `Over by Rs ${(allocatedNow - targetNow).toLocaleString()}`
-                                    : `Remaining: Rs ${(targetNow - allocatedNow).toLocaleString()}`}
-                              </span>
+                            <div className="p-3 rounded-xl bg-white border border-slate-200 space-y-1.5 text-xs tabular-nums">
+                              <div className="flex items-center justify-between text-slate-600">
+                                <span>Target Amount</span>
+                                <span className="font-semibold text-slate-900">
+                                  Rs {targetNow.toLocaleString()}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between text-slate-600">
+                                <span>Total Allocated</span>
+                                <span className="font-semibold text-slate-900">
+                                  Rs {allocatedNow.toLocaleString()}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between pt-1.5 border-t border-slate-100 font-semibold">
+                                <span className="text-slate-700">Remaining Amount</span>
+                                <span
+                                  className={
+                                    allocatedNow === targetNow
+                                      ? 'text-emerald-700'
+                                      : allocatedNow > targetNow
+                                        ? 'text-rose-600'
+                                        : 'text-amber-700'
+                                  }
+                                >
+                                  {allocatedNow === targetNow
+                                    ? 'Rs 0 (Balanced)'
+                                    : allocatedNow > targetNow
+                                      ? `Over by Rs ${(allocatedNow - targetNow).toLocaleString()}`
+                                      : `Rs ${(targetNow - allocatedNow).toLocaleString()}`}
+                                </span>
+                              </div>
                             </div>
                           </div>
                         );

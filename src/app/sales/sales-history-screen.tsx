@@ -23,7 +23,7 @@ import { cn } from '../../utils/cn';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
 import { SalesInvoice, Customer } from '../../types/sales';
-import { salesMockService } from '../../services/sales/salesMockService';
+import { salesMockService, getCanonicalInvoicePaymentMethod } from '../../services/sales/salesMockService';
 import { salesReturnMockService } from '../../services/sales/salesReturnMockService';
 import { salesReversalMockService } from '../../services/sales/salesReversalMockService';
 import { customerMockService } from '../../services/customer/customerMockService';
@@ -318,10 +318,16 @@ export const SalesHistoryScreen: React.FC = () => {
           </div>
 
           {filteredInvoices.length > 0 ? (
-            <div className="bg-white rounded-xl border border-slate-200/90 shadow-2xs divide-y divide-slate-100 overflow-hidden">
+            <div className="space-y-2.5">
               {filteredInvoices.map((inv) => {
                 const totalItemsCount = inv.lines.reduce((s, l) => s + l.quantity, 0);
                 const hasImeis = inv.lines.some((l) => l.imeis && l.imeis.length > 0);
+                const accountNames = Array.from(
+                  new Set(inv.payments.map((p) => p.paymentAccountName).filter(Boolean))
+                );
+                const paymentSummary =
+                  accountNames.length > 0 ? accountNames.join(' + ') : 'Credit / Unpaid';
+                const methodSummary = getCanonicalInvoicePaymentMethod(inv);
 
                 return (
                   <div
@@ -331,72 +337,96 @@ export const SalesHistoryScreen: React.FC = () => {
                         window.location.hash = `#/sales/invoices/${encodeURIComponent(inv.id)}`;
                       }
                     }}
-                    className="p-3.5 flex items-center justify-between hover:bg-slate-50 active:bg-slate-100 transition-colors cursor-pointer select-none"
+                    className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs hover:bg-slate-50/70 active:bg-slate-100 transition-colors cursor-pointer select-none space-y-2.5"
                   >
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      <div className="p-2 rounded-xl border border-orange-100 bg-orange-50 text-orange-600 shadow-2xs shrink-0 mt-0.5">
-                        <ShoppingCart className="h-4 w-4" />
+                    {/* Row 1: Invoice # + Status | Grand Total + Due */}
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                        <div className="p-2 rounded-xl border border-orange-100 bg-orange-50 text-orange-600 shadow-2xs shrink-0">
+                          <ShoppingCart className="h-4 w-4" />
+                        </div>
+
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-xs font-semibold text-slate-900 font-mono">
+                              {inv.invoiceNo}
+                            </span>
+                            {getStatusBadge(inv)}
+                          </div>
+
+                          <div className="mt-1 text-xs text-slate-700 font-medium flex items-center gap-1 min-w-0">
+                            <User className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                            <span className="truncate">{inv.customerName}</span>
+                            {inv.customerMobile && (
+                              <span className="text-[11px] text-slate-400 font-mono shrink-0">
+                                ({inv.customerMobile})
+                              </span>
+                            )}
+                          </div>
+                        </div>
                       </div>
 
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-xs font-semibold text-slate-900 font-mono">
-                            {inv.invoiceNo}
-                          </span>
-                          {getStatusBadge(inv)}
-                        </div>
-
-                        <div className="mt-1 text-[11px] text-slate-700 font-medium truncate flex items-center gap-1">
-                          <User className="h-3 w-3 text-slate-400 shrink-0" />
-                          <span className="truncate">{inv.customerName}</span>
-                          {inv.customerMobile && (
-                            <span className="text-slate-400 font-mono">
-                              ({inv.customerMobile})
+                      <div className="text-right shrink-0 flex items-center gap-1.5">
+                        <div>
+                          <CurrencyText
+                            amount={inv.grandTotal}
+                            size="md"
+                            className={cn(
+                              'font-semibold block',
+                              inv.status === 'REVERSED' ? 'line-through text-slate-400' : 'text-slate-900'
+                            )}
+                          />
+                          {inv.outstanding > 0 && inv.status !== 'REVERSED' ? (
+                            <span className="text-[10px] text-amber-700 block font-semibold tabular-nums">
+                              Due: Rs {inv.outstanding.toLocaleString()}
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-slate-400 block font-medium">
+                              {methodSummary}
                             </span>
                           )}
                         </div>
-
-                        <p className="text-[10px] text-slate-400 mt-0.5 truncate">
-                          {totalItemsCount} {totalItemsCount === 1 ? 'item' : 'items'} ·{' '}
-                          {inv.lines.map((l) => l.productName).join(', ')}
-                        </p>
-
-                        <div className="mt-1 flex items-center gap-2 text-[10px] text-slate-400 font-mono">
-                          <span>{new Date(inv.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                          <span>·</span>
-                          <span className="font-sans">{inv.createdByName || 'Sales Operator'}</span>
-                          <span>·</span>
-                          <span>{inv.payments.map((p) => p.paymentAccountName).join(', ')}</span>
-                          {hasImeis && (
-                            <span className="inline-flex items-center gap-0.5 text-slate-600 font-sans font-semibold">
-                              <Smartphone className="h-2.5 w-2.5" /> IMEI
-                            </span>
-                          )}
-                        </div>
+                        <ChevronRight className="h-4 w-4 text-slate-300 shrink-0" />
                       </div>
                     </div>
 
-                    <div className="text-right shrink-0 flex items-center gap-2 pl-2">
-                      <div>
-                        <CurrencyText
-                          amount={inv.grandTotal}
-                          size="md"
-                          className={cn(
-                            'font-semibold block',
-                            inv.status === 'REVERSED' ? 'line-through text-slate-400' : 'text-slate-900'
-                          )}
-                        />
-                        {inv.outstanding > 0 && inv.status !== 'REVERSED' ? (
-                          <span className="text-[10px] text-amber-700 block font-semibold tabular-nums">
-                            Due: Rs {inv.outstanding.toLocaleString()}
-                          </span>
-                        ) : (
-                          <span className="text-[10px] text-slate-400 block font-medium">
-                            {inv.payments[0]?.paymentMethod || 'CASH'}
-                          </span>
-                        )}
+                    {/* Row 2: Products & IMEI indicator */}
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                      <p className="truncate min-w-0 flex-1">
+                        <span className="font-semibold text-slate-700">
+                          {totalItemsCount} {totalItemsCount === 1 ? 'unit' : 'units'}
+                        </span>
+                        {' · '}
+                        {inv.lines.map((l) => l.productName).join(', ')}
+                      </p>
+                      {hasImeis && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold shrink-0">
+                          <Smartphone className="h-3 w-3" /> IMEI
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Row 3: Salesperson, Date/Time & Receiving Account(s) */}
+                    <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                      <div className="flex items-center gap-1.5 whitespace-nowrap">
+                        <span className="font-medium text-slate-700">
+                          {inv.createdByName || 'Sales Operator'}
+                        </span>
+                        <span className="text-slate-300">•</span>
+                        <span className="font-mono text-[10px] text-slate-400">
+                          {new Date(inv.createdAt).toLocaleDateString([], {
+                            month: 'short',
+                            day: 'numeric',
+                          })}{' '}
+                          {new Date(inv.createdAt).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
                       </div>
-                      <ChevronRight className="h-4 w-4 text-slate-300" />
+                      <span className="text-[11px] font-medium text-slate-600 truncate max-w-full">
+                        {paymentSummary}
+                      </span>
                     </div>
                   </div>
                 );

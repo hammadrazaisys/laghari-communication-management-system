@@ -30,7 +30,7 @@ export const SalesShiftClosePage: React.FC<SalesShiftClosePageProps> = ({
   );
 
   const [actualCashInput, setActualCashInput] = useState<string>(() =>
-    activeShift ? activeShift.expectedBalances.cash.toString() : ''
+    activeShift ? shiftMockService.getShiftExpectedCashBreakdown(activeShift.id).expectedCash.toString() : ''
   );
   const [actualJazzCashInput, setActualJazzCashInput] = useState<string>(() =>
     activeShift ? activeShift.expectedBalances.jazzCash.toString() : ''
@@ -54,7 +54,8 @@ export const SalesShiftClosePage: React.FC<SalesShiftClosePageProps> = ({
     const actEp = Number(actualEasyPaisaInput) || 0;
     const actLoad = Number(actualLoadWalletInput) || 0;
 
-    const cashVar = actCash - activeShift.expectedBalances.cash;
+    const expectedCash = shiftMockService.getShiftExpectedCashBreakdown(activeShift.id).expectedCash;
+    const cashVar = actCash - expectedCash;
     const jcVar = actJc - activeShift.expectedBalances.jazzCash;
     const epVar = actEp - activeShift.expectedBalances.easyPaisa;
     const loadVar = actLoad - activeShift.expectedBalances.loadWallet;
@@ -170,7 +171,7 @@ export const SalesShiftClosePage: React.FC<SalesShiftClosePageProps> = ({
             <span className="text-[11px] text-slate-500 font-normal">
               Expected:{' '}
               <strong className="text-slate-900 font-mono">
-                Rs {activeShift.expectedBalances.cash.toLocaleString()}
+                Rs {shiftMockService.getShiftExpectedCashBreakdown(activeShift.id).expectedCash.toLocaleString()}
               </strong>
             </span>
           </div>

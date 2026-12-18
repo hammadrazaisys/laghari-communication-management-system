@@ -111,7 +111,7 @@ export const MoneyServiceWorkflowModal: React.FC<MoneyServiceWorkflowModalProps>
       setDirection(
         type === 'CASH_OUT'
           ? 'INBOUND'
-          : type === 'SERVICE_TRANSFER' || type === 'OTHER_SERVICE'
+          : type === 'SERVICE_TRANSFER'
           ? 'ACCOUNT_TO_ACCOUNT'
           : 'OUTBOUND'
       );
@@ -158,8 +158,13 @@ export const MoneyServiceWorkflowModal: React.FC<MoneyServiceWorkflowModalProps>
   }, [branchAccounts]);
 
   const cashTillAccount = useMemo(() => {
-    return branchAccounts.find((a) => a.type === 'PHYSICAL_CASH' && a.status === 'ACTIVE');
-  }, [branchAccounts]);
+    return paymentAccountMockService.getAuthorizedPosAccounts(
+      session?.user.id || '',
+      session?.user.role,
+      branchId,
+      'CASH'
+    )[0];
+  }, [session?.user.id, session?.user.role, branchId, branchAccounts]);
 
   // Set default accounts if unset
   useEffect(() => {

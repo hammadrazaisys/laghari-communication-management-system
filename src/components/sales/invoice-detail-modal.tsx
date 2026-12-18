@@ -414,9 +414,9 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({
                     window.location.hash = `${prefix}/collect?invoiceId=${encodeURIComponent(liveInvoice.id)}`;
                   }
                 }}
-                className="w-full h-11 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                className="w-full min-h-[44px] h-11 px-4 rounded-xl text-xs font-semibold bg-orange-500 hover:bg-orange-600 text-white flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer shadow-xs"
               >
-                <Wallet className="h-4 w-4" />
+                <Wallet className="h-4 w-4 shrink-0" />
                 <span>Collect Payment (Rs {liveOutstanding.toLocaleString()} Due)</span>
               </Button>
             )}
@@ -428,9 +428,9 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({
                 setReprintPayment(null);
                 setReceiptOpen(true);
               }}
-              className="w-full h-11 text-xs font-semibold border-slate-300 bg-white text-slate-800 hover:bg-slate-50 flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
+              className="w-full min-h-[44px] h-11 px-4 rounded-xl text-xs font-semibold border-orange-300 bg-white text-orange-600 hover:bg-orange-50 flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer shadow-2xs"
             >
-              <Printer className="h-4 w-4" />
+              <Printer className="h-4 w-4 shrink-0" />
               <span>View / Reprint Receipt</span>
             </Button>
 
@@ -443,13 +443,14 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({
                   onInitiateReturn(liveInvoice);
                 }}
                 data-testid="btn-void-sale"
-                className="w-full h-11 text-xs font-semibold text-rose-700 border-rose-200 hover:bg-rose-50 flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
+                className="w-full min-h-[44px] h-11 px-4 rounded-xl text-xs font-semibold text-rose-600 border-rose-300 bg-white hover:bg-rose-50 flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer shadow-2xs"
               >
-                <RotateCcw className="h-4 w-4" />
+                <RotateCcw className="h-4 w-4 shrink-0" />
                 <span>Void Sale</span>
               </Button>
             )}
           </div>
+          <div className="pb-16" />
         </div>
 
         {/* RECEIPT MODAL (Focused 80mm Print Preview Exception) */}

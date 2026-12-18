@@ -169,9 +169,34 @@ function normalizePaymentMethod(raw?: string, fallbackAccountType?: string): Sal
   return 'OTHER';
 }
 
+export function getCanonicalInvoicePaymentMethod(invoice: {
+  payments?: Array<{ paymentMethod?: string; status?: string; isReversed?: boolean }>;
+  status?: string;
+}): string {
+  const validPayments = (invoice.payments || []).filter(
+    (p) =>
+      !p.isReversed &&
+      p.status !== 'REVERSED' &&
+      p.status !== 'VOIDED' &&
+      p.paymentMethod &&
+      p.paymentMethod.toUpperCase() !== 'SPLIT'
+  );
+  if (validPayments.length === 0) {
+    return 'CREDIT';
+  }
+  const distinctMethods = Array.from(
+    new Set(validPayments.map((p) => (p.paymentMethod || '').toUpperCase()))
+  );
+  if (distinctMethods.length === 1) {
+    return distinctMethods[0];
+  }
+  return 'SPLIT';
+}
+
 function validateAndNormalizeAllocation(
   pmt: PostSalePaymentInput | PaymentAllocation,
-  targetBranchId: string
+  targetBranchId: string,
+  actorUser?: { id: string; role?: string }
 ) {
   const accountId = pmt.paymentAccountId || (pmt as PostSalePaymentInput).accountId || '';
   if (!accountId) {
@@ -192,6 +217,25 @@ function validateAndNormalizeAllocation(
   if (acc.branchId !== targetBranchId) {
     throw new Error(
       `Cross-branch payment blocked: account "${acc.name}" belongs to branch ${acc.branchId}, not ${targetBranchId}.`
+    );
+  }
+  if (actorUser?.id) {
+    const authCheck = paymentAccountMockService.isUserAuthorizedForPosAccount(
+      acc,
+      actorUser.id,
+      actorUser.role,
+      targetBranchId
+    );
+    if (!authCheck.authorized) {
+      throw new Error(authCheck.reason || `Not authorized to use payment account "${acc.name}".`);
+    }
+  }
+  if (
+    pmt.paymentMethod &&
+    !paymentAccountMockService.isAccountCompatibleWithMethod(acc, pmt.paymentMethod)
+  ) {
+    throw new Error(
+      `Incompatible payment account "${acc.name}" (${acc.type}) for payment method ${pmt.paymentMethod}.`
     );
   }
 
@@ -646,7 +690,7 @@ class SalesMockService {
 
     // 3. Pre-validate all Payment allocations & Payment Accounts (before any state mutation)
     const normalizedPayments = rawPayments.map((pmt) =>
-      validateAndNormalizeAllocation(pmt, branchId)
+      validateAndNormalizeAllocation(pmt, branchId, params.user || authorUser)
     );
 
     // 4. Pre-validate cumulative stock per SKU and unique devices BEFORE previewing FIFO or mutating state
@@ -899,6 +943,7 @@ class SalesMockService {
         id: paymentId,
         paymentId,
         receiptNo,
+        paymentSource: 'INITIAL_CHECKOUT',
         invoiceId,
         invoiceNo,
         customerId: customer?.id,
@@ -1078,7 +1123,8 @@ class SalesMockService {
         reference: params.reference,
         notes: params.notes,
       },
-      invoice.branchId
+      invoice.branchId,
+      actorUser
     );
     const { acc, method, appliedAmount, tenderedAmount, changeAmount } = normalizedAlloc;
     if (appliedAmount > currentOutstanding) {
@@ -1147,6 +1193,7 @@ class SalesMockService {
       id: paymentId,
       paymentId,
       receiptNo,
+      paymentSource: 'LATER_COLLECTION',
       invoiceId: invoice.id,
       invoiceNo: invoice.invoiceNo,
       customerId: invoice.customerId,
@@ -1306,7 +1353,8 @@ class SalesMockService {
         reference: params.reference,
         notes: params.notes,
       },
-      branchId
+      branchId,
+      actorUser
     );
 
     const plan = this.previewTotalBalanceAllocation(customerId, branchId, totalPaid);
