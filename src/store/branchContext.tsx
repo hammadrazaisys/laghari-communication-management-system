@@ -32,6 +32,16 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return unsubscribe;
   }, []);
 
+  useEffect(() => {
+    if (!session) {
+      branchMockService.clearCache();
+      return;
+    }
+    branchMockService.refreshBranches().catch(() => {
+      // Branch list remains empty until backend is reachable; never substitute mock branches
+    });
+  }, [session?.user?.id]);
+
   const isSuperAdmin = session?.user.role === 'SUPER_ADMIN';
   const assignedBranchId = session?.assignedBranch;
 

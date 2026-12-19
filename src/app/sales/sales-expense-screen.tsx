@@ -14,6 +14,10 @@ import { cn } from '../../utils/cn';
 import { CurrencyText } from '../../components/ui/currency-text';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
+import { expenseApiService } from '../../services/expense/expenseApiService';
+import { accountApiService } from '../../services/account/accountApiService';
+import { mapApiPaymentAccount } from '../../services/api/domainMappers';
+import { salesApiService } from '../../services/sales/salesApiService';
 import { shiftMockService, ShiftRecord } from '../../services/shift/shiftMockService';
 import {
   expenseCategoryMockService,
@@ -83,6 +87,69 @@ export const SalesExpenseScreen: React.FC<SalesExpenseScreenProps> = ({
   const [formError, setFormError] = useState<string | null>(null);
   const [successReceipt, setSuccessReceipt] = useState<ExpenseRecord | null>(null);
   const [detailModalExpense, setDetailModalExpense] = useState<ExpenseRecord | null>(null);
+
+  useEffect(() => {
+    if (!branchId) return;
+    Promise.all([
+      salesApiService.getActiveShift(branchId),
+      expenseApiService.listCategories(branchId),
+      expenseApiService.listExpenses(branchId),
+      accountApiService.listAccounts(branchId),
+    ])
+      .then(([shiftRes, catRes, expRes, accRes]) => {
+        if (shiftRes?.shift) {
+          setActiveShift({
+            id: shiftRes.shift.id,
+            userId: shiftRes.shift.userId,
+            branchId: shiftRes.shift.branchId,
+            counterName: shiftRes.shift.counterName,
+            openingCash: Number(shiftRes.shift.openingCash || 0),
+            status: shiftRes.shift.status,
+            openedAt: shiftRes.shift.openedAt,
+          } as any);
+        }
+        if (catRes?.categories) {
+          const mappedCats = catRes.categories.map((c: any) => ({
+            id: c.id,
+            name: c.name,
+            description: c.description || '',
+            status: c.status || 'ACTIVE',
+          }));
+          setCategories(mappedCats as any);
+          if (mappedCats.length > 0) setSelectedCategoryId(mappedCats[0].id);
+        }
+        if (expRes?.expenses) {
+          setExpenses(
+            expRes.expenses.map((e: any) => ({
+              id: e.id,
+              expenseNumber: e.expenseNo || e.id,
+              categoryId: e.categoryId,
+              categoryName: e.category?.name || 'Expense',
+              amount: Number(e.amount || 0),
+              expenseDate: e.expenseDate || e.createdAt,
+              description: e.description || '',
+              paymentMethod: e.paymentMethod || 'CASH',
+              paymentAccountId: e.paymentAccountId,
+              branchId: e.branchId,
+              shiftId: e.shiftId || undefined,
+              userId: e.userId,
+              status: e.status || 'POSTED',
+              createdAt: e.createdAt || new Date().toISOString(),
+            })) as any
+          );
+        }
+        if (accRes?.accounts) {
+          setUserAccounts(
+            accRes.accounts
+              .filter((a) => a.status === 'ACTIVE' && a.type !== 'LOAD_WALLET' && (a.assignedUserIds || []).includes(userId))
+              .map((a) => mapApiPaymentAccount(a))
+          );
+        }
+      })
+      .catch(() => {
+        // Never substitute fake expense data on API failure
+      });
+  }, [branchId, userId]);
   const [historySearch, setHistorySearch] = useState('');
 
   useEffect(() => {

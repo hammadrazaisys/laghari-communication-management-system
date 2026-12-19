@@ -254,7 +254,9 @@ export const AppRouter: React.FC = () => {
     const handleSplashComplete = () => {
         setSplashFinished(true);
         const activeUser = session?.user || authService.getStoredSession()?.user;
-        if (activeUser) {
+        const current = window.location.hash || '#/';
+        const isRootOrLogin = current === '' || current === '#' || current === '#/' || current === '#/login';
+        if (activeUser && isRootOrLogin) {
             const targetRoute = getDefaultRouteForUser(activeUser);
             window.location.hash = targetRoute;
             if (activeUser.role === 'SALES') {

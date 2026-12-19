@@ -57,6 +57,7 @@ export const BranchesScreen: React.FC = () => {
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
 
   useEffect(() => {
+    branchMockService.refreshBranches().catch(() => {});
     const unsubscribe = branchMockService.subscribe(() => {
       setBranches(branchMockService.getBranches());
     });
@@ -120,12 +121,12 @@ export const BranchesScreen: React.FC = () => {
     setViewMode('edit');
   };
 
-  const handleSaveForm = (e: React.FormEvent) => {
+  const handleSaveForm = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
 
     if (viewMode === 'add') {
-      const res = branchMockService.addBranch(formData);
+      const res = await branchMockService.addBranchAsync(formData);
       if (!res.success) {
         setFormError(res.error || 'Failed to create branch.');
         return;
@@ -133,7 +134,7 @@ export const BranchesScreen: React.FC = () => {
       setSelectedBranchId(res.branch?.id || null);
       setViewMode('detail');
     } else if (viewMode === 'edit' && selectedBranchId) {
-      const res = branchMockService.updateBranch(selectedBranchId, formData);
+      const res = await branchMockService.updateBranchAsync(selectedBranchId, formData);
       if (!res.success) {
         setFormError(res.error || 'Failed to update branch.');
         return;
@@ -142,17 +143,11 @@ export const BranchesScreen: React.FC = () => {
     }
   };
 
-  const handleToggleStatus = (id: string, currentStatus: 'ACTIVE' | 'INACTIVE') => {
-    if (currentStatus === 'ACTIVE') {
-      const res = branchMockService.deactivateBranch(id);
-      if (!res.success) {
-        toast.error(res.error || 'Failed to deactivate branch.');
-      }
-    } else {
-      const res = branchMockService.reactivateBranch(id);
-      if (!res.success) {
-        toast.error(res.error || 'Failed to reactivate branch.');
-      }
+  const handleToggleStatus = async (id: string, currentStatus: 'ACTIVE' | 'INACTIVE') => {
+    const nextStatus = currentStatus === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
+    const res = await branchMockService.updateBranchAsync(id, { status: nextStatus });
+    if (!res.success) {
+      toast.error(res.error || `Failed to ${nextStatus === 'INACTIVE' ? 'deactivate' : 'reactivate'} branch.`);
     }
   };
 

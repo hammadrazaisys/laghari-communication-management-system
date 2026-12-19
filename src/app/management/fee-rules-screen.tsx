@@ -1,10 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
-import {
-  feeRuleMockService,
-  FeeRuleFormData,
-} from '../../services/fee/feeRuleMockService';
+import { FeeRuleFormData } from '../../services/fee/feeRuleMockService';
 import { FeeRule, FeeSlabTier, calculateServiceFee } from '../../utils/financial';
 import { StatusBadge } from '../../components/ui/status-badge';
 import { CurrencyText } from '../../components/ui/currency-text';
@@ -28,6 +25,7 @@ import {
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
 import { useToast } from '../../components/ui/toast';
+import { moneyServicesApiService } from '../../services/moneyService/moneyServicesApiService';
 
 export const FeeRulesScreen: React.FC = () => {
   const { session } = useAuth();
@@ -35,9 +33,10 @@ export const FeeRulesScreen: React.FC = () => {
   const { currentBranchId } = useBranch();
   const isSuperAdmin = session?.user.role === 'SUPER_ADMIN';
 
-  const [rules, setRules] = useState<FeeRule[]>(() =>
-    feeRuleMockService.getFeeRules(isSuperAdmin ? currentBranchId : session?.assignedBranch || '')
-  );
+  const [rules, setRules] = useState<FeeRule[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [providerFilter, setProviderFilter] = useState<'ALL' | 'JazzCash' | 'Easypaisa' | 'Bank' | 'Other'>('ALL');
@@ -68,14 +67,49 @@ export const FeeRulesScreen: React.FC = () => {
   // Interactive fee simulator state
   const [testAmount, setTestAmount] = useState<number>(10000);
 
+  const mapApiRuleToFeeRule = (r: any): FeeRule => {
+    const providerName = r.providerName || r.provider?.name || 'Other';
+    const chargeMethod = r.feeType === 'FLAT' ? 'FIXED' : (r.feeType || 'FIXED');
+    return {
+      id: r.id,
+      name: r.name || `${providerName} — ${r.serviceType}`,
+      provider: providerName as any,
+      transactionType: r.serviceType,
+      chargeMethod: chargeMethod as any,
+      handlingMode: (r.handlingMode || 'ADD_ON_TOP') as any,
+      fixedFee: Number(r.flatAmount || 0),
+      percentageRate: Number(r.percentage || 0),
+      minFee: Number(r.minFee || 0),
+      maxFee: Number(r.maxFee || 0),
+      slabs: (r.slabs || []).map((s: any, idx: number) => ({
+        id: s.id || String(idx + 1),
+        fromAmount: Number(s.minAmount ?? s.fromAmount ?? 0),
+        toAmount: Number(s.maxAmount ?? s.toAmount ?? 0),
+        fee: Number(s.feeAmount ?? s.fee ?? 0),
+      })),
+      status: r.isActive ? 'ACTIVE' : 'INACTIVE',
+      notes: r.notes || '',
+    };
+  };
+
+  const refreshFromApi = async () => {
+    setIsLoading(true);
+    setLoadError(null);
+    try {
+      const scope = isSuperAdmin ? currentBranchId : session?.assignedBranch || '';
+      const res = await moneyServicesApiService.listFeeRules({ branchId: scope || undefined });
+      setRules((res.feeRules || []).map(mapApiRuleToFeeRule));
+    } catch (err: any) {
+      setRules([]);
+      setLoadError(err?.message || 'Failed to load fee rules from server.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   useEffect(() => {
-    const unsubscribe = feeRuleMockService.subscribe(() => {
-      setRules(
-        feeRuleMockService.getFeeRules(isSuperAdmin ? currentBranchId : session?.assignedBranch || '')
-      );
-    });
-    return unsubscribe;
-  }, [currentBranchId, isSuperAdmin, session]);
+    refreshFromApi();
+  }, [currentBranchId, isSuperAdmin, session?.user.id]);
 
   const filteredRules = useMemo(() => {
     return rules.filter((r) => {
@@ -176,32 +210,57 @@ export const FeeRulesScreen: React.FC = () => {
     });
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
+    setIsSubmitting(true);
 
-    if (viewMode === 'add') {
-      const res = feeRuleMockService.addFeeRule(formData, session?.user);
-      if (!res.success) {
-        setFormError(res.error || 'Failed to create fee rule.');
-        return;
+    const payload = {
+      name: formData.name.trim() || `${formData.provider} — ${formData.transactionType}`,
+      providerName: formData.provider,
+      serviceType: formData.transactionType,
+      feeType: formData.chargeMethod === 'FIXED' ? 'FLAT' : formData.chargeMethod,
+      handlingMode: formData.handlingMode,
+      flatAmount: Number(formData.fixedFee || 0),
+      percentage: Number(formData.percentageRate || 0),
+      minFee: Number(formData.minFee || 0),
+      maxFee: Number(formData.maxFee || 0),
+      notes: formData.notes?.trim() || null,
+      isActive: formData.status === 'ACTIVE',
+      slabs: (formData.slabs || []).map((s) => ({
+        minAmount: Number(s.fromAmount || 0),
+        maxAmount: Number(s.toAmount || 0),
+        feeAmount: Number(s.fee || 0),
+      })),
+    };
+
+    try {
+      if (viewMode === 'add') {
+        await moneyServicesApiService.createFeeRule(payload);
+        toast.success('Fee rule created.');
+      } else if (viewMode === 'edit' && selectedRuleId) {
+        await moneyServicesApiService.updateFeeRule(selectedRuleId, payload);
+        toast.success('Fee rule updated.');
       }
+      await refreshFromApi();
       setViewMode('list');
-    } else if (viewMode === 'edit' && selectedRuleId) {
-      const res = feeRuleMockService.updateFeeRule(selectedRuleId, formData, session?.user);
-      if (!res.success) {
-        setFormError(res.error || 'Failed to update fee rule.');
-        return;
-      }
-      setViewMode('list');
+    } catch (err: any) {
+      setFormError(err?.message || 'Failed to save fee rule.');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
-  const handleToggleStatus = (id: string) => {
+  const handleToggleStatus = async (id: string) => {
     if (!isSuperAdmin) return;
-    const res = feeRuleMockService.toggleRuleStatus(id, session?.user);
-    if (!res.success) {
-      toast.error(res.error || 'Could not change status.');
+    const rule = rules.find((r) => r.id === id);
+    if (!rule) return;
+    try {
+      await moneyServicesApiService.updateFeeRule(id, { isActive: rule.status !== 'ACTIVE' });
+      toast.success(`Fee rule ${rule.status === 'ACTIVE' ? 'deactivated' : 'activated'}.`);
+      await refreshFromApi();
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not change status.');
     }
   };
 
@@ -301,7 +360,22 @@ export const FeeRulesScreen: React.FC = () => {
           </div>
 
           {/* Rules Cards List */}
-          {filteredRules.length === 0 ? (
+          {isLoading ? (
+            <div className="p-8 rounded-xl bg-white border border-slate-200/90 shadow-2xs text-center text-xs text-slate-500">
+              Loading fee rules...
+            </div>
+          ) : loadError ? (
+            <div className="p-6 rounded-xl bg-rose-50 border border-rose-200 text-center space-y-2">
+              <p className="text-xs font-medium text-rose-700">{loadError}</p>
+              <button
+                type="button"
+                onClick={refreshFromApi}
+                className="px-3 py-1.5 rounded-lg bg-white border border-rose-300 text-rose-700 text-xs font-semibold cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
+          ) : filteredRules.length === 0 ? (
             <div className="p-8 rounded-xl bg-white border border-slate-200/90 shadow-2xs text-center flex flex-col items-center justify-center">
               <Percent className="h-8 w-8 text-slate-300 mb-2" />
               <h4 className="text-xs font-semibold text-slate-800">No fee rules found</h4>

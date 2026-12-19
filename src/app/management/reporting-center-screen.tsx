@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
+import { reportApiService } from '../../services/reports/reportApiService';
 import { DateRangeFilter, ReportCategory } from '../../types/reports';
 import { reportDateRangeService } from '../../services/reports/reportDateRangeService';
 import { salesReportService } from '../../services/reports/salesReportService';
@@ -154,6 +155,25 @@ export const ReportingCenterScreen: React.FC<ReportingCenterScreenProps> = ({
   const [cashTab, setCashTab] = useState<'cash-position' | 'accounts' | 'transfers' | 'settlements' | 'user-cash'>(
     initialCategory === 'SHIFTS_SETTLEMENTS' ? 'settlements' : 'cash-position'
   );
+
+  const [apiReportSummary, setApiReportSummary] = useState<any | null>(null);
+
+  useEffect(() => {
+    const scope = isSuperAdmin ? currentBranchId : session?.assignedBranch || '';
+    Promise.all([
+      reportApiService.getProfitAndLoss({ branchId: scope }),
+      reportApiService.getSalesReport({ branchId: scope }),
+      reportApiService.getInventoryReport({ branchId: scope }),
+      reportApiService.getReceivablesAndPayables({ branchId: scope }),
+      reportApiService.getCashFlowReport({ branchId: scope }),
+    ])
+      .then(([pnl, sales, inv, rp, cf]) => {
+        setApiReportSummary({ pnl, sales, inv, rp, cf });
+      })
+      .catch(() => {
+        setApiReportSummary(null);
+      });
+  }, [currentBranchId, isSuperAdmin, session, dateRange]);
 
   useEffect(() => {
     setActiveFamily(normalizeInitialCategory(initialCategory));

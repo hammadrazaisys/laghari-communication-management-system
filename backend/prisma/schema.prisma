@@ -1,0 +1,1133 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  SUPER_ADMIN
+  ADMIN
+  SALES
+}
+
+enum RecordStatus {
+  ACTIVE
+  INACTIVE
+}
+
+model Branch {
+  id        String       @id @default(cuid())
+  code      String       @unique
+  name      String
+  city      String
+  address   String?
+  phone     String?
+  status    RecordStatus @default(ACTIVE)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  users         User[]
+  auditLogs     AuditLog[]
+  branchStocks  BranchStock[]
+  costLayers    FifoCostLayer[]
+  devices       InventoryDevice[]
+  movements     StockMovement[]
+  transfersFrom StockTransfer[]   @relation("TransferFromBranch")
+  transfersTo   StockTransfer[]   @relation("TransferToBranch")
+  stockCounts   StockCountSession[]
+  purchases     Purchase[]
+  supplierPays  SupplierPayment[]
+  purchReturns  PurchaseReturn[]
+  suppLedgers   SupplierLedgerEntry[]
+  payAccounts   PaymentAccount[]
+  accLedgers    AccountLedgerEntry[]
+  accTransfers  AccountTransfer[]
+  customers     Customer[]
+  shifts        Shift[]
+  counters      Counter[]
+  sales         Sale[]
+  custPayments  CustomerPayment[]
+  saleReturns   SaleReturn[]
+  custLedgers   CustomerLedgerEntry[]
+}
+
+model User {
+  id               String       @id @default(cuid())
+  username         String       @unique
+  fullName         String
+  email            String?      @unique
+  phone            String?
+  passwordHash     String
+  role             UserRole
+  status           RecordStatus @default(ACTIVE)
+  assignedBranchId String?
+  assignedBranch   Branch?      @relation(fields: [assignedBranchId], references: [id])
+  permissions      String[]     @default([])
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  sessions  Session[]
+  auditLogs AuditLog[]
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String   @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+}
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  actorUserId String?
+  actorUser   User?    @relation(fields: [actorUserId], references: [id])
+  branchId    String?
+  branch      Branch?  @relation(fields: [branchId], references: [id])
+  action      String
+  entityType  String
+  entityId    String?
+  details     Json?
+  createdAt   DateTime @default(now())
+}
+
+// ==========================================
+// PHASE 2: INVENTORY & STOCK MANAGEMENT
+// ==========================================
+
+enum MovementType {
+  OPENING_IN
+  PURCHASE_IN
+  SALE_OUT
+  SALES_RETURN_IN
+  PURCHASE_RETURN_OUT
+  TRANSFER_OUT
+  TRANSFER_IN
+  ADJUSTMENT_IN
+  ADJUSTMENT_OUT
+}
+
+enum DeviceStatus {
+  AVAILABLE
+  SOLD
+  IN_TRANSIT
+  RETURNED_TO_SUPPLIER
+  DAMAGED
+}
+
+enum TransferStatus {
+  DISPATCHED
+  RECEIVED
+  CANCELLED
+}
+
+model Category {
+  id        String       @id @default(cuid())
+  name      String       @unique
+  status    RecordStatus @default(ACTIVE)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+  products  Product[]
+}
+
+model Brand {
+  id        String       @id @default(cuid())
+  name      String       @unique
+  status    RecordStatus @default(ACTIVE)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+  products  Product[]
+}
+
+model Unit {
+  id        String       @id @default(cuid())
+  name      String       @unique
+  shortName String
+  status    RecordStatus @default(ACTIVE)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+  products  Product[]
+}
+
+model Product {
+  id                  String       @id @default(cuid())
+  sku                 String       @unique
+  barcode             String?      @unique
+  name                String
+  productType         String       @default("ACCESSORY")
+  categoryId          String
+  category            Category     @relation(fields: [categoryId], references: [id])
+  brandId             String
+  brand               Brand        @relation(fields: [brandId], references: [id])
+  unitId              String
+  unit                Unit         @relation(fields: [unitId], references: [id])
+  defaultPurchaseCost Float        @default(0)
+  defaultSellingPrice Float        @default(0)
+  reorderLevel        Int          @default(5)
+  imeiTracked         Boolean      @default(false)
+  status              RecordStatus @default(ACTIVE)
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
+
+  branchStocks BranchStock[]
+  costLayers   FifoCostLayer[]
+  devices      InventoryDevice[]
+  movements    StockMovement[]
+  transfers    StockTransfer[]
+  stockCounts  StockCountSession[]
+  purchLines   PurchaseLine[]
+  returnLines  PurchaseReturnLine[]
+  saleLines    SaleLine[]
+  saleRetLines SaleReturnLine[]
+}
+
+model BranchStock {
+  id        String   @id @default(cuid())
+  branchId  String
+  branch    Branch   @relation(fields: [branchId], references: [id])
+  productId String
+  product   Product  @relation(fields: [productId], references: [id])
+  quantity  Int      @default(0)
+  updatedAt DateTime @updatedAt
+
+  @@unique([branchId, productId])
+}
+
+model FifoCostLayer {
+  id              String   @id @default(cuid())
+  branchId        String
+  branch          Branch   @relation(fields: [branchId], references: [id])
+  productId       String
+  product         Product  @relation(fields: [productId], references: [id])
+  initialQty      Int
+  remainingQty    Int
+  unitCost        Float
+  sourceType      String
+  sourceReference String
+  createdAt       DateTime @default(now())
+}
+
+model InventoryDevice {
+  id              String       @id @default(cuid())
+  productId       String
+  product         Product      @relation(fields: [productId], references: [id])
+  branchId        String
+  branch          Branch       @relation(fields: [branchId], references: [id])
+  imei1           String       @unique
+  imei2           String?
+  serialNumber    String?
+  condition       String       @default("NEW")
+  acquisitionCost Float
+  stockStatus     DeviceStatus @default(AVAILABLE)
+  sourceReference String
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+}
+
+model StockMovement {
+  id              String       @id @default(cuid())
+  branchId        String
+  branch          Branch       @relation(fields: [branchId], references: [id])
+  productId       String
+  product         Product      @relation(fields: [productId], references: [id])
+  movementType    MovementType
+  quantity        Int
+  unitCost        Float
+  totalCost       Float
+  sourceReference String
+  reason          String?
+  idempotencyKey  String?      @unique
+  actorUserId     String
+  createdAt       DateTime     @default(now())
+}
+
+model StockTransfer {
+  id             String         @id @default(cuid())
+  reference      String         @unique
+  fromBranchId   String
+  fromBranch     Branch         @relation("TransferFromBranch", fields: [fromBranchId], references: [id])
+  toBranchId     String
+  toBranch       Branch         @relation("TransferToBranch", fields: [toBranchId], references: [id])
+  productId      String
+  product        Product        @relation(fields: [productId], references: [id])
+  quantity       Int
+  unitCost       Float
+  deviceIds      String[]       @default([])
+  status         TransferStatus @default(DISPATCHED)
+  dispatchedById String
+  receivedById   String?
+  dispatchedAt   DateTime       @default(now())
+  receivedAt     DateTime?
+}
+
+model StockCountSession {
+  id          String   @id @default(cuid())
+  branchId    String
+  branch      Branch   @relation(fields: [branchId], references: [id])
+  productId   String
+  product     Product  @relation(fields: [productId], references: [id])
+  systemQty   Int
+  countedQty  Int
+  variance    Int
+  reason      String
+  actorUserId String
+  createdAt   DateTime @default(now())
+}
+
+// ==========================================
+// PHASE 3: SUPPLIERS & PURCHASE MANAGEMENT
+// ==========================================
+
+enum PurchasePaymentStatus {
+  UNPAID
+  PARTIALLY_PAID
+  PAID
+}
+
+enum SupplierLedgerEntryType {
+  OPENING_BALANCE
+  CREDIT_PURCHASE
+  SUPPLIER_PAYMENT
+  PURCHASE_RETURN
+  PURCHASE_REFUND
+  ADJUSTMENT_CREDIT
+  ADJUSTMENT_DEBIT
+}
+
+model Supplier {
+  id             String       @id @default(cuid())
+  supplierCode   String       @unique
+  name           String
+  companyName    String?
+  contactPerson  String?
+  phone          String
+  email          String?
+  address        String?
+  openingBalance Float        @default(0)
+  status         RecordStatus @default(ACTIVE)
+  notes          String?
+  branchId       String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  purchases     Purchase[]
+  payments      SupplierPayment[]
+  returns       PurchaseReturn[]
+  ledgerEntries SupplierLedgerEntry[]
+}
+
+model Purchase {
+  id                String                @id @default(cuid())
+  purchaseNo        String                @unique
+  supplierId        String
+  supplier          Supplier              @relation(fields: [supplierId], references: [id])
+  branchId          String
+  branch            Branch                @relation(fields: [branchId], references: [id])
+  supplierInvoiceNo String?
+  purchaseDate      DateTime              @default(now())
+  subtotal          Float
+  discountAmount    Float                 @default(0)
+  taxAmount         Float                 @default(0)
+  additionalCharges Float                 @default(0)
+  grandTotal        Float
+  paidAmount        Float                 @default(0)
+  outstandingAmount Float                 @default(0)
+  paymentStatus     PurchasePaymentStatus @default(UNPAID)
+  paymentMethod     String?
+  paymentAccountId  String?
+  notes             String?
+  idempotencyKey    String?               @unique
+  enteredById       String
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+
+  lines   PurchaseLine[]
+  returns PurchaseReturn[]
+}
+
+model PurchaseLine {
+  id         String   @id @default(cuid())
+  purchaseId String
+  purchase   Purchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  productId  String
+  product    Product  @relation(fields: [productId], references: [id])
+  quantity   Int
+  unitCost   Float
+  lineTotal  Float
+  deviceIds  String[] @default([])
+}
+
+model SupplierPayment {
+  id               String   @id @default(cuid())
+  paymentNo        String   @unique
+  supplierId       String
+  supplier         Supplier @relation(fields: [supplierId], references: [id])
+  branchId         String
+  branch           Branch   @relation(fields: [branchId], references: [id])
+  amount           Float
+  paymentMethod    String
+  paymentAccountId String?
+  paymentDate      DateTime @default(now())
+  reference        String?
+  notes            String?
+  idempotencyKey   String?  @unique
+  paidById         String
+  createdAt        DateTime @default(now())
+}
+
+model PurchaseReturn {
+  id             String   @id @default(cuid())
+  returnNo       String   @unique
+  purchaseId     String
+  purchase       Purchase @relation(fields: [purchaseId], references: [id])
+  supplierId     String
+  supplier       Supplier @relation(fields: [supplierId], references: [id])
+  branchId       String
+  branch         Branch   @relation(fields: [branchId], references: [id])
+  totalReturnVal Float
+  refundAmount   Float    @default(0)
+  refundMethod   String?
+  refundAccountId String?
+  reason         String
+  idempotencyKey String?  @unique
+  actorUserId    String
+  createdAt      DateTime @default(now())
+
+  lines PurchaseReturnLine[]
+}
+
+model PurchaseReturnLine {
+  id         String         @id @default(cuid())
+  returnId   String
+  return     PurchaseReturn @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  productId  String
+  product    Product        @relation(fields: [productId], references: [id])
+  quantity   Int
+  unitCost   Float
+  lineTotal  Float
+  deviceIds  String[]       @default([])
+}
+
+model SupplierLedgerEntry {
+  id          String                  @id @default(cuid())
+  supplierId  String
+  supplier    Supplier                @relation(fields: [supplierId], references: [id])
+  branchId    String
+  branch      Branch                  @relation(fields: [branchId], references: [id])
+  entryType   SupplierLedgerEntryType
+  referenceNo String
+  description String
+  debit       Float                   @default(0)
+  credit      Float                   @default(0)
+  actorUserId String
+  createdAt   DateTime                @default(now())
+}
+
+
+// ==========================================
+// PHASE 4: ACCOUNTS, CASH CUSTODY & TRANSFERS
+// ==========================================
+
+enum PaymentAccountType {
+  PHYSICAL_CASH
+  JAZZCASH
+  EASYPAISA
+  BANK
+  ONLINE_ACCOUNT
+  LOAD_WALLET
+  OTHER
+}
+
+enum PhysicalCashCustodyTier {
+  MANAGEMENT_SAFE
+  SUPER_ADMIN_CUSTODY
+  ADMIN_CUSTODY
+  SALES_CUSTODY
+}
+
+enum AccountLedgerEntryType {
+  OPENING_BALANCE
+  CASH_IN
+  CASH_OUT
+  PURCHASE_PAYMENT
+  SUPPLIER_PAYMENT
+  SUPPLIER_REFUND
+  TRANSFER_IN
+  TRANSFER_OUT
+  ADJUSTMENT_IN
+  ADJUSTMENT_OUT
+  REVERSAL
+  SALE_COLLECTION
+  SALE_REFUND
+  MONEY_SERVICE
+  MONEY_SERVICE_REVERSAL
+  EASY_LOAD
+  EXPENSE
+  EXPENSE_REVERSAL
+  CASH_HANDOVER
+}
+
+model PaymentAccount {
+  id                   String                   @id @default(cuid())
+  name                 String
+  type                 PaymentAccountType
+  provider             String
+  accountNumber        String
+  accountHolder        String?
+  branchId             String
+  branch               Branch                   @relation(fields: [branchId], references: [id])
+  openingBalance       Float                    @default(0)
+  currentBalance       Float                    @default(0)
+  status               RecordStatus             @default(ACTIVE)
+  custodyTier          PhysicalCashCustodyTier?
+  isManagementVault    Boolean                  @default(false)
+  allowNegativeBalance Boolean                  @default(false)
+  assignedUserIds      String[]                 @default([])
+  notes                String?
+  createdById          String
+  createdAt            DateTime                 @default(now())
+  updatedAt            DateTime                 @updatedAt
+
+  ledgerEntries AccountLedgerEntry[]
+  transfersFrom AccountTransfer[]    @relation("TransferFromAccount")
+  transfersTo   AccountTransfer[]    @relation("TransferToAccount")
+}
+
+model AccountLedgerEntry {
+  id              String                 @id @default(cuid())
+  accountId       String
+  account         PaymentAccount         @relation(fields: [accountId], references: [id])
+  branchId        String
+  branch          Branch                 @relation(fields: [branchId], references: [id])
+  entryType       AccountLedgerEntryType
+  sourceModule    String
+  sourceId        String
+  referenceNo     String
+  description     String
+  debit           Float                  @default(0)
+  credit          Float                  @default(0)
+  idempotencyKey  String?                @unique
+  reversalOfId    String?
+  actorUserId     String
+  createdAt       DateTime               @default(now())
+}
+
+model AccountTransfer {
+  id             String         @id @default(cuid())
+  reference      String         @unique
+  fromAccountId  String
+  fromAccount    PaymentAccount @relation("TransferFromAccount", fields: [fromAccountId], references: [id])
+  toAccountId    String
+  toAccount      PaymentAccount @relation("TransferToAccount", fields: [toAccountId], references: [id])
+  branchId       String
+  branch         Branch         @relation(fields: [branchId], references: [id])
+  amount         Float
+  notes          String?
+  status         String         @default("COMPLETED")
+  idempotencyKey String?        @unique
+  actorUserId    String
+  createdAt      DateTime       @default(now())
+}
+
+// ==========================================
+// PHASE 5: POS, SALES, CUSTOMERS, RETURNS & SHIFTS
+// ==========================================
+
+enum ShiftStatus {
+  ACTIVE
+  PENDING_REVIEW
+  APPROVED
+  RETURNED
+  CLOSED
+}
+
+enum CustomerLedgerEntryType {
+  OPENING_RECEIVABLE
+  SALE_INVOICE
+  PAYMENT_RECEIVED
+  RETURN_CREDIT
+  REFUND_PAID
+  ADJUSTMENT_DEBIT
+  ADJUSTMENT_CREDIT
+}
+
+model Customer {
+  id             String       @id @default(cuid())
+  customerCode   String       @unique
+  name           String
+  mobile         String
+  email          String?
+  address        String?
+  customerType   String       @default("RETAIL")
+  openingBalance Float        @default(0)
+  status         RecordStatus @default(ACTIVE)
+  notes          String?
+  branchId       String?
+  branch         Branch?      @relation(fields: [branchId], references: [id])
+  createdById    String
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  sales         Sale[]
+  payments      CustomerPayment[]
+  returns       SaleReturn[]
+  ledgerEntries CustomerLedgerEntry[]
+}
+
+model Shift {
+  id          String      @id @default(cuid())
+  shiftNo     String      @unique
+  branchId    String
+  branch      Branch      @relation(fields: [branchId], references: [id])
+  userId      String
+  counterId   String?
+  counter     Counter?    @relation(fields: [counterId], references: [id])
+  counterName String
+  openingCash Float       @default(0)
+  status      ShiftStatus @default(ACTIVE)
+  openedAt    DateTime    @default(now())
+  closedAt    DateTime?
+
+  sales       Sale[]
+  payments    CustomerPayment[]
+  saleReturns SaleReturn[]
+}
+
+model Sale {
+  id                String                @id @default(cuid())
+  invoiceNo         String                @unique
+  branchId          String
+  branch            Branch                @relation(fields: [branchId], references: [id])
+  shiftId           String?
+  shift             Shift?                @relation(fields: [shiftId], references: [id])
+  customerId        String?
+  customer          Customer?             @relation(fields: [customerId], references: [id])
+  customerName      String                @default("Walk-in Customer")
+  grossSales        Float
+  discountAmount    Float                 @default(0)
+  netSales          Float
+  taxAmount         Float                 @default(0)
+  grandTotal        Float
+  paidAmount        Float                 @default(0)
+  outstandingAmount Float                 @default(0)
+  totalCogs         Float                 @default(0)
+  grossProfit       Float                 @default(0)
+  paymentStatus     PurchasePaymentStatus @default(UNPAID)
+  notes             String?
+  idempotencyKey    String?               @unique
+  soldById          String
+  createdAt         DateTime              @default(now())
+
+  lines    SaleLine[]
+  payments SalePayment[]
+  returns  SaleReturn[]
+}
+
+model SaleLine {
+  id           String   @id @default(cuid())
+  saleId       String
+  sale         Sale     @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  productId    String
+  product      Product  @relation(fields: [productId], references: [id])
+  quantity     Int
+  unitPrice    Float
+  discountAmt  Float    @default(0)
+  lineTotal    Float
+  cogsTotal    Float    @default(0)
+  deviceIds    String[] @default([])
+}
+
+model SalePayment {
+  id             String   @id @default(cuid())
+  saleId         String
+  sale           Sale     @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  paymentAccountId String
+  paymentMethod  String
+  appliedAmount  Float
+  tenderedAmount Float?
+  changeAmount   Float    @default(0)
+  paymentSource  String   @default("INITIAL_CHECKOUT")
+  createdAt      DateTime @default(now())
+}
+
+model CustomerPayment {
+  id               String   @id @default(cuid())
+  receiptNo        String   @unique
+  customerId       String
+  customer         Customer @relation(fields: [customerId], references: [id])
+  branchId         String
+  branch           Branch   @relation(fields: [branchId], references: [id])
+  shiftId          String?
+  shift            Shift?   @relation(fields: [shiftId], references: [id])
+  saleId           String?
+  amount           Float
+  paymentMethod    String
+  paymentAccountId String
+  reference        String?
+  notes            String?
+  idempotencyKey   String?  @unique
+  collectedById    String
+  createdAt        DateTime @default(now())
+}
+
+model SaleReturn {
+  id              String   @id @default(cuid())
+  returnNo        String   @unique
+  saleId          String
+  sale            Sale     @relation(fields: [saleId], references: [id])
+  branchId        String
+  branch          Branch   @relation(fields: [branchId], references: [id])
+  shiftId         String?
+  shift           Shift?   @relation(fields: [shiftId], references: [id])
+  customerId      String?
+  customer        Customer? @relation(fields: [customerId], references: [id])
+  totalReturnVal  Float
+  totalCogsRev    Float    @default(0)
+  refundAmount    Float    @default(0)
+  refundMethod    String?
+  refundAccountId String?
+  reason          String
+  idempotencyKey  String?  @unique
+  actorUserId     String
+  createdAt       DateTime @default(now())
+
+  lines SaleReturnLine[]
+}
+
+model SaleReturnLine {
+  id         String     @id @default(cuid())
+  returnId   String
+  return     SaleReturn @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  productId  String
+  product    Product    @relation(fields: [productId], references: [id])
+  quantity   Int
+  unitPrice  Float
+  lineTotal  Float
+  cogsTotal  Float      @default(0)
+  condition  String     @default("RESALABLE")
+  deviceIds  String[]   @default([])
+}
+
+model CustomerLedgerEntry {
+  id          String                  @id @default(cuid())
+  customerId  String
+  customer    Customer                @relation(fields: [customerId], references: [id])
+  branchId    String
+  branch      Branch                  @relation(fields: [branchId], references: [id])
+  entryType   CustomerLedgerEntryType
+  referenceNo String
+  description String
+  debit       Float                   @default(0)
+  credit      Float                   @default(0)
+  actorUserId String
+  createdAt   DateTime                @default(now())
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6: Money Services, Easy Load & AI Receipt Scanner
+// ---------------------------------------------------------------------------
+
+model MoneyServiceProvider {
+  id              String                @id @default(cuid())
+  code            String                @unique
+  name            String
+  supportedTypes  String[]              @default(["SEND_MONEY", "CASH_OUT", "OTHER_SERVICE"])
+  linkedAccountId String?
+  status          RecordStatus          @default(ACTIVE)
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+  feeRules        MoneyServiceFeeRule[]
+}
+
+model MoneyServiceFeeRule {
+  id            String                @id @default(cuid())
+  name          String?
+  providerId    String?
+  provider      MoneyServiceProvider? @relation(fields: [providerId], references: [id])
+  providerName  String?
+  serviceType   String
+  feeType       String                // FLAT | PERCENTAGE | SLAB
+  handlingMode  String                @default("ADD_ON_TOP") // ADD_ON_TOP | DEDUCT_FROM_AMOUNT
+  flatAmount    Float                 @default(0)
+  percentage    Float                 @default(0)
+  minFee        Float                 @default(0)
+  maxFee        Float                 @default(0)
+  branchId      String                @default("ALL")
+  notes         String?
+  isActive      Boolean               @default(true)
+  effectiveFrom DateTime              @default(now())
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @default(now()) @updatedAt
+  slabs         MoneyServiceFeeSlab[]
+}
+
+model Counter {
+  id                String       @id @default(cuid())
+  code              String
+  name              String
+  branchId          String
+  branch            Branch       @relation(fields: [branchId], references: [id])
+  assignedCashierId String?
+  status            RecordStatus @default(ACTIVE)
+  notes             String?
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  shifts            Shift[]
+
+  @@unique([branchId, code])
+  @@index([branchId, status])
+}
+
+model MoneyServiceFeeSlab {
+  id        String              @id @default(cuid())
+  feeRuleId String
+  feeRule   MoneyServiceFeeRule @relation(fields: [feeRuleId], references: [id], onDelete: Cascade)
+  minAmount Float
+  maxAmount Float
+  feeAmount Float
+}
+
+model MoneyServiceDraft {
+  id               String   @id @default(cuid())
+  branchId         String
+  shiftId          String?
+  userId           String
+  source           String   @default("MANUAL") // MANUAL | AI_RECEIPT
+  providerId       String?
+  serviceType      String   // SEND_MONEY | CASH_OUT | OTHER_SERVICE
+  direction        String   // OUTBOUND | INBOUND
+  principalAmount  Float
+  serviceCharge    Float    @default(0)
+  commission       Float    @default(0)
+  cashAccountId    String?
+  digitalAccountId String?
+  senderName       String?
+  senderPhone      String?
+  recipientName    String?
+  recipientPhone   String?
+  providerRef      String?
+  status           String   @default("DRAFT") // DRAFT | CONFIRMED | POSTED | CANCELLED
+  aiExtractionId   String?
+  notes            String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}
+
+model MoneyServiceTransaction {
+  id               String                @id @default(cuid())
+  txnNo            String                @unique
+  branchId         String
+  shiftId          String?
+  userId           String
+  draftId          String?
+  source           String                @default("MANUAL")
+  providerId       String?
+  providerName     String
+  serviceType      String
+  direction        String
+  principalAmount  Float
+  serviceCharge    Float                 @default(0)
+  commission       Float                 @default(0)
+  cashAccountId    String?
+  digitalAccountId String?
+  senderName       String?
+  senderPhone      String?
+  recipientName    String?
+  recipientPhone   String?
+  providerRef      String?
+  idempotencyKey   String?               @unique
+  status           String                @default("POSTED") // POSTED | REVERSED
+  notes            String?
+  createdAt        DateTime              @default(now())
+  reversal         MoneyServiceReversal?
+
+  @@index([branchId, createdAt])
+  @@index([providerRef])
+}
+
+model MoneyServiceReversal {
+  id            String                  @id @default(cuid())
+  transactionId String                  @unique
+  transaction   MoneyServiceTransaction @relation(fields: [transactionId], references: [id])
+  branchId      String
+  requestedById String
+  approvedById  String?
+  reason        String
+  status        String                  @default("APPROVED") // REQUESTED | APPROVED | REJECTED
+  createdAt     DateTime                @default(now())
+  approvedAt    DateTime?
+}
+
+model EasyLoadNetwork {
+  id              String                @id @default(cuid())
+  code            String                @unique
+  name            String
+  commissionRate  Float                 @default(0)
+  linkedAccountId String?
+  status          RecordStatus          @default(ACTIVE)
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+  transactions    EasyLoadTransaction[]
+  packages        EasyLoadPackage[]
+  vendorPurchases EasyLoadVendorPurchase[]
+}
+
+model EasyLoadVendor {
+  id              String                      @id @default(cuid())
+  code            String                      @unique
+  name            String
+  phone           String
+  email           String?
+  address         String?
+  branchId        String?
+  openingBalance  Float                       @default(0)
+  notes           String?
+  status          RecordStatus                @default(ACTIVE)
+  createdAt       DateTime                    @default(now())
+  updatedAt       DateTime                    @updatedAt
+  purchases       EasyLoadVendorPurchase[]
+  ledgerEntries   EasyLoadVendorLedgerEntry[]
+}
+
+model EasyLoadPackage {
+  id               String                   @id @default(cuid())
+  code             String                   @unique
+  name             String
+  networkId        String
+  network          EasyLoadNetwork          @relation(fields: [networkId], references: [id])
+  packageType      String                   @default("HYBRID") // DATA | CALL | SMS | HYBRID
+  faceValue        Float
+  defaultCost      Float
+  defaultSalePrice Float
+  validityDays     Int?
+  status           RecordStatus             @default(ACTIVE)
+  createdAt        DateTime                 @default(now())
+  updatedAt        DateTime                 @updatedAt
+  purchases        EasyLoadVendorPurchase[]
+}
+
+model EasyLoadVendorPurchase {
+  id               String                      @id @default(cuid())
+  purchaseNo       String                      @unique
+  branchId         String
+  vendorId         String
+  vendor           EasyLoadVendor              @relation(fields: [vendorId], references: [id])
+  networkId        String
+  network          EasyLoadNetwork             @relation(fields: [networkId], references: [id])
+  walletAccountId  String
+  packageId        String?
+  package          EasyLoadPackage?            @relation(fields: [packageId], references: [id])
+  packageQuantity  Int?
+  faceValue        Float
+  purchaseCost     Float
+  paidAmount       Float                       @default(0)
+  creditPayable    Float                       @default(0)
+  paymentAccountId String?
+  paymentStatus    String                      @default("PAID") // PAID | PARTIAL | CREDIT
+  reference        String?
+  notes            String?
+  actorUserId      String
+  createdAt        DateTime                    @default(now())
+  ledgerEntries    EasyLoadVendorLedgerEntry[]
+
+  @@index([branchId, createdAt])
+  @@index([vendorId, createdAt])
+}
+
+model EasyLoadVendorLedgerEntry {
+  id               String                  @id @default(cuid())
+  branchId         String
+  vendorId         String
+  vendor           EasyLoadVendor          @relation(fields: [vendorId], references: [id])
+  purchaseId       String?
+  purchase         EasyLoadVendorPurchase? @relation(fields: [purchaseId], references: [id])
+  entryType        String                  // OPENING_BALANCE | PURCHASE | PAYMENT
+  referenceNo      String
+  description      String
+  debit            Float                   @default(0)
+  credit           Float                   @default(0)
+  runningBalance   Float                   @default(0)
+  paymentAccountId String?
+  actorUserId      String
+  createdAt        DateTime                @default(now())
+
+  @@index([vendorId, branchId, createdAt])
+}
+
+model EasyLoadTransaction {
+  id              String          @id @default(cuid())
+  txnNo           String          @unique
+  branchId        String
+  shiftId         String?
+  userId          String
+  networkId       String
+  network         EasyLoadNetwork @relation(fields: [networkId], references: [id])
+  walletAccountId String
+  cashAccountId   String?
+  customerPhone   String
+  loadAmount      Float
+  customerPaid    Float
+  commission      Float           @default(0)
+  providerRef     String?
+  idempotencyKey  String?         @unique
+  status          String          @default("POSTED")
+  createdAt       DateTime        @default(now())
+
+  @@index([branchId, createdAt])
+}
+
+model AIReceiptExtraction {
+  id            String   @id @default(cuid())
+  branchId      String
+  userId        String
+  fileName      String
+  mimeType      String
+  fileSize      Int
+  extractedJson Json
+  confidence    Float    @default(0)
+  status        String   @default("EXTRACTED") // EXTRACTED | FAILED
+  errorMessage  String?
+  createdAt     DateTime @default(now())
+}
+
+model AIUsageLog {
+  id           String   @id @default(cuid())
+  branchId     String?
+  userId       String
+  model        String
+  inputTokens  Int      @default(0)
+  outputTokens Int      @default(0)
+  totalTokens  Int      @default(0)
+  durationMs   Int      @default(0)
+  status       String   @default("SUCCESS")
+  createdAt    DateTime @default(now())
+}
+
+// ---------------------------------------------------------------------------
+// Phase 7: Expenses, Shift Management, Cash Reconciliation & Settlements
+// ---------------------------------------------------------------------------
+
+model ExpenseCategory {
+  id          String       @id @default(cuid())
+  name        String
+  description String?
+  branchId    String?
+  status      RecordStatus @default(ACTIVE)
+  createdById String
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  expenses    Expense[]
+
+  @@unique([name, branchId])
+}
+
+model Expense {
+  id               String           @id @default(cuid())
+  expenseNo        String           @unique
+  branchId         String
+  shiftId          String?
+  categoryId       String
+  category         ExpenseCategory  @relation(fields: [categoryId], references: [id])
+  amount           Float
+  expenseDate      DateTime         @default(now())
+  description      String
+  paymentMethod    String           // CASH | JAZZCASH | EASYPAISA | BANK | ONLINE_ACCOUNT
+  paymentAccountId String
+  userId           String
+  idempotencyKey   String?          @unique
+  status           String           @default("POSTED") // POSTED | REVERSED
+  createdAt        DateTime         @default(now())
+  reversal         ExpenseReversal?
+
+  @@index([branchId, createdAt])
+}
+
+model ExpenseReversal {
+  id            String   @id @default(cuid())
+  expenseId     String   @unique
+  expense       Expense  @relation(fields: [expenseId], references: [id])
+  branchId      String
+  requestedById String
+  approvedById  String
+  reason        String
+  createdAt     DateTime @default(now())
+}
+
+model ShiftCashCount {
+  id           String   @id @default(cuid())
+  shiftId      String
+  branchId     String
+  countedById  String
+  expectedCash Float
+  actualCash   Float
+  variance     Float
+  varianceType String   // BALANCED | SHORTAGE | EXCESS
+  reason       String?
+  denominations Json?
+  createdAt    DateTime @default(now())
+}
+
+model ShiftClosingSnapshot {
+  id                String   @id @default(cuid())
+  shiftId           String   @unique
+  branchId          String
+  userId            String
+  closedById        String
+  openingCash       Float
+  posCashIn         Float    @default(0)
+  customerCashIn    Float    @default(0)
+  cashRefundsOut    Float    @default(0)
+  moneyServiceIn    Float    @default(0)
+  moneyServiceOut   Float    @default(0)
+  easyLoadIn        Float    @default(0)
+  cashExpensesOut   Float    @default(0)
+  handoversOut      Float    @default(0)
+  expectedCash      Float
+  actualCash        Float
+  variance          Float
+  varianceReason    String?
+  closedAt          DateTime @default(now())
+}
+
+model CashHandover {
+  id                String    @id @default(cuid())
+  handoverNo        String    @unique
+  branchId          String
+  shiftId           String
+  fromUserId        String
+  fromAccountId     String
+  toAccountId       String
+  amount            Float
+  status            String    @default("PENDING") // PENDING | ACCEPTED | REJECTED
+  acceptedById      String?
+  acceptedAt        DateTime?
+  rejectionReason   String?
+  notes             String?
+  idempotencyKey    String?   @unique
+  createdAt         DateTime  @default(now())
+}
+
+model AccountSettlement {
+  id              String    @id @default(cuid())
+  settlementNo    String    @unique
+  branchId        String
+  shiftId         String    @unique
+  userId          String
+  expectedCash    Float
+  actualCash      Float
+  variance        Float
+  submittedAmount Float
+  acceptedAmount  Float     @default(0)
+  remainingCash   Float     @default(0)
+  status          String    @default("PENDING") // PENDING | APPROVED | REJECTED
+  approvedById    String?
+  approvedAt      DateTime?
+  rejectionReason String?
+  notes           String?
+  createdAt       DateTime  @default(now())
+}

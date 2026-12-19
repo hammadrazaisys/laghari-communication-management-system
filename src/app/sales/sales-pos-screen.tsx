@@ -15,6 +15,9 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
+import { salesApiService } from '../../services/sales/salesApiService';
+import { inventoryApiService } from '../../services/inventory/inventoryApiService';
+import { accountApiService } from '../../services/account/accountApiService';
 import { Product, InventoryDevice } from '../../types/inventory';
 import {
   Customer,
@@ -23,16 +26,10 @@ import {
   SalesInvoice,
   SalesPaymentMethod,
 } from '../../types/sales';
-import { productMockService } from '../../services/inventory/productMockService';
 import { inventoryStockService } from '../../services/inventory/inventoryStockService';
-import { inventoryDeviceMockService } from '../../services/inventory/inventoryDeviceMockService';
-import { shiftMockService } from '../../services/shift/shiftMockService';
 import { paymentAccountMockService } from '../../services/account/paymentAccountMockService';
-import { customerMockService } from '../../services/customer/customerMockService';
-import { customerLedgerMockService } from '../../services/customer/customerLedgerMockService';
 import { posCartService } from '../../services/sales/posCartService';
 import { salesCalculationService } from '../../services/sales/salesCalculationService';
-import { salesMockService } from '../../services/sales/salesMockService';
 import { SalesMoneyQuickAction, SalesPosMode } from '../../constants/routes';
 import { CurrencyText } from '../../components/ui/currency-text';
 import { Badge } from '../../components/ui/badge';
@@ -62,6 +59,8 @@ import {
   Clock,
   Check,
   RotateCcw,
+  Banknote,
+  Building2,
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
 
@@ -81,7 +80,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
   onNavigateTab,
 }) => {
   const { session } = useAuth();
-  const { currentBranchId, branches, canSwitchBranch, setCurrentBranch } = useBranch();
+  const { currentBranchId, currentBranch, branches, canSwitchBranch, setCurrentBranch } = useBranch();
   const isSuperAdmin = session?.user.role === 'SUPER_ADMIN';
   const needsBranchSelection = isSuperAdmin && (!currentBranchId || currentBranchId === 'ALL');
   const branchId = isSuperAdmin
@@ -89,18 +88,6 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
       ? ''
       : currentBranchId
     : session?.assignedBranch || '';
-
-  const resolvePosActiveShift = (targetBranchId: string) => {
-    if (!targetBranchId) return undefined;
-    const own = shiftMockService.getActiveShiftForUser(session?.user.id || '');
-    if (own && own.branchId === targetBranchId && own.status === 'ACTIVE') {
-      return own;
-    }
-    if (session?.user.role === 'SUPER_ADMIN' || session?.user.role === 'ADMIN') {
-      return shiftMockService.getShifts(targetBranchId, 'ACTIVE')[0];
-    }
-    return undefined;
-  };
 
   const [posMode, setPosMode] = useState<SalesPosMode>(initialMode);
   useEffect(() => {
@@ -114,8 +101,11 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
     onModeChange?.(normalized);
   };
 
-  // Active Shift State
-  const [activeShift, setActiveShift] = useState(() => resolvePosActiveShift(branchId));
+  // Active Shift & API-hydrated state
+  const [activeShift, setActiveShift] = useState<any>(undefined);
+  const [liveAccounts, setLiveAccounts] = useState<any[]>([]);
+  const [liveStockMap, setLiveStockMap] = useState<Record<string, number>>({});
+  const [liveDevices, setLiveDevices] = useState<InventoryDevice[]>([]);
 
   // Products and Cart State
   const [products, setProducts] = useState<Product[]>([]);
@@ -150,11 +140,20 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
   const [paymentMode, setPaymentMode] = useState<'CASH' | 'BANK' | 'JAZZCASH' | 'EASYPAISA' | 'SPLIT'>('CASH');
 
   // Accounts (strictly authorized for current user, branch, custody tier, and excluding LOAD_WALLET)
-  const accounts = paymentAccountMockService.getAuthorizedPosAccounts(
-    session?.user.id || '',
-    session?.user.role,
-    branchId
-  );
+  const accounts = useMemo(() => {
+    const userId = session?.user.id || '';
+    const role = session?.user.role;
+    return liveAccounts.filter((a) => {
+      if (a.status !== 'ACTIVE' || a.branchId !== branchId || a.type === 'LOAD_WALLET') return false;
+      if (role === 'SALES') {
+        if (a.type === 'PHYSICAL_CASH') {
+          return a.custodyTier === 'SALES_CUSTODY' && (a.assignedUserIds || []).includes(userId);
+        }
+        return (a.assignedUserIds || []).includes(userId);
+      }
+      return true;
+    });
+  }, [liveAccounts, session?.user.id, session?.user.role, branchId]);
 
   const resolveAccountForMethod = (
     method: SalesPaymentMethod,
@@ -260,54 +259,98 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
     }
   }, [branchId, posMode]);
 
-  // Keep branch payment account selections synced to current branch
+  // Keep branch payment account selections synced to live authorized accounts
   useEffect(() => {
-    const branchAccs = paymentAccountMockService.getAuthorizedPosAccounts(
-      session?.user.id || '',
-      session?.user.role,
-      branchId
-    );
-    if (!branchAccs.some((a) => a.id === selectedCashAccountId)) {
-      setSelectedCashAccountId(resolveAccountForMethod('CASH', branchAccs));
+    if (!accounts.some((a) => a.id === selectedCashAccountId)) {
+      setSelectedCashAccountId(resolveAccountForMethod('CASH', accounts));
     }
-    if (!branchAccs.some((a) => a.id === selectedDigitalAccountId)) {
-      setSelectedDigitalAccountId(resolveAccountForMethod('BANK', branchAccs));
+    if (!accounts.some((a) => a.id === selectedDigitalAccountId)) {
+      setSelectedDigitalAccountId(resolveAccountForMethod('BANK', accounts));
     }
     setSplitRows((prev) =>
       prev.map((row) =>
-        branchAccs.some((a) => a.id === row.paymentAccountId)
+        accounts.some((a) => a.id === row.paymentAccountId)
           ? row
-          : { ...row, paymentAccountId: resolveAccountForMethod(row.paymentMethod, branchAccs) }
+          : { ...row, paymentAccountId: resolveAccountForMethod(row.paymentMethod, accounts) }
       )
     );
-  }, [branchId]);
+  }, [branchId, accounts]);
 
-  // Refresh data subscriptions
-  const refreshData = () => {
-    setActiveShift(resolvePosActiveShift(branchId));
-    setProducts(productMockService.getProducts(true));
-    setCartItems(posCartService.getItems());
-    setCustomers(customerMockService.getCustomers());
+  // Refresh live PostgreSQL data into POS
+  const refreshData = async () => {
+    if (!branchId) return;
+    try {
+      const [shiftRes, prodRes, stockRes, devRes, accRes, custRes] = await Promise.all([
+        salesApiService.getActiveShift(branchId).catch(() => ({ shift: null })),
+        inventoryApiService.listProducts(branchId),
+        inventoryApiService.getBranchStock(branchId),
+        inventoryApiService.getDevices(branchId).catch(() => ({ devices: [] })),
+        accountApiService.listAccounts(branchId),
+        salesApiService.listCustomers(branchId),
+      ]);
+
+      setActiveShift(shiftRes?.shift || undefined);
+
+      const mappedProducts: Product[] = (prodRes.products || []).map((p: any) => ({
+        id: p.id,
+        sku: p.sku,
+        barcode: p.barcode || '',
+        name: p.name,
+        productType: p.productType || 'ACCESSORY',
+        categoryId: p.categoryId,
+        brandId: p.brandId,
+        unitId: p.unitId,
+        model: p.model || '',
+        defaultPurchaseCost: Number(p.defaultPurchaseCost || 0),
+        defaultSellingPrice: Number(p.defaultSellingPrice || 0),
+        reorderLevel: Number(p.reorderLevel || 0),
+        imeiTracking: Boolean(p.imeiTracked),
+        status: p.status || 'ACTIVE',
+        createdAt: p.createdAt || '',
+        updatedAt: p.updatedAt || '',
+      })) as any;
+      setProducts(mappedProducts.filter((p) => p.status === 'ACTIVE'));
+
+      const stockMap: Record<string, number> = {};
+      (stockRes.stock || stockRes.stocks || []).forEach((s: any) => {
+        stockMap[s.productId] = Number(s.quantity || 0);
+      });
+      setLiveStockMap(stockMap);
+
+      setLiveDevices((devRes.devices || []) as InventoryDevice[]);
+      setLiveAccounts(accRes.accounts || []);
+
+      const mappedCustomers: (Customer & { outstandingBalance?: number })[] = (custRes.customers || []).map((c: any) => ({
+        id: c.id,
+        name: c.name,
+        mobile: c.mobile || '',
+        email: c.email || undefined,
+        address: c.address || undefined,
+        customerType: c.customerType || 'RETAIL',
+        openingBalance: Number(c.openingBalance || 0),
+        outstandingBalance: Number(c.outstandingBalance ?? c.currentBalance ?? c.openingBalance ?? 0),
+        status: c.status || 'ACTIVE',
+        notes: c.notes || undefined,
+        branchId: c.branchId || undefined,
+        createdAt: c.createdAt || '',
+        createdBy: c.createdById || '',
+      }));
+      setCustomers(mappedCustomers);
+      setCartItems(posCartService.getItems());
+    } catch {
+      // Never substitute fake POS data on API failure
+    }
   };
 
   useEffect(() => {
     refreshData();
-    const unsubShift = shiftMockService.subscribe(refreshData);
-    const unsubProd = productMockService.subscribe(refreshData);
     const unsubCart = posCartService.subscribe(() => {
       setCartItems(posCartService.getItems());
     });
-    const unsubCust = customerMockService.subscribe(() => {
-      setCustomers(customerMockService.getCustomers());
-    });
-
     return () => {
-      unsubShift();
-      unsubProd();
       unsubCart();
-      unsubCust();
     };
-  }, [branchId, session]);
+  }, [branchId, session?.user.id]);
 
   // Categories
   const categoryChips = useMemo(() => {
@@ -342,16 +385,16 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
   // Handle product card click
   const handleProductCardClick = (product: Product) => {
     setPosNotice(null);
-    const available = inventoryStockService.getAvailableQuantity(product.id, branchId);
+    const available = liveStockMap[product.id] ?? inventoryStockService.getAvailableQuantity(product.id, branchId);
     if (available <= 0) {
       setPosNotice(`"${product.name}" is out of stock at this branch.`);
       return;
     }
 
     if (product.imeiTracking) {
-      // Open Device Selector Modal
-      const devices = inventoryDeviceMockService.getDevicesByProductAndBranch(product.id, branchId, true);
-      // Filter out already in-cart devices
+      const devices = liveDevices.filter(
+        (d: any) => d.productId === product.id && d.branchId === branchId && d.status === 'IN_STOCK'
+      );
       const cartDeviceIds = cartItems.flatMap((it) => it.selectedDeviceIds);
       const unselectedDevices = devices.filter((d) => !cartDeviceIds.includes(d.id));
 
@@ -414,25 +457,35 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
     splitRows,
   ]);
 
-  // Quick Add Customer
-  const handleCreateCustomer = (e: React.FormEvent) => {
+  // Quick Add Customer (PostgreSQL-backed)
+  const handleCreateCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
     setQuickCustError(null);
     if (!newCustomerName.trim() || !newCustomerMobile.trim()) return;
 
     try {
-      const created = customerMockService.addCustomer({
+      const res = await salesApiService.createCustomer({
         name: newCustomerName.trim(),
         mobile: newCustomerMobile.trim(),
-        status: 'ACTIVE',
+        branchId: branchId || undefined,
       });
+      const c = res.customer;
+      const created: Customer = {
+        id: c.id,
+        name: c.name,
+        mobile: c.mobile || '',
+        status: c.status || 'ACTIVE',
+        createdAt: c.createdAt || new Date().toISOString(),
+        createdBy: c.createdById || session?.user.id || '',
+      };
+      setCustomers((prev) => [created, ...prev]);
       setSelectedCustomer(created);
       setIsWalkIn(false);
       setNewCustomerOpen(false);
       setNewCustomerName('');
       setNewCustomerMobile('');
     } catch (err: any) {
-      setQuickCustError(err.message || 'Failed to add customer.');
+      setQuickCustError(err?.message || 'Failed to add customer.');
     }
   };
 
@@ -450,7 +503,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
   };
 
   // Final POS Post
-  const handleConfirmAndPostSale = () => {
+  const handleConfirmAndPostSale = async () => {
     if (isPostingRef.current || isPosting) return;
     setCheckoutError(null);
     if (cartItems.length === 0) {
@@ -559,25 +612,77 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
         saleIdempotencyKey ||
         `SALE-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
 
-      const invoice = salesMockService.postSale({
+      const apiSaleRes = await salesApiService.postSale({
         branchId,
         shiftId: activeShift.id,
-        items: cartItems,
-        customer: !isWalkIn && selectedCustomer ? selectedCustomer : undefined,
-        invoiceDiscountType,
-        invoiceDiscountValue,
-        payments: paymentAllocations,
+        customerId: !isWalkIn && selectedCustomer ? selectedCustomer.id : undefined,
+        customerName: !isWalkIn && selectedCustomer ? selectedCustomer.name : 'Walk-in Customer',
+        discountAmount: invoiceDiscountValue || 0,
         idempotencyKey: idempKey,
-        user: {
-          id: session?.user.id || 'usr-sales-001',
-          fullName: session?.user.fullName || 'Sales Operator',
-          role: session?.user.role || 'SALES',
-          assignedBranchId: session?.assignedBranch,
-        } as any,
+        lines: cartItems.map((item) => {
+          const lineGross = item.unitSalePrice * item.quantity;
+          const lineDisc =
+            item.discountType === 'PERCENTAGE'
+              ? Math.round(lineGross * ((item.discountValue || 0) / 100) * 100) / 100
+              : Number(item.discountValue || 0);
+          return {
+            productId: item.productId,
+            quantity: item.quantity,
+            unitPrice: item.unitSalePrice,
+            discountAmt: lineDisc,
+            deviceIds: item.selectedDeviceIds,
+          };
+        }),
+        payments: paymentAllocations.map((p) => ({
+          paymentAccountId: p.paymentAccountId,
+          paymentMethod: p.paymentMethod,
+          appliedAmount: p.appliedAmount,
+          tenderedAmount: p.tenderedAmount,
+        })),
       });
 
-      // Clear cart
+      const s = apiSaleRes.sale;
+      const invoice: any = {
+        id: s.id,
+        invoiceNo: s.invoiceNo || idempKey,
+        branchId: s.branchId,
+        branchName: currentBranch?.name || branchId,
+        customerId: s.customerId || undefined,
+        customerName: s.customerName || 'Walk-in Customer',
+        items: cartItems,
+        subtotal: Number(s.subtotal || s.grandTotal || 0),
+        discountAmount: Number(s.discountAmount || 0),
+        taxAmount: Number(s.taxAmount || 0),
+        grandTotal: Number(s.grandTotal || 0),
+        paidAmount: Number(s.paidAmount || 0),
+        remainingDue: Number(s.outstandingAmt ?? 0),
+        paymentStatus: s.paymentStatus || 'PAID',
+        paymentMethod: s.payments?.[0]?.paymentMethod || paymentAllocations[0]?.paymentMethod || 'CASH',
+        payments: paymentAllocations.map((p, idx) => ({
+          id: s.payments?.[idx]?.id || `PAY-${idx}`,
+          paymentMethod: p.paymentMethod,
+          method: p.paymentMethod,
+          paymentAccountId: p.paymentAccountId,
+          paymentAccountName: accounts.find((a) => a.id === p.paymentAccountId)?.name || p.paymentAccountId,
+          appliedAmount: p.appliedAmount,
+          amount: p.appliedAmount,
+          tenderedAmount: p.tenderedAmount,
+          changeAmount: p.changeAmount,
+          paymentSource: 'INITIAL_CHECKOUT',
+          timestamp: s.createdAt || new Date().toISOString(),
+        })),
+        totalCostOfGoods: Number(s.totalCogs || 0),
+        grossProfit: Number(s.grossProfit || 0),
+        soldByUserId: session?.user.id || '',
+        soldByUserName: session?.user.fullName || 'Sales Operator',
+        shiftId: s.shiftId || activeShift.id,
+        status: s.status || 'POSTED',
+        createdAt: s.createdAt || new Date().toISOString(),
+      };
+
+      // Clear cart and refresh live PostgreSQL stock/balances/shift
       posCartService.clearCart();
+      await refreshData();
       setSaleIdempotencyKey('');
       setCheckoutOpen(false);
       setPostedInvoice(invoice);
@@ -1294,9 +1399,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                               <span className="font-semibold text-orange-950 block">{selectedCustomer.name}</span>
                               <span className="text-[10px] text-orange-800 font-mono">
                                 {selectedCustomer.mobile} · Outstanding: Rs{' '}
-                                {customerLedgerMockService
-                                  .getCustomerBalance(selectedCustomer.id, branchId)
-                                  .toLocaleString()}
+                                {Number((selectedCustomer as Customer & { outstandingBalance?: number; openingBalance?: number }).outstandingBalance ?? (selectedCustomer as Customer & { openingBalance?: number }).openingBalance ?? 0).toLocaleString()}
                               </span>
                             </div>
                             <button
@@ -1309,8 +1412,17 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                           </div>
                         ) : (
                           <div className="max-h-36 overflow-y-auto no-scrollbar space-y-1.5">
-                            {customerMockService.searchCustomers(customerSearch).map((c) => {
-                              const custBal = customerLedgerMockService.getCustomerBalance(c.id, branchId);
+                            {customers
+                              .filter((c) => {
+                                const q = customerSearch.trim().toLowerCase();
+                                if (!q) return true;
+                                return (
+                                  c.name.toLowerCase().includes(q) ||
+                                  (c.mobile || '').toLowerCase().includes(q)
+                                );
+                              })
+                              .map((c) => {
+                              const custBal = Number((c as Customer & { outstandingBalance?: number; openingBalance?: number }).outstandingBalance ?? (c as Customer & { openingBalance?: number }).openingBalance ?? 0);
                               return (
                                 <div
                                   key={c.id}

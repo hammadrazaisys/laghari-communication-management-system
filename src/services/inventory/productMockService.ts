@@ -5,6 +5,7 @@
 
 import { Product, ProductType } from '../../types/inventory';
 import { loadPersistedData, savePersistedData } from '../storage/appDataPersistence';
+import { inventoryApiService } from './inventoryApiService';
 
 const PRODUCTS_STORAGE_KEY = 'lc_store_products';
 
@@ -14,6 +15,37 @@ class ProductMockService {
   _hydrateForTests(seedProducts: Product[]): void {
     this.products = seedProducts.map((p) => ({ ...p }));
     this.listeners.forEach((l) => l());
+  }
+
+  hydrateFromApi(apiProducts: any[]): void {
+    this.products = (apiProducts || []).map((p) => ({
+      id: p.id,
+      sku: p.sku,
+      barcode: p.barcode || '',
+      name: p.name,
+      productType: (p.productType || 'ACCESSORY') as ProductType,
+      categoryId: p.categoryId,
+      brandId: p.brandId,
+      unitId: p.unitId,
+      model: p.model || '',
+      defaultPurchaseCost: Number(p.defaultPurchaseCost || 0),
+      defaultSalePrice: Number(p.defaultSellingPrice ?? p.defaultSalePrice ?? 0),
+      reorderLevel: Number(p.reorderLevel || 0),
+      imeiTracking: Boolean(p.imeiTracked),
+      serialTracking: Boolean(p.serialTracking),
+      status: p.status || 'ACTIVE',
+      createdAt: p.createdAt || new Date().toISOString(),
+      createdBy: p.createdById || p.createdBy || 'System',
+      updatedAt: p.updatedAt || new Date().toISOString(),
+      updatedBy: p.updatedById || p.updatedBy || p.createdById || 'System',
+    }));
+    this.listeners.forEach((l) => l());
+  }
+
+  async refreshProducts(branchId?: string): Promise<Product[]> {
+    const res = await inventoryApiService.listProducts(branchId);
+    this.hydrateFromApi(res.products || []);
+    return [...this.products];
   }
 
   private listeners: (() => void)[] = [];

@@ -16,6 +16,8 @@ paymentAccountMockService._hydrateForTests([
     type: 'PHYSICAL_CASH',
     provider: 'Branch Safe',
     accountNumber: 'SAFE-001',
+    maskedNumber: '****',
+    hasActivity: false,
     branchId,
     branchName: 'Defensive View',
     openingBalance: 150000,
@@ -33,6 +35,8 @@ paymentAccountMockService._hydrateForTests([
     type: 'PHYSICAL_CASH',
     provider: 'Till Cash',
     accountNumber: 'TILL-002',
+    maskedNumber: '****',
+    hasActivity: false,
     branchId,
     branchName: 'Defensive View',
     openingBalance: 91600,
@@ -50,6 +54,8 @@ paymentAccountMockService._hydrateForTests([
     type: 'JAZZCASH',
     provider: 'JazzCash',
     accountNumber: '0300-0000001',
+    maskedNumber: '****',
+    hasActivity: false,
     branchId,
     branchName: 'Defensive View',
     openingBalance: 100000,
@@ -65,6 +71,8 @@ paymentAccountMockService._hydrateForTests([
     type: 'PHYSICAL_CASH',
     provider: 'Till Cash',
     accountNumber: 'TILL-999',
+    maskedNumber: '****',
+    hasActivity: false,
     branchId,
     branchName: 'Defensive View',
     openingBalance: 0,
@@ -82,6 +90,8 @@ paymentAccountMockService._hydrateForTests([
     type: 'PHYSICAL_CASH',
     provider: 'Till Cash',
     accountNumber: 'TILL-OTH',
+    maskedNumber: '****',
+    hasActivity: false,
     branchId: 'BR-OTH',
     branchName: 'Other Branch',
     openingBalance: 10000,
@@ -102,7 +112,9 @@ shiftMockService._hydrateForTests([
     userName: aliUser.fullName,
     branchId,
     branchName: 'Defensive View',
+    counterId: 'CTR-1',
     counterName: 'Counter 1',
+    startedAt: '2026-12-14T09:00:00.000Z',
     openedAt: '2026-12-14T09:00:00.000Z',
     status: 'ACTIVE',
     openingBalances: { cash: 91600, jazzCash: 0, easyPaisa: 0, loadWallet: 0, accounts: [] },
@@ -133,7 +145,7 @@ const expectThrow = (fn: () => void, label: string) => {
 
 expectThrow(
   () =>
-    salesMockService.collectInvoicePayment({
+    salesMockService.collectPayment({
       invoiceId: 'INV-NONEXISTENT',
       paymentAccountId: 'CASH-SA',
       paymentMethod: 'CASH',

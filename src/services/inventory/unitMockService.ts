@@ -5,6 +5,7 @@
 
 import { Unit } from '../../types/inventory';
 import { loadPersistedData, savePersistedData } from '../storage/appDataPersistence';
+import { inventoryApiService } from './inventoryApiService';
 
 const UNITS_STORAGE_KEY = 'lc_store_units';
 
@@ -22,6 +23,18 @@ class UnitMockService {
   );
 
   private listeners: (() => void)[] = [];
+
+  async refreshUnits(): Promise<Unit[]> {
+    const res = await inventoryApiService.listUnits();
+    this.units = (res.units || []).map((u: any) => ({
+      id: u.id,
+      name: u.name,
+      shortName: u.shortName || 'pcs',
+      status: u.status || 'ACTIVE',
+    }));
+    this.listeners.forEach((l) => l());
+    return [...this.units];
+  }
 
   subscribe(listener: () => void): () => void {
     this.listeners.push(listener);

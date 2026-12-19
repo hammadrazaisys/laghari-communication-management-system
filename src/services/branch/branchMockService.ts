@@ -1,7 +1,5 @@
 import { Branch } from '../../types/branch';
-import { loadPersistedData, savePersistedData } from '../storage/appDataPersistence';
-
-const BRANCHES_STORAGE_KEY = 'lc_store_branches';
+import { apiRequest, ApiError } from '../api/apiClient';
 
 export interface BranchFormData {
   name: string;
@@ -15,17 +13,44 @@ export interface BranchFormData {
   status: 'ACTIVE' | 'INACTIVE';
 }
 
-class BranchMockService {
-  private branches: Branch[];
-  private listeners: Set<() => void> = new Set();
+function mapBackendBranch(b: any): Branch {
+  return {
+    id: b.id,
+    name: b.name,
+    code: b.code,
+    phone: b.phone || '',
+    address: b.address || '',
+    city: b.city || '',
+    openingDate: b.createdAt ? String(b.createdAt).split('T')[0] : new Date().toISOString().split('T')[0],
+    status: b.status || 'ACTIVE',
+    isMain: Boolean(b.isMain),
+    defaultCounterName: 'Counter 1',
+    notes: '',
+    assignedAdminName: b.assignedAdminName || 'Unassigned',
+    usersCount: b._count?.users ?? b.usersCount ?? 0,
+    todaySales: 0,
+  };
+}
 
-  constructor() {
-    this.branches = loadPersistedData<Branch[]>(BRANCHES_STORAGE_KEY, []);
-  }
+class BranchMockService {
+  private branches: Branch[] = [];
+  private listeners: Set<() => void> = new Set();
 
   _hydrateForTests(seedBranches: Branch[]): void {
     this.branches = seedBranches.map((b) => ({ ...b }));
-    this.listeners.forEach((l) => l());
+    this.notify();
+  }
+
+  clearCache(): void {
+    this.branches = [];
+    this.notify();
+  }
+
+  async refreshBranches(): Promise<Branch[]> {
+    const res = await apiRequest<{ success: boolean; branches: any[] }>('/branches');
+    this.branches = (res.branches || []).map(mapBackendBranch);
+    this.notify();
+    return [...this.branches];
   }
 
   getBranches(): Branch[] {
@@ -43,93 +68,81 @@ class BranchMockService {
     );
   }
 
+  async addBranchAsync(data: BranchFormData): Promise<{ success: boolean; branch?: Branch; error?: string }> {
+    try {
+      const res = await apiRequest<{ success: boolean; branch: any }>('/branches', {
+        method: 'POST',
+        body: {
+          code: data.code.trim().toUpperCase(),
+          name: data.name.trim(),
+          city: data.city.trim(),
+          address: data.address?.trim() || undefined,
+          phone: data.phone?.trim() || undefined,
+          status: data.status || 'ACTIVE',
+        },
+      });
+      const mapped = mapBackendBranch(res.branch);
+      this.branches = [...this.branches, mapped];
+      this.notify();
+      return { success: true, branch: mapped };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err instanceof ApiError ? err.message : 'Failed to create branch.',
+      };
+    }
+  }
+
+  async updateBranchAsync(id: string, data: Partial<BranchFormData>): Promise<{ success: boolean; branch?: Branch; error?: string }> {
+    try {
+      const res = await apiRequest<{ success: boolean; branch: any }>(`/branches/${id}`, {
+        method: 'PATCH',
+        body: {
+          ...(data.code !== undefined ? { code: data.code.trim().toUpperCase() } : {}),
+          ...(data.name !== undefined ? { name: data.name.trim() } : {}),
+          ...(data.city !== undefined ? { city: data.city.trim() } : {}),
+          ...(data.address !== undefined ? { address: data.address.trim() } : {}),
+          ...(data.phone !== undefined ? { phone: data.phone.trim() } : {}),
+          ...(data.status !== undefined ? { status: data.status } : {}),
+        },
+      });
+      const mapped = mapBackendBranch(res.branch);
+      this.branches = this.branches.map((b) => (b.id === id ? mapped : b));
+      this.notify();
+      return { success: true, branch: mapped };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err instanceof ApiError ? err.message : 'Failed to update branch.',
+      };
+    }
+  }
+
+  // Legacy sync wrappers retained only for non-migrated test harnesses
   addBranch(data: BranchFormData): { success: boolean; branch?: Branch; error?: string } {
-    if (!data.name.trim()) {
-      return { success: false, error: 'Branch Name is required.' };
-    }
-    if (!data.code.trim()) {
-      return { success: false, error: 'Branch Code is required.' };
-    }
-    if (!this.validateBranchCodeUnique(data.code)) {
-      return { success: false, error: `Branch Code "${data.code}" is already in use.` };
-    }
-    if (!data.city.trim()) {
-      return { success: false, error: 'City is required.' };
-    }
-
-    const newId = `BR-00${this.branches.length + 1}`;
-    const newBranch: Branch = {
-      id: newId,
-      name: data.name.trim(),
-      code: data.code.trim().toUpperCase(),
-      phone: data.phone?.trim() || '',
-      address: data.address?.trim() || '',
-      city: data.city.trim(),
-      openingDate: data.openingDate || new Date().toISOString().split('T')[0],
-      status: data.status || 'ACTIVE',
-      isMain: false,
-      defaultCounterName: data.defaultCounterName?.trim() || 'Counter 1',
-      notes: data.notes?.trim() || '',
-      assignedAdminName: 'Unassigned',
-      usersCount: 0,
-      todaySales: 0,
-    };
-
-    this.branches.push(newBranch);
-    this.notify();
-    return { success: true, branch: newBranch };
+    return { success: false, error: 'Use addBranchAsync for real backend branch creation.' };
   }
 
   updateBranch(id: string, data: Partial<BranchFormData>): { success: boolean; branch?: Branch; error?: string } {
-    const index = this.branches.findIndex((b) => b.id === id);
-    if (index === -1) {
-      return { success: false, error: 'Branch not found.' };
-    }
-
-    if (data.code && !this.validateBranchCodeUnique(data.code, id)) {
-      return { success: false, error: `Branch Code "${data.code}" is already in use.` };
-    }
-
-    const existing = this.branches[index];
-    const updated: Branch = {
-      ...existing,
-      ...data,
-      name: data.name ? data.name.trim() : existing.name,
-      code: data.code ? data.code.trim().toUpperCase() : existing.code,
-      city: data.city ? data.city.trim() : existing.city,
-    };
-
-    this.branches[index] = updated;
-    this.notify();
-    return { success: true, branch: updated };
+    return { success: false, error: 'Use updateBranchAsync for real backend branch updates.' };
   }
 
   deactivateBranch(id: string): { success: boolean; error?: string } {
-    const branch = this.branches.find((b) => b.id === id);
-    if (!branch) return { success: false, error: 'Branch not found.' };
-    if (branch.isMain) {
-      return { success: false, error: 'The HQ Main Branch cannot be deactivated.' };
-    }
-    branch.status = 'INACTIVE';
-    this.notify();
-    return { success: true };
+    return { success: false, error: 'Use updateBranchAsync for real backend branch updates.' };
   }
 
   reactivateBranch(id: string): { success: boolean; error?: string } {
-    const branch = this.branches.find((b) => b.id === id);
-    if (!branch) return { success: false, error: 'Branch not found.' };
-    branch.status = 'ACTIVE';
-    this.notify();
-    return { success: true };
+    return { success: false, error: 'Use updateBranchAsync for real backend branch updates.' };
   }
 
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
   }
 
   private notify() {
-    savePersistedData(BRANCHES_STORAGE_KEY, this.branches);
     this.listeners.forEach((l) => l());
   }
 }

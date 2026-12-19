@@ -1,11 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, AlertTriangle, StopCircle } from 'lucide-react';
 import { useAuth } from '../../store/authContext';
+import { shiftApiService } from '../../services/shift/shiftApiService';
+import { salesApiService } from '../../services/sales/salesApiService';
 import { useBranch } from '../../store/branchContext';
-import {
-  shiftMockService,
-  SHIFT_VARIANCE_TOLERANCE,
-} from '../../services/shift/shiftMockService';
+import { SHIFT_VARIANCE_TOLERANCE } from '../../services/shift/shiftMockService';
 import { WorkflowPageLayout } from '../../components/layout/workflow-page-layout';
 import { Button } from '../../components/ui/button';
 import { cn } from '../../utils/cn';
@@ -22,31 +21,56 @@ export const SalesShiftClosePage: React.FC<SalesShiftClosePageProps> = ({
   const { session } = useAuth();
   const { currentBranch } = useBranch();
   const userId = session?.user.id || 'usr-sales-001';
+  const branchId = session?.assignedBranch || currentBranch?.id || '';
   const branchName = currentBranch?.name || 'Selected Branch';
 
-  const activeShift = useMemo(
-    () => shiftMockService.getActiveShiftForUser(userId),
-    [userId]
-  );
+  const [activeShift, setActiveShift] = useState<any | null>(null);
+  const [expectedCashAmount, setExpectedCashAmount] = useState<number>(0);
+  const [loadingShift, setLoadingShift] = useState<boolean>(true);
+  const [actualCashInput, setActualCashInput] = useState<string>('');
+  const [actualJazzCashInput, setActualJazzCashInput] = useState<string>('0');
+  const [actualEasyPaisaInput, setActualEasyPaisaInput] = useState<string>('0');
+  const [actualLoadWalletInput, setActualLoadWalletInput] = useState<string>('0');
 
-  const [actualCashInput, setActualCashInput] = useState<string>(() =>
-    activeShift ? shiftMockService.getShiftExpectedCashBreakdown(activeShift.id).expectedCash.toString() : ''
-  );
-  const [actualJazzCashInput, setActualJazzCashInput] = useState<string>(() =>
-    activeShift ? activeShift.expectedBalances.jazzCash.toString() : ''
-  );
-  const [actualEasyPaisaInput, setActualEasyPaisaInput] = useState<string>(() =>
-    activeShift ? activeShift.expectedBalances.easyPaisa.toString() : ''
-  );
-  const [actualLoadWalletInput, setActualLoadWalletInput] = useState<string>(() =>
-    activeShift ? activeShift.expectedBalances.loadWallet.toString() : ''
-  );
+  useEffect(() => {
+    let active = true;
+    setLoadingShift(true);
+    salesApiService
+      .getActiveShift(branchId && branchId !== 'ALL' ? branchId : undefined)
+      .then(async (res) => {
+        if (!active) return;
+        const sh = res?.shift || null;
+        setActiveShift(sh);
+        if (sh) {
+          try {
+            const sum = await shiftApiService.getShiftSummary(sh.id);
+            if (!active) return;
+            const exp = Number(sum?.expectedCash ?? sh.openingCash ?? 0);
+            setExpectedCashAmount(exp);
+            setActualCashInput(String(exp));
+          } catch {
+            const fallback = Number(sh.openingCash ?? 0);
+            setExpectedCashAmount(fallback);
+            setActualCashInput(String(fallback));
+          }
+        }
+      })
+      .catch(() => {
+        if (active) setActiveShift(null);
+      })
+      .finally(() => {
+        if (active) setLoadingShift(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [userId, branchId]);
   const [varianceReasonInput, setVarianceReasonInput] = useState<string>('');
   const [closeNotesInput, setCloseNotesInput] = useState<string>('');
   const [closeError, setCloseError] = useState<string | null>(null);
 
   const closeVariances = useMemo(() => {
-    if (!activeShift) {
+  if (!activeShift) {
       return { cashVar: 0, jcVar: 0, epVar: 0, loadVar: 0, totalVar: 0 };
     }
     const actCash = Number(actualCashInput) || 0;
@@ -54,50 +78,61 @@ export const SalesShiftClosePage: React.FC<SalesShiftClosePageProps> = ({
     const actEp = Number(actualEasyPaisaInput) || 0;
     const actLoad = Number(actualLoadWalletInput) || 0;
 
-    const expectedCash = shiftMockService.getShiftExpectedCashBreakdown(activeShift.id).expectedCash;
-    const cashVar = actCash - expectedCash;
-    const jcVar = actJc - activeShift.expectedBalances.jazzCash;
-    const epVar = actEp - activeShift.expectedBalances.easyPaisa;
-    const loadVar = actLoad - activeShift.expectedBalances.loadWallet;
+    const expJc = Number(activeShift.expectedBalances?.jazzCash ?? 0);
+    const expEp = Number(activeShift.expectedBalances?.easyPaisa ?? 0);
+    const expLoad = Number(activeShift.expectedBalances?.loadWallet ?? 0);
+    const cashVar = actCash - expectedCashAmount;
+    const jcVar = actJc - expJc;
+    const epVar = actEp - expEp;
+    const loadVar = actLoad - expLoad;
     const totalVar = Math.abs(cashVar) + Math.abs(jcVar) + Math.abs(epVar) + Math.abs(loadVar);
 
     return { cashVar, jcVar, epVar, loadVar, totalVar };
   }, [
     activeShift,
+    expectedCashAmount,
     actualCashInput,
     actualJazzCashInput,
     actualEasyPaisaInput,
     actualLoadWalletInput,
   ]);
 
-  const handleConfirmCloseShift = (e?: React.FormEvent) => {
+  const handleConfirmCloseShift = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!activeShift) return;
     setCloseError(null);
 
     const actCash = Math.max(0, Number(actualCashInput) || 0);
-    const actJc = Math.max(0, Number(actualJazzCashInput) || 0);
-    const actEp = Math.max(0, Number(actualEasyPaisaInput) || 0);
-    const actLoad = Math.max(0, Number(actualLoadWalletInput) || 0);
-
-    const res = shiftMockService.closeShift({
-      shiftId: activeShift.id,
-      actualCash: actCash,
-      actualJazzCash: actJc,
-      actualEasyPaisa: actEp,
-      actualLoadWallet: actLoad,
-      varianceReason: varianceReasonInput,
-      notes: closeNotesInput,
-    });
-
-    if (!res.success) {
-      setCloseError(res.error || 'Failed to submit shift closing.');
-      return;
+    try {
+      await shiftApiService.closeShift({
+        shiftId: activeShift.id,
+        branchId: activeShift.branchId || session?.assignedBranch || '',
+        actualCash: actCash,
+        varianceReason: varianceReasonInput || undefined,
+      });
+      if (onSuccess) onSuccess();
+      else onBack();
+    } catch (err: any) {
+      setCloseError(err?.message || 'Failed to submit shift closing.');
     }
-
-    if (onSuccess) onSuccess();
-    else onBack();
   };
+
+  if (loadingShift) {
+    return (
+      <WorkflowPageLayout
+        title="Close Shift Reconciliation"
+        subtitle="Loading Active Shift..."
+        branchLabel={branchName}
+        isBranchLocked={true}
+        onBack={onBack}
+        testId="sales-shift-close-page"
+      >
+        <div className="p-8 text-center bg-white rounded-xl border border-slate-200 text-xs text-slate-500">
+          Loading active shift reconciliation...
+        </div>
+      </WorkflowPageLayout>
+    );
+  }
 
   if (!activeShift) {
     return (
@@ -125,7 +160,7 @@ export const SalesShiftClosePage: React.FC<SalesShiftClosePageProps> = ({
   return (
     <WorkflowPageLayout
       title="Close Shift Reconciliation"
-      subtitle={`${activeShift.id} · ${activeShift.counterName}`}
+      subtitle={`${activeShift.id} · ${activeShift.counterName || 'Counter'}`}
       branchLabel={branchName}
       isBranchLocked={true}
       onBack={onBack}
@@ -171,7 +206,7 @@ export const SalesShiftClosePage: React.FC<SalesShiftClosePageProps> = ({
             <span className="text-[11px] text-slate-500 font-normal">
               Expected:{' '}
               <strong className="text-slate-900 font-mono">
-                Rs {shiftMockService.getShiftExpectedCashBreakdown(activeShift.id).expectedCash.toLocaleString()}
+                Rs {expectedCashAmount.toLocaleString()}
               </strong>
             </span>
           </div>
@@ -208,7 +243,7 @@ export const SalesShiftClosePage: React.FC<SalesShiftClosePageProps> = ({
             <span className="text-[11px] text-slate-500 font-normal">
               Expected:{' '}
               <strong className="text-slate-900 font-mono">
-                Rs {activeShift.expectedBalances.jazzCash.toLocaleString()}
+                Rs {Number(activeShift.expectedBalances?.jazzCash ?? 0).toLocaleString()}
               </strong>
             </span>
           </div>
@@ -245,7 +280,7 @@ export const SalesShiftClosePage: React.FC<SalesShiftClosePageProps> = ({
             <span className="text-[11px] text-slate-500 font-normal">
               Expected:{' '}
               <strong className="text-slate-900 font-mono">
-                Rs {activeShift.expectedBalances.easyPaisa.toLocaleString()}
+                Rs {Number(activeShift.expectedBalances?.easyPaisa ?? 0).toLocaleString()}
               </strong>
             </span>
           </div>
@@ -282,7 +317,7 @@ export const SalesShiftClosePage: React.FC<SalesShiftClosePageProps> = ({
             <span className="text-[11px] text-slate-500 font-normal">
               Expected:{' '}
               <strong className="text-slate-900 font-mono">
-                Rs {activeShift.expectedBalances.loadWallet.toLocaleString()}
+                Rs {Number(activeShift.expectedBalances?.loadWallet ?? 0).toLocaleString()}
               </strong>
             </span>
           </div>

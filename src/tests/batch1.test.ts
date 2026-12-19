@@ -40,7 +40,7 @@ if (typeof globalThis.sessionStorage === 'undefined' || !globalThis.sessionStora
 }
 
 import { authService } from '../services/auth/authService';
-import { userMockService } from '../services/user/userMockService';
+import { inMemoryUserTestService as userMockService } from './helpers/inMemoryUserTestService';
 import { paymentAccountMockService } from '../services/account/paymentAccountMockService';
 import { settlementMockService } from '../services/settlement/settlementMockService';
 import { dashboardMockService } from '../services/dashboard/dashboardMockService';

@@ -42,6 +42,7 @@ export interface ShiftRecord {
   counterId: string;
   counterName: string;
   startedAt: string;
+  openedAt?: string;
   closedAt?: string;
   status: ShiftStatus;
   openingBalances: {
@@ -415,7 +416,7 @@ class ShiftMockService {
     }
 
     const shiftCashAccountIds = new Set(shiftCashAccounts.map((a) => a.id));
-    const shiftStartMs = Date.parse(shift.openedAt);
+    const shiftStartMs = Date.parse(shift.openedAt || shift.startedAt);
     const shiftEndMs = shift.closedAt ? Date.parse(shift.closedAt) : Number.POSITIVE_INFINITY;
 
     let cashTransfersReceived = 0;

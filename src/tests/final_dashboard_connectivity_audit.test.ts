@@ -29,7 +29,7 @@ import { financialReportService } from '../services/reports/financialReportServi
 import { shiftReportService } from '../services/reports/shiftReportService';
 import { dailyReconciliationService } from '../services/reports/dailyReconciliationService';
 import { reportDateRangeService } from '../services/reports/reportDateRangeService';
-import { userMockService } from '../services/user/userMockService';
+import { inMemoryUserTestService as userMockService } from './helpers/inMemoryUserTestService';
 import { paymentAccountMockService } from '../services/account/paymentAccountMockService';
 import { accountLedgerMockService } from '../services/account/accountLedgerMockService';
 import { accountTransferMockService } from '../services/account/accountTransferMockService';

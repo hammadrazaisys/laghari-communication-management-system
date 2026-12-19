@@ -34,6 +34,8 @@ import { customerLedgerMockService } from '../../services/customer/customerLedge
 import { salesReturnMockService } from '../../services/sales/salesReturnMockService';
 import { salesReversalMockService } from '../../services/sales/salesReversalMockService';
 import { salesReportService } from '../../services/reports/salesReportService';
+import { salesApiService } from '../../services/sales/salesApiService';
+import { mapApiSalesInvoice, mapApiSalesReturn } from '../../services/api/domainMappers';
 import { CurrencyText } from '../../components/ui/currency-text';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
@@ -101,6 +103,42 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
 
   useEffect(() => {
     refreshData();
+    Promise.all([
+      salesApiService.listSales(currentBranchId),
+      salesApiService.listCustomers(currentBranchId),
+      salesApiService.listSaleReturns(currentBranchId),
+    ])
+      .then(([salesRes, custRes, retRes]) => {
+        if (salesRes?.sales) {
+          setInvoices(salesRes.sales.map((s) => mapApiSalesInvoice(s)));
+        }
+        if (custRes?.customers) {
+          setCustomers(
+            custRes.customers.map((c: any) => ({
+              id: c.id,
+              customerCode: c.customerCode || c.id,
+              name: c.name,
+              mobile: c.mobile || '',
+              email: c.email || undefined,
+              address: c.address || undefined,
+              customerType: c.customerType || 'RETAIL',
+              openingBalance: Number(c.openingBalance || 0),
+              status: c.status || 'ACTIVE',
+              notes: c.notes || undefined,
+              branchId: c.branchId || undefined,
+              createdAt: c.createdAt || new Date().toISOString(),
+              createdBy: c.createdById || 'System',
+            }))
+          );
+        }
+        if (retRes?.returns) {
+          setReturns(retRes.returns.map((r) => mapApiSalesReturn(r)));
+        }
+      })
+      .catch(() => {
+        // Never substitute fake sales/customer data on API failure
+      });
+
     const unsubSales = salesMockService.subscribe(refreshData);
     const unsubCust = customerMockService.subscribe(refreshData);
     const unsubCustLedger = customerLedgerMockService.subscribe(() => setLedgerTick((t) => t + 1));

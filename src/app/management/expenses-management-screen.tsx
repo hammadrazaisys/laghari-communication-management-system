@@ -31,6 +31,9 @@ import {
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
 import { useToast } from '../../components/ui/toast';
+import { expenseApiService } from '../../services/expense/expenseApiService';
+import { accountApiService } from '../../services/account/accountApiService';
+import { mapApiPaymentAccount } from '../../services/api/domainMappers';
 import { Dialog } from '../../components/ui/dialog';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
@@ -124,6 +127,53 @@ export const ManagementExpensesScreen: React.FC = () => {
   }, [branchFilter]);
 
   useEffect(() => {
+    Promise.all([
+      expenseApiService.listExpenses(branchFilter),
+      expenseApiService.listCategories(branchFilter),
+      accountApiService.listAccounts(branchFilter),
+    ])
+      .then(([expRes, catRes, accRes]) => {
+        if (expRes?.expenses) {
+          setExpenses(
+            expRes.expenses.map((e: any) => ({
+              id: e.id,
+              expenseNumber: e.expenseNo || e.id,
+              categoryId: e.categoryId,
+              categoryName: e.category?.name || 'Expense',
+              amount: Number(e.amount || 0),
+              expenseDate: e.expenseDate || e.createdAt,
+              description: e.description || '',
+              paymentMethod: e.paymentMethod || 'CASH',
+              paymentAccountId: e.paymentAccountId,
+              paymentAccountName: e.paymentAccountId,
+              branchId: e.branchId,
+              shiftId: e.shiftId || undefined,
+              userId: e.userId,
+              status: e.status || 'POSTED',
+              createdAt: e.createdAt || new Date().toISOString(),
+            })) as any
+          );
+        }
+        if (catRes?.categories) {
+          setCategories(
+            catRes.categories.map((c: any) => ({
+              id: c.id,
+              name: c.name,
+              description: c.description || '',
+              status: c.status || 'ACTIVE',
+              branchId: c.branchId || undefined,
+              createdAt: c.createdAt || new Date().toISOString(),
+            })) as any
+          );
+        }
+        if (accRes?.accounts) {
+          setAllAccounts(accRes.accounts.map((a) => mapApiPaymentAccount(a)));
+        }
+      })
+      .catch(() => {
+        // Never substitute fake expense data on API failure
+      });
+
     const unsubExp = expenseMockService.subscribe(() => {
       setExpenses(expenseMockService.getExpenses(branchFilter));
     });
@@ -181,7 +231,7 @@ export const ManagementExpensesScreen: React.FC = () => {
         map.set(u.id, { id: u.id, name: u.fullName, role: u.role });
       }
     }
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+    return Array.from(map.values()).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
   }, [expenses, session?.user.role, branchFilter]);
 
   const activeDateRange = useMemo(() => {

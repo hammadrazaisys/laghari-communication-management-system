@@ -11,7 +11,9 @@ export class MockAuthRepository {
     await new Promise((resolve) => setTimeout(resolve, 150));
 
     const trimmedUsername = credentials.username.trim().toLowerCase();
-    const user: ManagedUserRecord | undefined = userMockService.findByUsername(trimmedUsername);
+    const user: ManagedUserRecord | undefined = userMockService
+      .getUsers('SUPER_ADMIN', null)
+      .find((u) => u.username.toLowerCase() === trimmedUsername);
 
     if (!user) {
       return {

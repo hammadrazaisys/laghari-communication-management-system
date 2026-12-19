@@ -1,6 +1,9 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
+import { salesApiService } from '../../services/sales/salesApiService';
+import { accountApiService } from '../../services/account/accountApiService';
+import { mapApiPaymentAccount } from '../../services/api/domainMappers';
 import { CurrencyText } from '../../components/ui/currency-text';
 import {
   shiftMockService,
@@ -73,6 +76,43 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
   const [openingLoadWalletInput, setOpeningLoadWalletInput] = useState<string>(() =>
     String(shiftMockService.getSuggestedOpeningCarry(userId, branchId).openingLoadWallet)
   );
+  useEffect(() => {
+    if (!branchId) return;
+    Promise.all([
+      salesApiService.getActiveShift(branchId),
+      accountApiService.listAccounts(branchId),
+    ])
+      .then(([shiftRes, accRes]) => {
+        if (shiftRes?.shift) {
+          const openingCash = Number(shiftRes.shift.openingCash || 0);
+          setActiveShift({
+            id: shiftRes.shift.id,
+            userId: shiftRes.shift.userId,
+            userName: session?.user.fullName || '',
+            branchId: shiftRes.shift.branchId,
+            branchName: branchName || '',
+            counterId: shiftRes.shift.counterId || '',
+            counterName: shiftRes.shift.counterName || 'Counter',
+            startedAt: shiftRes.shift.openedAt || new Date().toISOString(),
+            openedAt: shiftRes.shift.openedAt || new Date().toISOString(),
+            status: shiftRes.shift.status,
+            openingBalances: { cash: openingCash, jazzCash: 0, easyPaisa: 0, loadWallet: 0, accounts: [] },
+            expectedBalances: { cash: openingCash, jazzCash: 0, easyPaisa: 0, loadWallet: 0, accounts: [] },
+          } as ShiftRecord);
+        }
+        if (accRes?.accounts) {
+          setAssignedAccounts(
+            accRes.accounts
+              .filter((a) => a.status === 'ACTIVE' && (a.assignedUserIds || []).includes(userId))
+              .map((a) => mapApiPaymentAccount(a))
+          );
+        }
+      })
+      .catch(() => {
+        // Never substitute fake shift/account data on API failure
+      });
+  }, [branchId, userId]);
+
   useEffect(() => {
     if (!activeShift) {
       setOpeningCashInput(String(carrySuggestion.carryAmount));
@@ -354,25 +394,25 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                   <span className="text-[10px] text-slate-400 block font-semibold">Physical Cash</span>
                   <CurrencyText amount={shiftMockService.getShiftExpectedCashBreakdown(activeShift.id).expectedCash} size="md" className="font-semibold text-slate-900 mt-0.5" />
-                  <span className="text-[9px] text-slate-400 block mt-0.5">Opening: Rs {activeShift.openingBalances.cash.toLocaleString()}</span>
+                  <span className="text-[9px] text-slate-400 block mt-0.5">Opening: Rs {Number(activeShift.openingBalances?.cash ?? 0).toLocaleString()}</span>
                 </div>
 
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                   <span className="text-[10px] text-slate-400 block font-semibold">JazzCash Float</span>
-                  <CurrencyText amount={activeShift.expectedBalances.jazzCash} size="md" className="font-semibold text-slate-900 mt-0.5" />
-                  <span className="text-[9px] text-slate-400 block mt-0.5">Opening: Rs {activeShift.openingBalances.jazzCash.toLocaleString()}</span>
+                  <CurrencyText amount={Number(activeShift.expectedBalances?.jazzCash ?? 0)} size="md" className="font-semibold text-slate-900 mt-0.5" />
+                  <span className="text-[9px] text-slate-400 block mt-0.5">Opening: Rs {Number(activeShift.openingBalances?.jazzCash ?? 0).toLocaleString()}</span>
                 </div>
 
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                   <span className="text-[10px] text-slate-400 block font-semibold">Easypaisa Float</span>
-                  <CurrencyText amount={activeShift.expectedBalances.easyPaisa} size="md" className="font-semibold text-slate-900 mt-0.5" />
-                  <span className="text-[9px] text-slate-400 block mt-0.5">Opening: Rs {activeShift.openingBalances.easyPaisa.toLocaleString()}</span>
+                  <CurrencyText amount={Number(activeShift.expectedBalances?.easyPaisa ?? 0)} size="md" className="font-semibold text-slate-900 mt-0.5" />
+                  <span className="text-[9px] text-slate-400 block mt-0.5">Opening: Rs {Number(activeShift.openingBalances?.easyPaisa ?? 0).toLocaleString()}</span>
                 </div>
 
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                   <span className="text-[10px] text-slate-400 block font-semibold">Load Pool</span>
-                  <CurrencyText amount={activeShift.expectedBalances.loadWallet} size="md" className="font-semibold text-slate-900 mt-0.5" />
-                  <span className="text-[9px] text-slate-400 block mt-0.5">Opening: Rs {activeShift.openingBalances.loadWallet.toLocaleString()}</span>
+                  <CurrencyText amount={Number(activeShift.expectedBalances?.loadWallet ?? 0)} size="md" className="font-semibold text-slate-900 mt-0.5" />
+                  <span className="text-[9px] text-slate-400 block mt-0.5">Opening: Rs {Number(activeShift.openingBalances?.loadWallet ?? 0).toLocaleString()}</span>
                 </div>
               </div>
             </div>

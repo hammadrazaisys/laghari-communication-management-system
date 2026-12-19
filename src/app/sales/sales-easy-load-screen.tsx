@@ -56,6 +56,10 @@ import {
   PaymentAccount,
 } from '../../services/account/paymentAccountMockService';
 import { useToast } from '../../components/ui/toast';
+import { moneyServicesApiService } from '../../services/moneyService/moneyServicesApiService';
+import { salesApiService } from '../../services/sales/salesApiService';
+import { accountApiService } from '../../services/account/accountApiService';
+import { mapApiPaymentAccount } from '../../services/api/domainMappers';
 
 export interface SalesEasyLoadScreenProps {
   onBackToHome?: () => void;
@@ -85,30 +89,14 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
 
   const [activeTab, setActiveTab] = useState<'NEW_LOAD' | 'HISTORY'>('NEW_LOAD');
 
-  // Subscribed States
-  const [activeShift, setActiveShift] = useState<ShiftRecord | undefined>(() =>
-    shiftMockService.getActiveShiftForUser(userId)
-  );
-  const [providers, setProviders] = useState<LoadProvider[]>(() =>
-    loadProviderMockService.getActiveProviders()
-  );
-  const [packages, setPackages] = useState<LoadPackage[]>(() =>
-    loadPackageMockService.getPackages()
-  );
-  const [customers] = useState<Customer[]>(() => customerMockService.getCustomers());
-  const [loadAccounts, setLoadAccounts] = useState<LoadAccount[]>(() =>
-    userRole === 'SUPER_ADMIN'
-      ? loadAccountMockService.getLoadAccounts(branchId)
-      : loadAccountMockService.getLoadAccountsForUser(userId, branchId)
-  );
-  const [userAccounts, setUserAccounts] = useState<PaymentAccount[]>(() =>
-    userRole === 'SUPER_ADMIN'
-      ? paymentAccountMockService.getAccounts(branchId)
-      : paymentAccountMockService.getAccountsForUser(userId, branchId)
-  );
-  const [transactions, setTransactions] = useState<EasyLoadTransaction[]>(() =>
-    easyLoadMockService.getTransactions(branchId)
-  );
+  // Live PostgreSQL-hydrated states (no mock data fallback)
+  const [activeShift, setActiveShift] = useState<ShiftRecord | undefined>(undefined);
+  const [providers, setProviders] = useState<LoadProvider[]>([]);
+  const [packages, setPackages] = useState<LoadPackage[]>([]);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [loadAccounts, setLoadAccounts] = useState<LoadAccount[]>([]);
+  const [userAccounts, setUserAccounts] = useState<PaymentAccount[]>([]);
+  const [transactions, setTransactions] = useState<EasyLoadTransaction[]>([]);
 
   // Form Fields
   const [saleType, setSaleType] = useState<EasyLoadSaleType>('LOAD');
@@ -139,40 +127,119 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
   const [historyProviderFilter, setHistoryProviderFilter] = useState('ALL');
 
   useEffect(() => {
-    const unsubShift = shiftMockService.subscribe(() => {
-      setActiveShift(shiftMockService.getActiveShiftForUser(userId));
-    });
-    const unsubLoadAccounts = loadAccountMockService.subscribe(() => {
+    let active = true;
+    const scope = branchId && branchId !== 'ALL' ? branchId : undefined;
+    Promise.all([
+      salesApiService.getActiveShift(scope).catch(() => ({ shift: null })),
+      moneyServicesApiService.listEasyLoadNetworks().catch(() => ({ networks: [] })),
+      moneyServicesApiService.listEasyLoadPackages().catch(() => ({ packages: [] })),
+      accountApiService.listAccounts(scope).catch(() => ({ accounts: [] })),
+      salesApiService.listCustomers(scope).catch(() => ({ customers: [] })),
+      moneyServicesApiService.listEasyLoadTransactions({ branchId: scope }).catch(() => ({ transactions: [] })),
+    ]).then(([shiftRes, netRes, pkgRes, accRes, custRes, txnRes]) => {
+      if (!active) return;
+      const sh = shiftRes?.shift;
+      if (sh) {
+        const openCash = Number(sh.openingCash || 0);
+        setActiveShift({
+          id: sh.id,
+          userId: sh.userId,
+          userName,
+          branchId: sh.branchId,
+          branchName,
+          counterId: sh.counterId || '',
+          counterName: sh.counterName || 'Counter',
+          startedAt: sh.openedAt || new Date().toISOString(),
+          openedAt: sh.openedAt || new Date().toISOString(),
+          status: sh.status,
+          openingBalances: { cash: openCash, jazzCash: 0, easyPaisa: 0, loadWallet: 0, accounts: [] },
+          expectedBalances: { cash: openCash, jazzCash: 0, easyPaisa: 0, loadWallet: 0, accounts: [] },
+        } as ShiftRecord);
+      } else {
+        setActiveShift(undefined);
+      }
+      const mappedNets = (netRes.networks || []).filter((n) => n.status === 'ACTIVE');
+      setProviders(
+        mappedNets.map((n) => ({
+          id: n.id,
+          name: n.name,
+          code: n.code,
+          status: n.status,
+          commissionRate: Number(n.commissionRate || 0),
+          defaultPrefixes: [],
+        })) as unknown as LoadProvider[]
+      );
+      if (mappedNets[0]?.id) setSelectedProviderId((prev) => (mappedNets.some((m) => m.id === prev) ? prev : mappedNets[0].id));
+      setPackages(
+        (pkgRes.packages || [])
+          .filter((p) => p.status === 'ACTIVE')
+          .map((p) => ({
+            id: p.id,
+            providerId: p.networkId,
+            providerName: p.network?.name || '',
+            name: p.name,
+            code: p.code,
+            packageType: p.packageType || 'HYBRID',
+            faceValue: Number(p.faceValue || 0),
+            defaultCost: Number(p.defaultCost || 0),
+            defaultSellingPrice: Number(p.defaultSalePrice || 0),
+            status: p.status,
+          })) as unknown as LoadPackage[]
+      );
+      const allAccs = (accRes.accounts || []).map((a) => mapApiPaymentAccount(a, branchName));
+      const allowed = userRole === 'SUPER_ADMIN'
+        ? allAccs
+        : allAccs.filter((a) => a.status === 'ACTIVE' && (a.assignedUserIds || []).includes(userId));
       setLoadAccounts(
-        userRole === 'SUPER_ADMIN'
-          ? loadAccountMockService.getLoadAccounts(branchId)
-          : loadAccountMockService.getLoadAccountsForUser(userId, branchId)
+        allowed
+          .filter((a) => a.type === 'LOAD_WALLET' && a.status === 'ACTIVE')
+          .map((a) => ({
+            id: a.id,
+            name: a.name,
+            providerId: mappedNets[0]?.id || '',
+            providerName: a.provider,
+            branchId: a.branchId,
+            branchName: a.branchName,
+            currentBalance: a.currentBalance,
+            costBasisPool: a.currentBalance,
+            status: a.status,
+            assignedUserIds: a.assignedUserIds,
+          })) as unknown as LoadAccount[]
+      );
+      setUserAccounts(allowed.filter((a) => a.type !== 'LOAD_WALLET' && a.status === 'ACTIVE'));
+      setCustomers(
+        (custRes.customers || []).map((c) => ({
+          id: c.id,
+          name: c.name,
+          mobile: c.mobile || '',
+          status: c.status || 'ACTIVE',
+          createdAt: c.createdAt || '',
+          createdBy: c.createdById || '',
+        }))
+      );
+      setTransactions(
+        (txnRes.transactions || []).map((t) => ({
+          id: t.id,
+          transactionNo: t.txnNo || t.id,
+          providerId: t.networkId,
+          providerName: t.network?.name || '',
+          branchId: t.branchId,
+          branchName,
+          customerMobile: t.customerPhone || '',
+          faceValue: Number(t.loadAmount || 0),
+          customerCharged: Number(t.customerPaid || 0),
+          paidAmount: Number(t.customerPaid || 0),
+          commissionEarned: Number(t.commission || 0),
+          officialReference: t.providerRef || undefined,
+          status: t.status === 'POSTED' ? 'SUCCESS' : t.status,
+          userId: t.userId,
+          createdAt: t.createdAt,
+          postedAt: t.createdAt,
+        })) as unknown as EasyLoadTransaction[]
       );
     });
-    const unsubPackages = loadPackageMockService.subscribe(() => {
-      setPackages(loadPackageMockService.getPackages());
-    });
-    const unsubProviders = loadProviderMockService.subscribe(() => {
-      setProviders(loadProviderMockService.getActiveProviders());
-    });
-    const unsubAccounts = paymentAccountMockService.subscribe(() => {
-      setUserAccounts(
-        userRole === 'SUPER_ADMIN'
-          ? paymentAccountMockService.getAccounts(branchId)
-          : paymentAccountMockService.getAccountsForUser(userId, branchId)
-      );
-    });
-    const unsubTxns = easyLoadMockService.subscribe(() => {
-      setTransactions(easyLoadMockService.getTransactions(branchId));
-    });
-
     return () => {
-      unsubShift();
-      unsubLoadAccounts();
-      unsubPackages();
-      unsubProviders();
-      unsubAccounts();
-      unsubTxns();
+      active = false;
     };
   }, [userId, userRole, branchId]);
 
@@ -379,7 +446,7 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
     setShowReviewScreen(true);
   };
 
-  const handleConfirmAndPost = () => {
+  const handleConfirmAndPost = async () => {
     setFormError(null);
     setIsSubmitting(true);
 
@@ -410,25 +477,44 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
       idempotencyKey: `el-${Date.now()}-${customerMobile}`,
     };
 
-    const res = easyLoadMockService.postTransaction(postParams);
-    setIsSubmitting(false);
+    try {
+      const apiRes = await moneyServicesApiService.postEasyLoad({
+        branchId,
+        shiftId: activeShift?.id || undefined,
+        networkId: selectedProvider!.id,
+        walletAccountId: selectedLoadAccountId,
+        cashAccountId: resolvedPaidAmount > 0 ? selectedCollectionAccountId : undefined,
+        customerPhone: customerMobile.trim(),
+        loadAmount: Number(faceValue || 0),
+        customerPaid: resolvedPaidAmount > 0 ? resolvedPaidAmount : Number(customerCharged || faceValue || 0),
+        providerRef: officialReference?.trim() || undefined,
+        idempotencyKey: postParams.idempotencyKey,
+      });
 
-    if (!res.success || !res.transaction) {
+      setIsSubmitting(false);
       setShowReviewScreen(false);
-      setFormError(res.error || 'Failed to post Easy Load transaction.');
-      return;
+      setSuccessReceipt({
+        ...(apiRes.transaction || {}),
+        referenceNo: apiRes.transaction?.txnNo || postParams.idempotencyKey,
+        providerName: selectedProvider!.name,
+        customerMobile,
+        faceValue: Number(faceValue || 0),
+        customerCharged: Number(customerCharged || faceValue || 0),
+        commissionAmount: Number(apiRes.transaction?.commission || 0),
+      } as any);
+      setCustomerMobile('');
+      setFaceValue('');
+      setCustomerCharged('');
+      setPaidAmountInput('');
+      setSelectedPackageId('');
+      setPackageQuantity('1');
+      setOfficialReference('');
+      setNotes('');
+    } catch (err: any) {
+      setIsSubmitting(false);
+      setShowReviewScreen(false);
+      setFormError(err?.message || 'Failed to post Easy Load transaction.');
     }
-
-    setShowReviewScreen(false);
-    setSuccessReceipt(res.transaction);
-    setCustomerMobile('');
-    setFaceValue('');
-    setCustomerCharged('');
-    setPaidAmountInput('');
-    setSelectedPackageId('');
-    setPackageQuantity('1');
-    setOfficialReference('');
-    setNotes('');
   };
 
   const handleRequestReversal = () => {

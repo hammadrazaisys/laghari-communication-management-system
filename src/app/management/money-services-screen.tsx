@@ -31,6 +31,9 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
+import { moneyServicesApiService } from '../../services/moneyService/moneyServicesApiService';
+import { accountApiService } from '../../services/account/accountApiService';
+import { mapApiPaymentAccount } from '../../services/api/domainMappers';
 import { useToast } from '../../components/ui/toast';
 import { AlertDialog } from '../../components/ui/alert-dialog';
 
@@ -117,6 +120,48 @@ export const ManagementMoneyScreen: React.FC = () => {
       setDrafts(moneyServiceDraftService.getDrafts());
     };
     sync();
+
+    Promise.all([
+      accountApiService.listAccounts(branchScope),
+      moneyServicesApiService.listTransactions(branchScope),
+    ])
+      .then(([accRes, txnRes]) => {
+        if (accRes?.accounts) {
+          const mappedAccs: PaymentAccount[] = accRes.accounts.map((a) => mapApiPaymentAccount(a));
+          setAllAccounts(mappedAccs.filter((a) => a.type !== 'PHYSICAL_CASH' && a.type !== 'LOAD_WALLET'));
+          setCashCustodyAccounts(mappedAccs.filter((a) => a.type === 'PHYSICAL_CASH' && a.status === 'ACTIVE'));
+        }
+        if (txnRes?.transactions) {
+          setTransactions(
+            txnRes.transactions.map((t: any) => ({
+              id: t.id,
+              referenceNo: t.txnNo || t.id,
+              type: t.serviceType,
+              direction: t.direction,
+              providerName: t.providerName,
+              principalAmount: Number(t.principalAmount || 0),
+              serviceFee: Number(t.serviceCharge || 0),
+              commission: Number(t.commission || 0),
+              netAmount: Number(t.principalAmount || 0) + Number(t.serviceCharge || 0),
+              cashAccountId: t.cashAccountId || undefined,
+              digitalAccountId: t.digitalAccountId || undefined,
+              providerReference: t.providerRef || undefined,
+              senderPhone: t.senderPhone || undefined,
+              recipientPhone: t.recipientPhone || undefined,
+              branchId: t.branchId,
+              shiftId: t.shiftId || undefined,
+              userId: t.userId,
+              status: t.status || 'POSTED',
+              source: t.source || 'MANUAL',
+              createdAt: t.createdAt || new Date().toISOString(),
+            })) as any
+          );
+        }
+      })
+      .catch(() => {
+        // Never substitute fake money service data on API failure
+      });
+
     const unsubs = [
       paymentAccountMockService.subscribe(sync),
       accountLedgerMockService.subscribe(sync),

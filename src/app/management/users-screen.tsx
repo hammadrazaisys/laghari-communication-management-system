@@ -75,6 +75,7 @@ export const UsersScreen: React.FC = () => {
   const [tempPasswordNotice, setTempPasswordNotice] = useState<string | null>(null);
 
   useEffect(() => {
+    userMockService.refreshUsers().catch(() => {});
     const unsubscribe = userMockService.subscribe(() => {
       setUserList(userMockService.getUsers(session?.user.role || 'ADMIN', session?.assignedBranch));
     });
@@ -166,16 +167,12 @@ export const UsersScreen: React.FC = () => {
     });
   };
 
-  const handleSaveForm = (e: React.FormEvent) => {
+  const handleSaveForm = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
 
-    const actor = session
-      ? { id: session.user.id, role: session.user.role, assignedBranchId: session.assignedBranch }
-      : undefined;
-
     if (viewMode === 'add') {
-      const res = userMockService.addUser(formData, branchNameMap, actor);
+      const res = await userMockService.addUserAsync(formData);
       if (!res.success) {
         setFormError(res.error || 'Failed to create user.');
         return;
@@ -183,7 +180,7 @@ export const UsersScreen: React.FC = () => {
       setSelectedUserId(res.user?.id || null);
       setViewMode('detail');
     } else if (viewMode === 'edit' && selectedUserId) {
-      const res = userMockService.updateUser(selectedUserId, formData, branchNameMap, actor);
+      const res = await userMockService.updateUserAsync(selectedUserId, formData);
       if (!res.success) {
         setFormError(res.error || 'Failed to update user.');
         return;
@@ -192,21 +189,15 @@ export const UsersScreen: React.FC = () => {
     }
   };
 
-  const handleToggleStatus = (id: string) => {
-    const actor = session
-      ? { id: session.user.id, role: session.user.role, assignedBranchId: session.assignedBranch }
-      : undefined;
-    const res = userMockService.toggleUserStatus(id, actor);
+  const handleToggleStatus = async (id: string) => {
+    const res = await userMockService.toggleUserStatusAsync(id);
     if (!res.success) {
       toast.error(res.error || 'Could not change status.');
     }
   };
 
-  const handleResetPassword = (id: string) => {
-    const actor = session
-      ? { id: session.user.id, role: session.user.role, assignedBranchId: session.assignedBranch }
-      : undefined;
-    const res = userMockService.resetPassword(id, undefined, actor);
+  const handleResetPassword = async (id: string) => {
+    const res = await userMockService.resetPasswordAsync(id);
     if (!res.success) {
       toast.error(res.error || 'Could not reset password.');
       return;

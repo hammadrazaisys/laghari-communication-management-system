@@ -19,7 +19,7 @@ import {
 } from './fixtures/testApkDatasetSeeder';
 import { authService } from '../services/auth/authService';
 import { branchMockService } from '../services/branch/branchMockService';
-import { userMockService } from '../services/user/userMockService';
+import { inMemoryUserTestService as userMockService } from './helpers/inMemoryUserTestService';
 import { shiftMockService } from '../services/shift/shiftMockService';
 import { settlementMockService } from '../services/settlement/settlementMockService';
 import { paymentAccountMockService } from '../services/account/paymentAccountMockService';

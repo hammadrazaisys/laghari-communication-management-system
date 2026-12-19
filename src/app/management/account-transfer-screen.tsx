@@ -26,6 +26,8 @@ import {
   History,
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
+import { accountApiService } from '../../services/account/accountApiService';
+import { mapApiPaymentAccount, mapApiTransfer } from '../../services/api/domainMappers';
 
 export const AccountTransferScreen: React.FC = () => {
   const { session } = useAuth();
@@ -53,10 +55,26 @@ export const AccountTransferScreen: React.FC = () => {
   const [formError, setFormError] = useState<string | null>(null);
   const [transferSuccess, setTransferSuccess] = useState<AccountTransferRecord | null>(null);
 
+  const refreshFromApi = async (scope: string) => {
+    try {
+      const [accRes, trfRes] = await Promise.all([
+        accountApiService.listAccounts(scope),
+        accountApiService.listTransfers(scope),
+      ]);
+      if (accRes?.accounts) {
+        setAccounts(accRes.accounts.map((a) => mapApiPaymentAccount(a)));
+      }
+      if (trfRes?.transfers) {
+        setTransfers(trfRes.transfers.map((t) => mapApiTransfer(t)));
+      }
+    } catch {
+      // Never substitute fake accounts/transfers on API failure
+    }
+  };
+
   useEffect(() => {
     const scope = isSuperAdmin ? currentBranchId : session?.assignedBranch || '';
-    setAccounts(paymentAccountMockService.getAccounts(scope));
-    setTransfers(accountTransferMockService.getTransfers(scope));
+    refreshFromApi(scope);
     const unsubAccounts = paymentAccountMockService.subscribe(() => {
       setAccounts(paymentAccountMockService.getAccounts(scope));
     });
@@ -92,7 +110,7 @@ export const AccountTransferScreen: React.FC = () => {
 
   const numAmount = Math.max(0, Number(amountInput) || 0);
 
-  const handleExecuteTransfer = (e: React.FormEvent) => {
+  const handleExecuteTransfer = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
     setTransferSuccess(null);
@@ -113,33 +131,46 @@ export const AccountTransferScreen: React.FC = () => {
     }
 
     const branchId = isSuperAdmin ? currentBranchId : session?.assignedBranch || '';
-    if (!branchId || !branchId === 'ALL') {
+    if (!branchId || branchId === 'ALL') {
       setFormError('ALL BRANCHES is read-only. Select a concrete branch in the header before executing an internal transfer.');
       return;
     }
     const branchName = currentBranch?.name || branchId;
 
-    const res = accountTransferMockService.executeTransfer({
-      fromAccountId,
-      toAccountId,
-      amount: numAmount,
-      reference: referenceInput,
-      notes: notesInput,
-      userId: session?.user.id || 'USR-SA-001',
-      userName: session?.user.fullName || 'Authorized Admin',
-      branchId,
-      branchName,
-    });
+    try {
+      const apiRes = await accountApiService.executeTransfer({
+        branchId,
+        fromAccountId,
+        toAccountId,
+        amount: numAmount,
+        notes: notesInput,
+        idempotencyKey: referenceInput,
+      });
 
-    if (!res.success) {
-      setFormError(res.error || 'Failed to execute internal transfer.');
-      return;
+      const t = apiRes.transfer;
+      setTransferSuccess({
+        id: t.id,
+        reference: t.reference || referenceInput,
+        fromAccountId: t.fromAccountId,
+        fromAccountName: selectedFromAccount?.name || t.fromAccountId,
+        toAccountId: t.toAccountId,
+        toAccountName: toAccountId,
+        amount: Number(t.amount || numAmount),
+        notes: t.notes || '',
+        status: t.status || 'COMPLETED',
+        branchId: t.branchId,
+        branchName,
+        userId: session?.user.id || '',
+        userName: session?.user.fullName || 'Authorized Admin',
+        timestamp: t.createdAt || new Date().toISOString(),
+      });
+      setAmountInput('');
+      setNotesInput('');
+      setReferenceInput(`TRF-${Date.now().toString().slice(-6)}`);
+      await refreshFromApi(isSuperAdmin ? currentBranchId : session?.assignedBranch || '');
+    } catch (err: any) {
+      setFormError(err?.message || 'Failed to execute internal transfer.');
     }
-
-    setTransferSuccess(res.transfer || null);
-    setAmountInput('');
-    setNotesInput('');
-    setReferenceInput(`TRF-${Date.now().toString().slice(-6)}`);
   };
 
   return (

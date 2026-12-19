@@ -3,7 +3,7 @@
  * Route: #/management/inventory/add-product
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Boxes,
@@ -14,9 +14,6 @@ import {
   Trash2,
 } from 'lucide-react';
 import { Product, ProductType } from '../../types/inventory';
-import { productCategoryMockService } from '../../services/inventory/productCategoryMockService';
-import { brandMockService } from '../../services/inventory/brandMockService';
-import { unitMockService } from '../../services/inventory/unitMockService';
 import { productMockService } from '../../services/inventory/productMockService';
 import {
   OpeningDeviceInput,
@@ -30,6 +27,7 @@ import { Input } from '../../components/ui/input';
 import { FormField } from '../../components/ui/form-field';
 import { CurrencyText } from '../../components/ui/currency-text';
 import { cn } from '../../utils/cn';
+import { inventoryApiService } from '../../services/inventory/inventoryApiService';
 
 export interface InventoryAddProductPageProps {
   onBack: () => void;
@@ -54,17 +52,44 @@ export const InventoryAddProductPage: React.FC<InventoryAddProductPageProps> = (
   const isSuperAdmin = role === 'SUPER_ADMIN';
   const assignedBranch = session?.assignedBranch || null;
 
-  const categories = useMemo(() => productCategoryMockService.getCategories(true), []);
-  const brands = useMemo(() => brandMockService.getBrands(true), []);
-  const units = useMemo(() => unitMockService.getUnits(true), []);
+  const [categories, setCategories] = useState<Array<{ id: string; name: string }>>([]);
+  const [brands, setBrands] = useState<Array<{ id: string; name: string }>>([]);
+  const [units, setUnits] = useState<Array<{ id: string; name: string; shortName?: string }>>([]);
 
   // Basic Master State
   const [productType, setProductType] = useState<ProductType>('ACCESSORY');
   const [name, setName] = useState('');
-  const [categoryId, setCategoryId] = useState(categories[0]?.id || '');
-  const [brandId, setBrandId] = useState(brands[0]?.id || '');
+  const [categoryId, setCategoryId] = useState('');
+  const [brandId, setBrandId] = useState('');
   const [model, setModel] = useState('');
-  const [unitId, setUnitId] = useState(units[0]?.id || '');
+  const [unitId, setUnitId] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      inventoryApiService.listCategories(),
+      inventoryApiService.listBrands(),
+      inventoryApiService.listUnits(),
+    ])
+      .then(([catRes, brRes, unRes]) => {
+        if (!active) return;
+        const cats = (catRes.categories || []).filter((c: any) => !c.status || c.status === 'ACTIVE');
+        const brs = (brRes.brands || []).filter((b: any) => !b.status || b.status === 'ACTIVE');
+        const uns = (unRes.units || []).filter((u: any) => !u.status || u.status === 'ACTIVE');
+        setCategories(cats);
+        setBrands(brs);
+        setUnits(uns);
+        if (cats[0]?.id) setCategoryId((prev) => prev || cats[0].id);
+        if (brs[0]?.id) setBrandId((prev) => prev || brs[0].id);
+        if (uns[0]?.id) setUnitId((prev) => prev || uns[0].id);
+      })
+      .catch(() => {
+        // Leave empty on API failure; never substitute mock master IDs
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Identification
   const [sku, setSku] = useState(() => productMockService.generateNextSku('ACCESSORY'));
@@ -176,7 +201,7 @@ export const InventoryAddProductPage: React.FC<InventoryAddProductPageProps> = (
     setBarcode(productMockService.generateUniqueBarcode(sku));
   };
 
-  const handleSubmit = (e?: React.FormEvent) => {
+  const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setFormError(null);
 
@@ -191,34 +216,35 @@ export const InventoryAddProductPage: React.FC<InventoryAddProductPageProps> = (
 
     setIsSubmitting(true);
     try {
-      const result = inventoryOnboardingService.createProductWithOpeningStock({
+      const createdRes = await inventoryApiService.createProduct({
+        sku: sku.trim(),
+        barcode: barcode.trim() || undefined,
+        name: name.trim(),
         productType,
-        name,
         categoryId,
         brandId,
-        model,
         unitId,
-        sku,
-        barcode,
-        reorderLevel: Number.isNaN(reorderNum) ? 0 : reorderNum,
         defaultPurchaseCost: Number.isNaN(costNum) ? 0 : costNum,
-        defaultSalePrice: Number.isNaN(saleNum) ? 0 : saleNum,
-        imeiTracking,
-        serialTracking,
-        branchId: effectiveBranchId,
-        openingQuantity: parsedOpeningQty,
-        openingUnitCost: Number.isNaN(costNum) ? 0 : costNum,
-        openingReference: openingReference || undefined,
-        openingNotes,
-        devices: imeiTracking ? devices : undefined,
-        actorUserId: session?.user.id || 'usr-admin',
-        actorName: session?.user.fullName || 'Admin',
-        actorRole: role,
-        actorAssignedBranchId: assignedBranch,
+        defaultSellingPrice: Number.isNaN(saleNum) ? 0 : saleNum,
+        reorderLevel: Number.isNaN(reorderNum) ? 0 : reorderNum,
+        imeiTracked: Boolean(imeiTracking),
       });
+      const createdProduct = createdRes.product;
+
+      if (parsedOpeningQty > 0 && effectiveBranchId) {
+        await inventoryApiService.postOpeningStock({
+          branchId: effectiveBranchId,
+          productId: createdProduct.id,
+          quantity: parsedOpeningQty,
+          unitCost: Number.isNaN(costNum) ? 0 : costNum,
+          reference: openingReference.trim() || `OPEN-${sku.trim()}`,
+          notes: openingNotes || undefined,
+          devices: imeiTracking ? devices : undefined,
+        });
+      }
 
       setIsSubmitting(false);
-      if (onSuccess) onSuccess(result.product);
+      if (onSuccess) onSuccess(createdProduct);
       else onBack();
     } catch (err) {
       setIsSubmitting(false);

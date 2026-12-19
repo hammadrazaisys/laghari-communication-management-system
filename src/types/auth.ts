@@ -138,6 +138,7 @@ export interface AuthSession {
   allowedBranches: string[] | 'all';
   defaultPortal: PortalType;
   token: string;
+  loginTime?: string;
 }
 
 export interface LoginCredentials {

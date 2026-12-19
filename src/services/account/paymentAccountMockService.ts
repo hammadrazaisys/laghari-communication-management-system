@@ -86,6 +86,8 @@ export interface PaymentAccount {
   network?: string;
   hasActivity: boolean;
   createdAt: string;
+  updatedAt?: string;
+  createdBy?: string;
   allowNegativeBalance?: boolean;
   isManagementVault?: boolean;
   capabilities?: PaymentAccountCapability[];

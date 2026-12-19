@@ -52,7 +52,7 @@ import {
 } from '../constants/routes';
 import { ROLE_PERMISSIONS } from '../constants/permissions';
 import { APP_VERSION, POWERED_BY_TEXT } from '../constants/config';
-import { userMockService } from '../services/user/userMockService';
+import { inMemoryUserTestService as userMockService } from './helpers/inMemoryUserTestService';
 import { feeRuleMockService } from '../services/fee/feeRuleMockService';
 import { dashboardMockService } from '../services/dashboard/dashboardMockService';
 import { businessSettingsService } from '../services/settings/businessSettingsService';

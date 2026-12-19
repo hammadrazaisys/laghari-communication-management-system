@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
-import { counterMockService, Counter, CounterFormData } from '../../services/counter/counterMockService';
-import { userMockService } from '../../services/user/userMockService';
+import { counterApiService, BackendCounter, CounterPayload } from '../../services/counter/counterApiService';
+import { userMockService, ManagedUserRecord } from '../../services/user/userMockService';
 import { StatusBadge } from '../../components/ui/status-badge';
 import {
   Layers,
@@ -28,61 +28,65 @@ export const CountersScreen: React.FC = () => {
   const { branches, currentBranch, currentBranchId } = useBranch();
   const isSuperAdmin = session?.user.role === 'SUPER_ADMIN';
 
-  const [counters, setCounters] = useState<Counter[]>(() =>
-    counterMockService.getCounters(isSuperAdmin ? currentBranchId : session?.assignedBranch || '')
-  );
+  const [counters, setCounters] = useState<BackendCounter[]>([]);
+  const [cashiersList, setCashiersList] = useState<ManagedUserRecord[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<'list' | 'add' | 'edit'>('list');
   const [selectedCounterId, setSelectedCounterId] = useState<string | null>(null);
 
-  const [formData, setFormData] = useState<CounterFormData>({
+  const [formData, setFormData] = useState<CounterPayload & { status: 'ACTIVE' | 'INACTIVE'; notes: string }>({
     name: '',
     code: '',
     branchId: session?.assignedBranch || branches[0]?.id || '',
     assignedCashierId: '',
-    assignedCashierName: '',
     status: 'ACTIVE',
     notes: '',
   });
   const [formError, setFormError] = useState<string | null>(null);
 
+  const scopeBranchId = isSuperAdmin ? currentBranchId : session?.assignedBranch || '';
+
+  const refreshCounters = async () => {
+    setIsLoading(true);
+    setLoadError(null);
+    try {
+      const [counterRes, users] = await Promise.all([
+        counterApiService.listCounters({ branchId: scopeBranchId || undefined }),
+        userMockService.refreshUsers().catch(() => userMockService.getUsers(session?.user.role || 'ADMIN', session?.assignedBranch)),
+      ]);
+      setCounters(counterRes.counters || []);
+      setCashiersList(users || []);
+    } catch (err: any) {
+      setCounters([]);
+      setLoadError(err?.message || 'Failed to load counters from server.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    refreshCounters();
+  }, [scopeBranchId, session?.user.id]);
+
   const branchCashiers = useMemo(() => {
-    const allUsers = userMockService.getUsers(
-      session?.user.role || 'ADMIN',
-      session?.assignedBranch || null
-    );
-    return allUsers.filter(
+    return cashiersList.filter(
       (u) =>
         u.role === 'SALES' &&
         u.status === 'ACTIVE' &&
         (!formData.branchId || u.assignedBranchId === formData.branchId)
     );
-  }, [session, formData.branchId]);
-
-  useEffect(() => {
-    const unsubscribe = counterMockService.subscribe(() => {
-      setCounters(
-        counterMockService.getCounters(isSuperAdmin ? currentBranchId : session?.assignedBranch || '')
-      );
-    });
-    return unsubscribe;
-  }, [currentBranchId, isSuperAdmin, session]);
-
-  const branchNameMap = useMemo(() => {
-    const map: Record<string, string> = {};
-    branches.forEach((b) => {
-      map[b.id] = b.name;
-    });
-    return map;
-  }, [branches]);
+  }, [cashiersList, formData.branchId]);
 
   const filteredCounters = useMemo(() => {
     return counters.filter((c) => {
       return (
         c.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
         c.code.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        c.branchName.toLowerCase().includes(searchQuery.toLowerCase())
+        (c.branchName || '').toLowerCase().includes(searchQuery.toLowerCase())
       );
     });
   }, [counters, searchQuery]);
@@ -98,7 +102,6 @@ export const CountersScreen: React.FC = () => {
       code: '',
       branchId: targetBranch,
       assignedCashierId: '',
-      assignedCashierName: '',
       status: 'ACTIVE',
       notes: '',
     });
@@ -106,14 +109,13 @@ export const CountersScreen: React.FC = () => {
     setViewMode('add');
   };
 
-  const handleOpenEdit = (counter: Counter) => {
+  const handleOpenEdit = (counter: BackendCounter) => {
     setSelectedCounterId(counter.id);
     setFormData({
       name: counter.name,
       code: counter.code,
       branchId: counter.branchId,
       assignedCashierId: counter.assignedCashierId || '',
-      assignedCashierName: counter.assignedCashierName || '',
       status: counter.status,
       notes: counter.notes || '',
     });
@@ -121,31 +123,45 @@ export const CountersScreen: React.FC = () => {
     setViewMode('edit');
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
+    setIsSubmitting(true);
 
-    if (viewMode === 'add') {
-      const res = counterMockService.addCounter(formData, branchNameMap);
-      if (!res.success) {
-        setFormError(res.error || 'Failed to add counter.');
-        return;
+    const payload: CounterPayload = {
+      name: formData.name.trim(),
+      code: formData.code.trim().toUpperCase(),
+      branchId: formData.branchId,
+      assignedCashierId: formData.assignedCashierId?.trim() || null,
+      status: formData.status,
+      notes: formData.notes?.trim() || null,
+    };
+
+    try {
+      if (viewMode === 'add') {
+        await counterApiService.createCounter(payload);
+        toast.success('Counter created successfully.');
+      } else if (viewMode === 'edit' && selectedCounterId) {
+        await counterApiService.updateCounter(selectedCounterId, payload);
+        toast.success('Counter updated successfully.');
       }
+      await refreshCounters();
       setViewMode('list');
-    } else if (viewMode === 'edit' && selectedCounterId) {
-      const res = counterMockService.updateCounter(selectedCounterId, formData, branchNameMap);
-      if (!res.success) {
-        setFormError(res.error || 'Failed to update counter.');
-        return;
-      }
-      setViewMode('list');
+    } catch (err: any) {
+      setFormError(err?.message || 'Failed to save counter.');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
-  const handleToggleStatus = (id: string) => {
-    const res = counterMockService.toggleCounterStatus(id);
-    if (!res.success) {
-      toast.error(res.error || 'Could not change counter status.');
+  const handleToggleStatus = async (counter: BackendCounter) => {
+    const nextStatus = counter.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
+    try {
+      await counterApiService.updateCounter(counter.id, { status: nextStatus });
+      toast.success(`Counter ${nextStatus === 'ACTIVE' ? 'activated' : 'deactivated'}.`);
+      await refreshCounters();
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not change counter status.');
     }
   };
 
@@ -187,7 +203,22 @@ export const CountersScreen: React.FC = () => {
           </div>
 
           {/* Counters List */}
-          {filteredCounters.length === 0 ? (
+          {isLoading ? (
+            <div className="p-8 rounded-xl bg-white border border-slate-200/90 shadow-2xs text-center text-xs text-slate-500">
+              Loading counters...
+            </div>
+          ) : loadError ? (
+            <div className="p-6 rounded-xl bg-rose-50 border border-rose-200 text-center space-y-2">
+              <p className="text-xs font-medium text-rose-700">{loadError}</p>
+              <button
+                type="button"
+                onClick={refreshCounters}
+                className="px-3 py-1.5 rounded-lg bg-white border border-rose-300 text-rose-700 text-xs font-semibold cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
+          ) : filteredCounters.length === 0 ? (
             <div className="p-8 rounded-xl bg-white border border-slate-200/90 shadow-2xs text-center flex flex-col items-center justify-center">
               <Layers className="h-8 w-8 text-slate-300 mb-2" />
               <h4 className="text-xs font-semibold text-slate-800">No counters found</h4>
@@ -236,7 +267,9 @@ export const CountersScreen: React.FC = () => {
                   )}
 
                   <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
-                    <span className="text-[10px] text-slate-400">Created: {counter.createdAt}</span>
+                    <span className="text-[10px] text-slate-400">
+                      Created: {counter.createdAt ? String(counter.createdAt).split('T')[0] : ''}
+                    </span>
 
                     <div className="flex items-center gap-1.5">
                       <button
@@ -250,7 +283,7 @@ export const CountersScreen: React.FC = () => {
 
                       <button
                         type="button"
-                        onClick={() => handleToggleStatus(counter.id)}
+                        onClick={() => handleToggleStatus(counter)}
                         className={cn(
                           'px-2.5 py-1 rounded-lg border text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors',
                           counter.status === 'ACTIVE'
@@ -370,7 +403,6 @@ export const CountersScreen: React.FC = () => {
                     setFormData({
                       ...formData,
                       assignedCashierId: chosen?.id || '',
-                      assignedCashierName: chosen?.fullName || '',
                     });
                   }}
                   className="w-full h-11 px-3 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-orange-500"

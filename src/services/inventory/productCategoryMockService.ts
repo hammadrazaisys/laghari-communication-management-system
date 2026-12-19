@@ -5,6 +5,7 @@
 
 import { ProductCategory } from '../../types/inventory';
 import { loadPersistedData, savePersistedData } from '../storage/appDataPersistence';
+import { inventoryApiService } from './inventoryApiService';
 
 const CATEGORIES_STORAGE_KEY = 'lc_store_product_categories';
 
@@ -90,6 +91,20 @@ class ProductCategoryMockService {
   );
 
   private listeners: (() => void)[] = [];
+
+  async refreshCategories(): Promise<ProductCategory[]> {
+    const res = await inventoryApiService.listCategories();
+    this.categories = (res.categories || []).map((c: any) => ({
+      id: c.id,
+      name: c.name,
+      description: c.description || '',
+      status: c.status || 'ACTIVE',
+      createdAt: c.createdAt || new Date().toISOString(),
+      createdBy: c.createdBy || 'System',
+    }));
+    this.listeners.forEach((l) => l());
+    return [...this.categories];
+  }
 
   subscribe(listener: () => void): () => void {
     this.listeners.push(listener);

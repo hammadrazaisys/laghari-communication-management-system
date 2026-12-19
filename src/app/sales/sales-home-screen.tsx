@@ -1,6 +1,10 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
+import { salesApiService } from '../../services/sales/salesApiService';
+import { accountApiService } from '../../services/account/accountApiService';
+import { mapApiPaymentAccount } from '../../services/api/domainMappers';
+import { moneyServicesApiService } from '../../services/moneyService/moneyServicesApiService';
 import { CurrencyText } from '../../components/ui/currency-text';
 import { AppIcon } from '../../components/ui/app-icon';
 import { salesMockService, SalesCounterState } from '../../services/sales/salesMockService';
@@ -44,31 +48,87 @@ export const SalesHomeScreen: React.FC<SalesHomeScreenProps> = ({ onNavigateTab 
   const [salesState, setSalesState] = useState<SalesCounterState>(() =>
     salesMockService.getState(branchId)
   );
-  const [recentInvoices, setRecentInvoices] = useState<SalesInvoice[]>(() =>
-    salesMockService.getAllInvoices(branchId)
-  );
-  const [recentMoneyTxns, setRecentMoneyTxns] = useState<MoneyServiceTransaction[]>(() =>
-    moneyServiceMockService.getTransactions(branchId)
-  );
-  const [recentLoadTxns, setRecentLoadTxns] = useState<EasyLoadTransaction[]>(() =>
-    easyLoadMockService.getTransactions(branchId)
-  );
-  const [activeShift, setActiveShift] = useState<ShiftRecord | undefined>(() =>
-    shiftMockService.getActiveShiftForUser(userId)
-  );
-  const [mySettlements, setMySettlements] = useState<SettlementRecord[]>(() =>
-    settlementMockService.getSettlementsForUser(userId, branchId)
-  );
+  const [recentInvoices, setRecentInvoices] = useState<SalesInvoice[]>([]);
+  const [recentMoneyTxns, setRecentMoneyTxns] = useState<MoneyServiceTransaction[]>([]);
+  const [recentLoadTxns, setRecentLoadTxns] = useState<EasyLoadTransaction[]>([]);
+  const [activeShift, setActiveShift] = useState<ShiftRecord | undefined>(undefined);
+  const [mySettlements, setMySettlements] = useState<SettlementRecord[]>([]);
 
-  const [assignedAccounts, setAssignedAccounts] = useState<PaymentAccount[]>(() =>
-    paymentAccountMockService.getAccountsForUser(userId, branchId)
-  );
+  const [assignedAccounts, setAssignedAccounts] = useState<PaymentAccount[]>([]);
 
   const [activeBalanceSlide, setActiveBalanceSlide] = useState(0);
   const [shiftPromptNotice, setShiftPromptNotice] = useState<string | null>(null);
   const balanceCarouselRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    if (!session?.token) return;
+    Promise.all([
+      salesApiService.getActiveShift(branchId),
+      accountApiService.listAccounts(branchId),
+      salesApiService.listSales(branchId),
+      moneyServicesApiService.listTransactions(branchId),
+    ])
+      .then(([shiftRes, accRes, salesRes, msRes]) => {
+        if (shiftRes?.shift) {
+          const openingCash = Number(shiftRes.shift.openingCash || 0);
+          setActiveShift({
+            id: shiftRes.shift.id,
+            userId: shiftRes.shift.userId,
+            userName: session?.user.fullName || '',
+            branchId: shiftRes.shift.branchId,
+            branchName: currentBranch?.name || branchId || '',
+            counterId: shiftRes.shift.counterId || '',
+            counterName: shiftRes.shift.counterName || 'Counter',
+            startedAt: shiftRes.shift.openedAt || new Date().toISOString(),
+            openedAt: shiftRes.shift.openedAt || new Date().toISOString(),
+            status: shiftRes.shift.status,
+            openingBalances: { cash: openingCash, jazzCash: 0, easyPaisa: 0, loadWallet: 0, accounts: [] },
+            expectedBalances: { cash: openingCash, jazzCash: 0, easyPaisa: 0, loadWallet: 0, accounts: [] },
+          } as ShiftRecord);
+        }
+        if (accRes?.accounts) {
+          setAssignedAccounts(
+            accRes.accounts
+              .filter((a) => a.status === 'ACTIVE' && (a.assignedUserIds || []).includes(userId))
+              .map((a) => mapApiPaymentAccount(a))
+          );
+        }
+        if (salesRes?.sales) {
+          setRecentInvoices(
+            salesRes.sales.slice(0, 20).map((s: any) => ({
+              id: s.id,
+              invoiceNo: s.invoiceNo || s.id,
+              branchId: s.branchId,
+              customerName: s.customerName || s.customer?.name || 'Walk-in Customer',
+              grandTotal: Number(s.grandTotal || 0),
+              paidAmount: Number(s.paidAmount || 0),
+              remainingDue: Number(s.outstandingAmt ?? 0),
+              paymentStatus: s.paymentStatus || 'PAID',
+              status: s.status || 'POSTED',
+              createdAt: s.createdAt || new Date().toISOString(),
+            })) as any
+          );
+        }
+        if (msRes?.transactions) {
+          setRecentMoneyTxns(
+            msRes.transactions.slice(0, 20).map((t: any) => ({
+              id: t.id,
+              referenceNo: t.txnNo || t.id,
+              type: t.serviceType,
+              direction: t.direction,
+              providerName: t.providerName,
+              principalAmount: Number(t.principalAmount || 0),
+              serviceFee: Number(t.serviceCharge || 0),
+              status: t.status || 'POSTED',
+              createdAt: t.createdAt || new Date().toISOString(),
+            })) as any
+          );
+        }
+      })
+      .catch(() => {
+        // Never substitute fake data on API failure
+      });
+
     setSalesState(salesMockService.getState(branchId));
     const unsubSales = salesMockService.subscribe(() => {
       setSalesState(salesMockService.getState(branchId));
@@ -401,7 +461,7 @@ export const SalesHomeScreen: React.FC<SalesHomeScreenProps> = ({ onNavigateTab 
           <div className="mt-2 flex items-center justify-between text-xs">
             <div>
               <p className="text-[11px] text-slate-500">Started: <strong>{activeShift.startedAt}</strong></p>
-              <p className="text-[11px] text-slate-500">Opening / Carry: <strong>Rs {activeShift.openingBalances.cash.toLocaleString()}</strong></p>
+              <p className="text-[11px] text-slate-500">Opening / Carry: <strong>Rs {Number(activeShift.openingBalances?.cash ?? 0).toLocaleString()}</strong></p>
               <p className="text-[11px] text-slate-500">My Cash Custody: <strong>Rs {myCurrentCashCustody.toLocaleString()}</strong></p>
             </div>
             <div className="text-right">

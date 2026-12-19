@@ -5,6 +5,7 @@
 
 import { Brand } from '../../types/inventory';
 import { loadPersistedData, savePersistedData } from '../storage/appDataPersistence';
+import { inventoryApiService } from './inventoryApiService';
 
 const BRANDS_STORAGE_KEY = 'lc_store_brands';
 
@@ -27,6 +28,17 @@ class BrandMockService {
   );
 
   private listeners: (() => void)[] = [];
+
+  async refreshBrands(): Promise<Brand[]> {
+    const res = await inventoryApiService.listBrands();
+    this.brands = (res.brands || []).map((b: any) => ({
+      id: b.id,
+      name: b.name,
+      status: b.status || 'ACTIVE',
+    }));
+    this.listeners.forEach((l) => l());
+    return [...this.brands];
+  }
 
   subscribe(listener: () => void): () => void {
     this.listeners.push(listener);

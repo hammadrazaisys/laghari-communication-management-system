@@ -21,6 +21,8 @@ import { inventoryDeviceMockService } from '../../services/inventory/inventoryDe
 import { stockMovementMockService } from '../../services/inventory/stockMovementMockService';
 import { physicalCountMockService } from '../../services/inventory/physicalCountMockService';
 import { branchStockTransferMockService } from '../../services/inventory/branchStockTransferMockService';
+import { inventoryApiService } from '../../services/inventory/inventoryApiService';
+import { mapApiStockInfo } from '../../services/api/domainMappers';
 import { useBranch } from '../../store/branchContext';
 import { useAuth } from '../../store/authContext';
 import { CurrencyText } from '../../components/ui/currency-text';
@@ -112,6 +114,37 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
   useEffect(() => {
     refreshData();
+    Promise.all([
+      productCategoryMockService.refreshCategories(),
+      brandMockService.refreshBrands(),
+      unitMockService.refreshUnits(),
+      productMockService.refreshProducts(currentBranchId),
+      inventoryApiService.getBranchStock(currentBranchId),
+      inventoryApiService.getValuation(currentBranchId),
+    ])
+      .then(([, , , apiProducts, stockRes, valRes]) => {
+        const stockRows = stockRes?.stock || stockRes?.stocks;
+        if (stockRows) {
+          const mappedStocks: ProductStockInfo[] = stockRows.map((s) => mapApiStockInfo(s));
+          setStocks(mappedStocks);
+        }
+        if (valRes?.valuation) {
+          setValuation({
+            totalSkus: apiProducts.length,
+            totalQuantity: Number(valRes.valuation.totalUnits || 0),
+            totalCostValue: Number(valRes.valuation.totalCostValue || 0),
+            totalRetailValue: Number(valRes.valuation.totalRetailValue || 0),
+            lowStockCount: Number(valRes.valuation.lowStockCount || 0),
+            outOfStockCount: Number(valRes.valuation.outOfStockCount || 0),
+            phonesInStockCount: Number(valRes.valuation.phonesInStockCount || 0),
+            accessoriesInStockCount: Number(valRes.valuation.accessoriesInStockCount || 0),
+          });
+        }
+      })
+      .catch(() => {
+        // Keep API-only state without substituting fake inventory
+      });
+
     const unsubStock = inventoryStockService.subscribe(refreshData);
     const unsubProd = productMockService.subscribe(refreshData);
     return () => {

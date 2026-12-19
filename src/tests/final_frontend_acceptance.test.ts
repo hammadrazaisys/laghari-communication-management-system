@@ -47,7 +47,7 @@ import {
   resolveRouteAccess,
 } from '../constants/routes';
 import { ROLE_PERMISSIONS } from '../constants/permissions';
-import { userMockService } from '../services/user/userMockService';
+import { inMemoryUserTestService as userMockService } from './helpers/inMemoryUserTestService';
 import { authService } from '../services/auth/authService';
 import { branchMockService } from '../services/branch/branchMockService';
 import { shiftMockService } from '../services/shift/shiftMockService';

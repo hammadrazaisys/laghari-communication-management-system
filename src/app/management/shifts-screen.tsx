@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
-import { shiftMockService, ShiftRecord } from '../../services/shift/shiftMockService';
-import { counterMockService } from '../../services/counter/counterMockService';
+import { shiftApiService } from '../../services/shift/shiftApiService';
+import { salesApiService } from '../../services/sales/salesApiService';
+import { counterApiService } from '../../services/counter/counterApiService';
+import { ShiftRecord } from '../../services/shift/shiftMockService';
 import { userMockService } from '../../services/user/userMockService';
 import { Badge } from '../../components/ui/badge';
 import { useToast } from '../../components/ui/toast';
@@ -17,9 +19,7 @@ export const ShiftsScreen: React.FC = () => {
 
   const scopedBranchId = isSuperAdmin ? currentBranchId : session?.assignedBranch || '';
 
-  const [shifts, setShifts] = useState<ShiftRecord[]>(() =>
-    shiftMockService.getShifts(scopedBranchId)
-  );
+  const [shifts, setShifts] = useState<ShiftRecord[]>([]);
   const [viewMode, setViewMode] = useState<'list' | 'add'>('list');
 
   // Add Shift Form
@@ -37,10 +37,38 @@ export const ShiftsScreen: React.FC = () => {
   const [status, setStatus] = useState<'ACTIVE' | 'CLOSED'>('ACTIVE');
   const [formError, setFormError] = useState<string | null>(null);
 
+  const refreshShifts = async () => {
+    try {
+      const res = await shiftApiService.listShifts({ branchId: scopedBranchId && scopedBranchId !== 'ALL' ? scopedBranchId : undefined });
+      setShifts(
+        (res.shifts || []).map((s: any) => {
+          const openCash = Number(s.openingCash || 0);
+          return {
+            id: s.id,
+            shiftName: s.shiftNo || s.counterName || 'Shift',
+            userId: s.userId,
+            userName: s.userId,
+            branchId: s.branchId,
+            branchName: s.branch?.name || s.branchId,
+            counterId: s.counterId || '',
+            counterName: s.counter?.name || s.counterName || 'Counter',
+            startedAt: s.openedAt || new Date().toISOString(),
+            openedAt: s.openedAt || new Date().toISOString(),
+            closedAt: s.closedAt || undefined,
+            status: s.status,
+            openingBalances: { cash: openCash, jazzCash: 0, easyPaisa: 0, loadWallet: 0, accounts: [] },
+            expectedBalances: { cash: openCash, jazzCash: 0, easyPaisa: 0, loadWallet: 0, accounts: [] },
+          } as ShiftRecord;
+        })
+      );
+    } catch {
+      setShifts([]);
+    }
+  };
+
   useEffect(() => {
-    const refresh = () => setShifts(shiftMockService.getShifts(scopedBranchId));
-    refresh();
-    return shiftMockService.subscribe(refresh);
+    refreshShifts();
+    userMockService.refreshUsers().catch(() => {});
   }, [scopedBranchId]);
 
   const branchSalesUsers = useMemo(() => {
@@ -72,7 +100,7 @@ export const ShiftsScreen: React.FC = () => {
     setViewMode('add');
   };
 
-  const handleSaveShift = (e: React.FormEvent) => {
+  const handleSaveShift = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
 
@@ -85,57 +113,29 @@ export const ShiftsScreen: React.FC = () => {
       return;
     }
 
-    const selectedBranch = branches.find((b) => b.id === branchId);
-    const branchCounters = counterMockService.getCounters(branchId).filter((c) => c.status === 'ACTIVE');
-    const targetCounter = branchCounters[0];
-    if (!targetCounter) {
-      setFormError('No active Counter exists in this branch yet. Add Counter 1 first.');
-      return;
+    try {
+      const ctrRes = await counterApiService.listCounters({ branchId, status: 'ACTIVE' });
+      const targetCounter = (ctrRes.counters || [])[0];
+      if (!targetCounter) {
+        setFormError('No active Counter exists in this branch yet. Add Counter 1 first.');
+        return;
+      }
+      await salesApiService.startShift({
+        branchId,
+        counterId: targetCounter.id,
+        counterName: targetCounter.name,
+        openingCash: 0,
+      });
+      toast.success(`Shift "${shiftName.trim()}" started and saved to database.`);
+      await refreshShifts();
+      setViewMode('list');
+    } catch (err: any) {
+      setFormError(err?.message || 'Could not create shift.');
     }
-
-    const chosenUser =
-      branchSalesUsers.find((u) => u.id === assignedUserId) || branchSalesUsers[0];
-    if (!chosenUser) {
-      setFormError('No active Sales/Cashier user found in this branch.');
-      return;
-    }
-
-    const res = shiftMockService.startShift({
-      shiftName: shiftName.trim(),
-      startTimeLabel: startTimeLabel.trim() || '12:00 AM',
-      endTimeLabel: endTimeLabel.trim() || '12:00 PM',
-      assignedUserIds: [chosenUser.id],
-      userId: chosenUser.id,
-      userName: chosenUser.fullName,
-      branchId,
-      branchName: selectedBranch?.name || branchId,
-      counterId: targetCounter.id,
-      counterName: targetCounter.name,
-      openingCash: 0,
-      openingJazzCash: 0,
-      openingEasyPaisa: 0,
-      openingLoadWallet: 0,
-      notes: `${shiftName.trim()} (${startTimeLabel.trim()} - ${endTimeLabel.trim()})`,
-    });
-
-    if (!res.success || !res.shift) {
-      setFormError(res.error || 'Could not create shift.');
-      return;
-    }
-
-    if (status === 'CLOSED') {
-      shiftMockService.toggleShiftMasterStatus(res.shift.id);
-    }
-
-    toast.success(`Shift "${shiftName.trim()}" saved for ${selectedBranch?.name || branchId}.`);
-    setViewMode('list');
   };
 
-  const handleToggleStatus = (shiftId: string) => {
-    const res = shiftMockService.toggleShiftMasterStatus(shiftId);
-    if (!res.success) {
-      toast.error(res.error || 'Could not update shift status.');
-    }
+  const handleToggleStatus = (_shiftId: string) => {
+    toast.info('Close an active shift through Shift Reconciliation to maintain cash integrity.');
   };
 
   if (viewMode === 'add') {

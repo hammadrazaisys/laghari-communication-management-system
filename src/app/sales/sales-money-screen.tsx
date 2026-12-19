@@ -30,6 +30,10 @@ import { shiftMockService, ShiftRecord } from '../../services/shift/shiftMockSer
 import { moneyServiceMockService } from '../../services/moneyService/moneyServiceMockService';
 import { moneyServiceDraftService } from '../../services/moneyService/moneyServiceDraftService';
 import { MoneyServiceTransaction, MoneyServiceTransactionType, MoneyServiceDraft } from '../../types/moneyService';
+import { moneyServicesApiService } from '../../services/moneyService/moneyServicesApiService';
+import { accountApiService } from '../../services/account/accountApiService';
+import { mapApiPaymentAccount } from '../../services/api/domainMappers';
+import { salesApiService } from '../../services/sales/salesApiService';
 
 export interface SalesMoneyScreenProps {
   onNavigateTab?: (tab: string) => void;
@@ -89,6 +93,55 @@ export const SalesMoneyScreen: React.FC<SalesMoneyScreenProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
 
   useEffect(() => {
+    Promise.all([
+      accountApiService.listAccounts(branchId),
+      salesApiService.getActiveShift(branchId),
+      moneyServicesApiService.listTransactions(branchId),
+    ])
+      .then(([accRes, shiftRes, txnRes]) => {
+        if (accRes?.accounts) {
+          setAssignedAccounts(
+            accRes.accounts
+              .filter((a) => a.status === 'ACTIVE' && (a.assignedUserIds || []).includes(userId))
+              .map((a) => mapApiPaymentAccount(a))
+          );
+        }
+        if (shiftRes?.shift) {
+          setActiveShift({
+            id: shiftRes.shift.id,
+            userId: shiftRes.shift.userId,
+            branchId: shiftRes.shift.branchId,
+            counterName: shiftRes.shift.counterName,
+            openingCash: Number(shiftRes.shift.openingCash || 0),
+            status: shiftRes.shift.status,
+            openedAt: shiftRes.shift.openedAt,
+          } as any);
+        }
+        if (txnRes?.transactions) {
+          setTransactions(
+            txnRes.transactions.map((t: any) => ({
+              id: t.id,
+              referenceNo: t.txnNo || t.id,
+              type: t.serviceType,
+              direction: t.direction,
+              providerName: t.providerName,
+              principalAmount: Number(t.principalAmount || 0),
+              serviceFee: Number(t.serviceCharge || 0),
+              commission: Number(t.commission || 0),
+              netAmount: Number(t.principalAmount || 0) + Number(t.serviceCharge || 0),
+              branchId: t.branchId,
+              shiftId: t.shiftId || undefined,
+              userId: t.userId,
+              status: t.status || 'POSTED',
+              createdAt: t.createdAt || new Date().toISOString(),
+            })) as any
+          );
+        }
+      })
+      .catch(() => {
+        // Never substitute fake data on API failure
+      });
+
     const unsubAccounts = paymentAccountMockService.subscribe(() => {
       setAssignedAccounts(paymentAccountMockService.getAccountsForUser(userId, branchId));
     });

@@ -2,17 +2,13 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { CurrencyText } from '../../components/ui/currency-text';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
-import { shiftMockService, ShiftRecord } from '../../services/shift/shiftMockService';
-import {
-  paymentAccountMockService,
-  PaymentAccount,
-} from '../../services/account/paymentAccountMockService';
-import {
-  settlementMockService,
-  SettlementRecord,
-  SubmitSettlementParams,
-  CashDenominationBreakdown,
-} from '../../services/settlement/settlementMockService';
+import { shiftApiService } from '../../services/shift/shiftApiService';
+import { salesApiService } from '../../services/sales/salesApiService';
+import { accountApiService } from '../../services/account/accountApiService';
+import { mapApiPaymentAccount } from '../../services/api/domainMappers';
+import type { ShiftRecord } from '../../services/shift/shiftMockService';
+import type { PaymentAccount } from '../../services/account/paymentAccountMockService';
+import type { SettlementRecord } from '../../services/settlement/settlementMockService';
 import {
   ReceiptText,
   CheckCircle2,
@@ -48,38 +44,87 @@ export const SalesSettlementScreen: React.FC<SalesSettlementScreenProps> = ({
   const branchId = session?.assignedBranch || '';
   const branchName = currentBranch?.name || 'Selected Branch';
 
-  const [activeShift, setActiveShift] = useState<ShiftRecord | undefined>(() =>
-    shiftMockService.getActiveShiftForUser(userId)
-  );
-  const linkedShift = useMemo(() => {
-    return activeShift || shiftMockService.getLatestShiftForUser(userId, branchId);
-  }, [activeShift, userId, branchId]);
+  const [activeShift, setActiveShift] = useState<ShiftRecord | undefined>(undefined);
+  const linkedShift = activeShift;
 
-  const [userAccounts, setUserAccounts] = useState<PaymentAccount[]>(() =>
-    paymentAccountMockService.getAccountsForUser(userId, branchId)
-  );
-  const [settlements, setSettlements] = useState<SettlementRecord[]>(() =>
-    settlementMockService.getSettlementsForUser(userId, branchId)
-  );
+  const [userAccounts, setUserAccounts] = useState<PaymentAccount[]>([]);
+  const [settlements, setSettlements] = useState<SettlementRecord[]>([]);
+  const [expectedCashAmount, setExpectedCashAmount] = useState<number>(0);
 
   // Modal state for read-only Voucher Detail inspection
   const [detailModalSettlement, setDetailModalSettlement] = useState<SettlementRecord | null>(null);
 
   useEffect(() => {
-    const unsubShift = shiftMockService.subscribe(() => {
-      setActiveShift(shiftMockService.getActiveShiftForUser(userId));
+    let active = true;
+    const scope = branchId && branchId !== 'ALL' ? branchId : undefined;
+    Promise.all([
+      salesApiService.getActiveShift(scope).catch(() => ({ shift: null })),
+      accountApiService.listAccounts(scope).catch(() => ({ accounts: [] })),
+      shiftApiService.listSettlements({ branchId: scope }).catch(() => ({ settlements: [] })),
+    ]).then(async ([shiftRes, accRes, stlRes]) => {
+      if (!active) return;
+      const sh = shiftRes?.shift;
+      if (sh) {
+        const openCash = Number(sh.openingCash || 0);
+        setActiveShift({
+          id: sh.id,
+          userId: sh.userId,
+          userName,
+          branchId: sh.branchId,
+          branchName,
+          counterId: sh.counterId || '',
+          counterName: sh.counterName || 'Counter',
+          startedAt: sh.openedAt || new Date().toISOString(),
+          openedAt: sh.openedAt || new Date().toISOString(),
+          status: sh.status,
+          openingBalances: { cash: openCash, jazzCash: 0, easyPaisa: 0, loadWallet: 0, accounts: [] },
+          expectedBalances: { cash: openCash, jazzCash: 0, easyPaisa: 0, loadWallet: 0, accounts: [] },
+        } as ShiftRecord);
+        try {
+          const sum = await shiftApiService.getShiftSummary(sh.id);
+          if (active) setExpectedCashAmount(Number(sum?.expectedCash ?? openCash));
+        } catch {
+          if (active) setExpectedCashAmount(openCash);
+        }
+      } else {
+        setActiveShift(undefined);
+        setExpectedCashAmount(0);
+      }
+      setUserAccounts(
+        (accRes?.accounts || [])
+          .filter((a) => a.status === 'ACTIVE' && (a.assignedUserIds || []).includes(userId))
+          .map((a) => mapApiPaymentAccount(a, branchName))
+      );
+      setSettlements(
+        (stlRes?.settlements || []).map((s) => ({
+          id: s.id,
+          settlementNo: s.settlementNo || s.id,
+          shiftId: s.shiftId,
+          userId: s.userId,
+          userName,
+          userRole,
+          branchId: s.branchId,
+          branchName,
+          sourceAccountId: '',
+          sourceAccountName: 'Cash Till',
+          handoverAmount: Number(s.submittedAmount || 0),
+          submittedAmount: Number(s.submittedAmount || 0),
+          expectedTillAmount: Number(s.expectedCash || 0),
+          actualCash: Number(s.actualCash || 0),
+          varianceAmount: Number(s.variance || 0),
+          recipientSupervisorId: s.approvedById || '',
+          recipientSupervisorName: s.approvedById || 'Supervisor',
+          acceptedAmount: s.acceptedAmount != null ? Number(s.acceptedAmount) : undefined,
+          status: s.status === 'PENDING' ? 'PENDING_APPROVAL' : s.status,
+          notes: s.notes || undefined,
+          rejectionReason: s.rejectionReason || undefined,
+          createdAt: s.createdAt || new Date().toISOString(),
+          submittedAt: s.createdAt || new Date().toISOString(),
+        })) as SettlementRecord[]
+      );
     });
-    const unsubAccounts = paymentAccountMockService.subscribe(() => {
-      setUserAccounts(paymentAccountMockService.getAccountsForUser(userId, branchId));
-    });
-    const unsubSettlements = settlementMockService.subscribe(() => {
-      setSettlements(settlementMockService.getSettlementsForUser(userId, branchId));
-    });
-
     return () => {
-      unsubShift();
-      unsubAccounts();
-      unsubSettlements();
+      active = false;
     };
   }, [userId, branchId]);
 
@@ -87,9 +132,7 @@ export const SalesSettlementScreen: React.FC<SalesSettlementScreenProps> = ({
     return userAccounts.find((a) => a.type === 'PHYSICAL_CASH') || userAccounts[0];
   }, [userAccounts]);
 
-  const expectedCash = activeShift
-    ? shiftMockService.getShiftExpectedCashBreakdown(activeShift.id).expectedCash
-    : (selectedSourceAccount?.currentBalance ?? 0);
+  const expectedCash = activeShift ? expectedCashAmount : (selectedSourceAccount?.currentBalance ?? 0);
 
   // Pending settlements
   const pendingSettlement = settlements.find((s) => s.status === 'PENDING_APPROVAL');

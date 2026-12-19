@@ -64,7 +64,7 @@ import { accountTransferMockService } from '../services/account/accountTransferM
 import { moneyServiceMockService } from '../services/moneyService/moneyServiceMockService';
 import { shiftMockService } from '../services/shift/shiftMockService';
 import { settlementMockService } from '../services/settlement/settlementMockService';
-import { userMockService } from '../services/user/userMockService';
+import { inMemoryUserTestService as userMockService } from './helpers/inMemoryUserTestService';
 import { salesReportService } from '../services/reports/salesReportService';
 import { financialReportService } from '../services/reports/financialReportService';
 import { seedLegacyTestData } from './fixtures/seedLegacyTestData';

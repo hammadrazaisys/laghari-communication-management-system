@@ -2,12 +2,12 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, AlertTriangle } from 'lucide-react';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
-import { shiftMockService } from '../../services/shift/shiftMockService';
-import { paymentAccountMockService } from '../../services/account/paymentAccountMockService';
+import { shiftApiService } from '../../services/shift/shiftApiService';
+import { salesApiService } from '../../services/sales/salesApiService';
+import { accountApiService } from '../../services/account/accountApiService';
 import {
   CashDenominationBreakdown,
   SubmitSettlementParams,
-  settlementMockService,
 } from '../../services/settlement/settlementMockService';
 import { WorkflowPageLayout } from '../../components/layout/workflow-page-layout';
 import { Button } from '../../components/ui/button';
@@ -30,16 +30,48 @@ export const SalesSettlementSubmitPage: React.FC<SalesSettlementSubmitPageProps>
   const branchId = session?.assignedBranch || '';
   const branchName = currentBranch?.name || 'Selected Branch';
 
-  const activeShift = useMemo(() => shiftMockService.getActiveShiftForUser(userId), [userId]);
-  const linkedShift = useMemo(
-    () => activeShift || shiftMockService.getLatestShiftForUser(userId, branchId),
-    [activeShift, userId, branchId]
-  );
+  const [activeShift, setActiveShift] = useState<any | null>(null);
+  const [userAccounts, setUserAccounts] = useState<any[]>([]);
+  const [expectedCash, setExpectedCash] = useState<number>(0);
 
-  const userAccounts = useMemo(
-    () => paymentAccountMockService.getAccountsForUser(userId, branchId),
-    [userId, branchId]
-  );
+  useEffect(() => {
+    let active = true;
+    const scope = branchId && branchId !== 'ALL' ? branchId : undefined;
+    Promise.all([
+      salesApiService.getActiveShift(scope).catch(() => ({ shift: null })),
+      accountApiService.listAccounts(scope).catch(() => ({ accounts: [] })),
+    ]).then(async ([shiftRes, accRes]) => {
+      if (!active) return;
+      const sh = shiftRes?.shift || null;
+      setActiveShift(sh);
+      const accounts = (accRes?.accounts || []).map((a: any) => ({
+        ...a,
+        currentBalance: Number(a.currentBalance ?? a.balance ?? 0),
+      }));
+      setUserAccounts(accounts);
+      if (sh) {
+        try {
+          const sum = await shiftApiService.getShiftSummary(sh.id);
+          if (active) {
+            const exp = Number(sum?.expectedCash ?? sh.openingCash ?? 0);
+            setExpectedCash(exp);
+            setHandoverAmount((prev) => prev || (exp > 0 ? String(exp) : ''));
+          }
+        } catch {
+          const fallback = Number(sh.openingCash ?? 0);
+          if (active) {
+            setExpectedCash(fallback);
+            setHandoverAmount((prev) => prev || (fallback > 0 ? String(fallback) : ''));
+          }
+        }
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [userId, branchId]);
+
+  const linkedShift = activeShift;
 
   const [selectedSourceAccountId, setSelectedSourceAccountId] = useState('');
   const [recipientSupervisorId, setRecipientSupervisorId] = useState('USR-AD-001');
@@ -68,13 +100,7 @@ export const SalesSettlementSubmitPage: React.FC<SalesSettlementSubmitPageProps>
     [userAccounts, selectedSourceAccountId]
   );
 
-  const expectedCash = activeShift
-    ? shiftMockService.getShiftExpectedCashBreakdown(activeShift.id).expectedCash
-    : (selectedSourceAccount?.currentBalance ?? 0);
-
-  const [handoverAmount, setHandoverAmount] = useState(() =>
-    expectedCash > 0 ? expectedCash.toString() : ''
-  );
+  const [handoverAmount, setHandoverAmount] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -98,7 +124,7 @@ export const SalesSettlementSubmitPage: React.FC<SalesSettlementSubmitPageProps>
     });
   };
 
-  const handleSubmit = (e?: React.FormEvent) => {
+  const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setFormError(null);
 
@@ -144,16 +170,20 @@ export const SalesSettlementSubmitPage: React.FC<SalesSettlementSubmitPageProps>
       notes: notes.trim() || undefined,
     };
 
-    const res = settlementMockService.submitSettlement(params);
-    setIsSubmitting(false);
-
-    if (!res.success) {
-      setFormError(res.error || 'Failed to submit settlement.');
-      return;
+    try {
+      await shiftApiService.submitSettlement({
+        branchId,
+        shiftId: linkedShift.id,
+        submittedAmount: amt,
+        notes: notes.trim() || undefined,
+      });
+      setIsSubmitting(false);
+      if (onSuccess) onSuccess();
+      else onBack();
+    } catch (err: any) {
+      setIsSubmitting(false);
+      setFormError(err?.message || 'Failed to submit settlement.');
     }
-
-    if (onSuccess) onSuccess();
-    else onBack();
   };
 
   return (

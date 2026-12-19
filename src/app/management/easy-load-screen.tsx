@@ -49,6 +49,9 @@ import {
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
 import { useToast } from '../../components/ui/toast';
+import { moneyServicesApiService } from '../../services/moneyService/moneyServicesApiService';
+import { accountApiService } from '../../services/account/accountApiService';
+import { mapApiPaymentAccount } from '../../services/api/domainMappers';
 
 type ManagementEasyLoadTab =
   | 'PROVIDERS'
@@ -75,34 +78,14 @@ export const ManagementEasyLoadScreen: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [txnFilterMode, setTxnFilterMode] = useState<'ALL' | 'REVERSALS'>('ALL');
 
-  const [transactions, setTransactions] = useState<EasyLoadTransaction[]>(() =>
-    easyLoadMockService.getTransactions(branchFilter)
-  );
-  const [providers, setProviders] = useState<LoadProvider[]>(() =>
-    loadProviderMockService.getProviders()
-  );
-  const [packages, setPackages] = useState<LoadPackage[]>(() =>
-    loadPackageMockService.getPackages(undefined, true)
-  );
-  const [loadAccounts, setLoadAccounts] = useState<LoadAccount[]>(() =>
-    loadAccountMockService.getLoadAccounts(branchFilter)
-  );
-  const [vendors, setVendors] = useState<LoadVendor[]>(() =>
-    loadVendorMockService.getVendors(true, branchFilter)
-  );
-  const [purchases, setPurchases] = useState<LoadPurchaseRecord[]>(() =>
-    loadVendorLedgerMockService.getPurchases(branchFilter)
-  );
-  const [vendorLedgerEntries, setVendorLedgerEntries] = useState<LoadVendorLedgerEntry[]>(() =>
-    loadVendorLedgerMockService.getEntries(branchFilter)
-  );
-  const [payAccounts, setPayAccounts] = useState<PaymentAccount[]>(() =>
-    actionBranchId && actionBranchId !== 'ALL'
-      ? paymentAccountMockService
-          .getAccounts(actionBranchId)
-          .filter((a) => a.type !== 'LOAD_WALLET' && a.status === 'ACTIVE')
-      : []
-  );
+  const [transactions, setTransactions] = useState<EasyLoadTransaction[]>([]);
+  const [providers, setProviders] = useState<LoadProvider[]>([]);
+  const [packages, setPackages] = useState<LoadPackage[]>([]);
+  const [loadAccounts, setLoadAccounts] = useState<LoadAccount[]>([]);
+  const [vendors, setVendors] = useState<LoadVendor[]>([]);
+  const [purchases, setPurchases] = useState<LoadPurchaseRecord[]>([]);
+  const [vendorLedgerEntries, setVendorLedgerEntries] = useState<LoadVendorLedgerEntry[]>([]);
+  const [payAccounts, setPayAccounts] = useState<PaymentAccount[]>([]);
 
   // Detail & Reversal review dialogs
   const [selectedTxn, setSelectedTxn] = useState<EasyLoadTransaction | null>(null);
@@ -165,21 +148,116 @@ export const ManagementEasyLoadScreen: React.FC = () => {
   const [retFaceValue, setRetFaceValue] = useState('');
   const [retReason, setRetReason] = useState('');
 
+  const reloadTick = React.useRef(0);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const reloadFromApi = () => {
+    reloadTick.current += 1;
+    setRefreshNonce(reloadTick.current);
+  };
+
   useEffect(() => {
-    const syncAll = () => {
-      const nextTxns = easyLoadMockService.getTransactions(branchFilter);
-      const nextProvs = loadProviderMockService.getProviders();
-      const nextPkgs = loadPackageMockService.getPackages(undefined, true);
-      const nextAccs = loadAccountMockService.getLoadAccounts(branchFilter);
-      const nextVendors = loadVendorMockService.getVendors(true, branchFilter);
-      const nextPurch = loadVendorLedgerMockService.getPurchases(branchFilter);
-      const nextEntries = loadVendorLedgerMockService.getEntries(branchFilter);
-      const nextPayAccs =
-        actionBranchId && actionBranchId !== 'ALL'
-          ? paymentAccountMockService
-              .getAccounts(actionBranchId)
-              .filter((a) => a.type !== 'LOAD_WALLET' && a.status === 'ACTIVE')
-          : [];
+    if (!session?.token) return;
+    let active = true;
+    const scope = branchFilter && branchFilter !== 'ALL' ? branchFilter : undefined;
+    Promise.all([
+      moneyServicesApiService.listEasyLoadTransactions({ branchId: scope }).catch(() => ({ transactions: [] })),
+      moneyServicesApiService.listEasyLoadNetworks().catch(() => ({ networks: [] })),
+      moneyServicesApiService.listEasyLoadPackages().catch(() => ({ packages: [] })),
+      moneyServicesApiService.listEasyLoadVendors(scope).catch(() => ({ vendors: [] })),
+      moneyServicesApiService.listEasyLoadPurchases({ branchId: scope }).catch(() => ({ purchases: [] })),
+      accountApiService.listAccounts(scope).catch(() => ({ accounts: [] })),
+    ]).then(([txnRes, netRes, pkgRes, vendRes, purRes, accRes]) => {
+      if (!active) return;
+      const nextTxns = (txnRes.transactions || []).map((t) => ({
+        id: t.id,
+        transactionNo: t.txnNo || t.id,
+        providerId: t.networkId,
+        providerName: t.network?.name || '',
+        branchId: t.branchId,
+        branchName: t.branchId,
+        customerMobile: t.customerPhone || '',
+        faceValue: Number(t.loadAmount || 0),
+        customerCharged: Number(t.customerPaid || 0),
+        paidAmount: Number(t.customerPaid || 0),
+        commissionEarned: Number(t.commission || 0),
+        officialReference: t.providerRef || undefined,
+        status: t.status === 'POSTED' ? 'SUCCESS' : t.status,
+        userId: t.userId,
+        createdAt: t.createdAt,
+        postedAt: t.createdAt,
+      })) as unknown as EasyLoadTransaction[];
+      const nextProvs = (netRes.networks || []).map((n) => ({
+        id: n.id,
+        name: n.name,
+        code: n.code,
+        status: n.status,
+        commissionRate: Number(n.commissionRate || 0),
+        defaultPrefixes: [],
+      })) as unknown as LoadProvider[];
+      const nextPkgs = (pkgRes.packages || []).map((p) => ({
+        id: p.id,
+        providerId: p.networkId,
+        providerName: p.network?.name || '',
+        name: p.name,
+        code: p.code,
+        packageType: p.packageType || 'HYBRID',
+        faceValue: Number(p.faceValue || 0),
+        defaultCost: Number(p.defaultCost || 0),
+        defaultSellingPrice: Number(p.defaultSalePrice || 0),
+        validityDays: p.validityDays ?? undefined,
+        status: p.status,
+      })) as unknown as LoadPackage[];
+      const nextVendors = (vendRes.vendors || []).map((v) => ({
+        id: v.id,
+        vendorCode: v.code,
+        name: v.name,
+        phone: v.phone || '',
+        email: v.email || undefined,
+        address: v.address || undefined,
+        branchId: v.branchId || undefined,
+        openingBalance: Number(v.openingBalance || 0),
+        payableBalance: Number(v.payableBalance || 0),
+        status: v.status || 'ACTIVE',
+      })) as unknown as LoadVendor[];
+      const nextPurch = (purRes.purchases || []).map((p) => ({
+        id: p.id,
+        purchaseNo: p.purchaseNo || p.id,
+        branchId: p.branchId,
+        branchName: p.branchId,
+        vendorId: p.vendorId,
+        vendorName: p.vendor?.name || '',
+        providerId: p.networkId,
+        providerName: p.network?.name || '',
+        loadAccountId: p.walletAccountId,
+        loadAccountName: p.walletAccountId,
+        faceValue: Number(p.faceValue || 0),
+        purchaseCost: Number(p.purchaseCost || 0),
+        unitCostFactor: Number(p.faceValue || 0) > 0 ? Number(p.purchaseCost || 0) / Number(p.faceValue || 1) : 1,
+        paidAmount: Number(p.paidAmount || 0),
+        creditPayable: Number(p.creditPayable || 0),
+        paymentStatus: p.paymentStatus || 'PAID',
+        reference: p.reference || undefined,
+        actorUserId: p.actorUserId || '',
+        actorUserName: p.actorUserId || '',
+        timestamp: p.createdAt,
+        createdAt: p.createdAt,
+      })) as LoadPurchaseRecord[];
+      const allAccs = (accRes.accounts || []).map((a) => mapApiPaymentAccount(a));
+      const nextAccs = allAccs
+        .filter((a) => a.type === 'LOAD_WALLET')
+        .map((a) => ({
+          id: a.id,
+          name: a.name,
+          providerId: nextProvs[0]?.id || '',
+          providerName: a.provider,
+          branchId: a.branchId,
+          branchName: a.branchName,
+          currentBalance: a.currentBalance,
+          costBasisPool: a.currentBalance,
+          status: a.status,
+          assignedUserIds: a.assignedUserIds,
+        })) as unknown as LoadAccount[];
+      const nextPayAccs = allAccs.filter((a) => a.type !== 'LOAD_WALLET' && a.status === 'ACTIVE');
 
       setTransactions(nextTxns);
       setProviders(nextProvs);
@@ -187,7 +265,6 @@ export const ManagementEasyLoadScreen: React.FC = () => {
       setLoadAccounts(nextAccs);
       setVendors(nextVendors);
       setPurchases(nextPurch);
-      setVendorLedgerEntries(nextEntries);
       setPayAccounts(nextPayAccs);
 
       if (!purVendorId && nextVendors[0]) setPurVendorId(nextVendors[0].id);
@@ -200,20 +277,13 @@ export const ManagementEasyLoadScreen: React.FC = () => {
       if (!openingProviderId && nextProvs[0]) setOpeningProviderId(nextProvs[0].id);
       if (!purPayAccId && nextPayAccs[0]) setPurPayAccId(nextPayAccs[0].id);
       if (!payVendorAccId && nextPayAccs[0]) setPayVendorAccId(nextPayAccs[0].id);
+    });
+    return () => {
+      active = false;
     };
-
-    syncAll();
-    const unsubs = [
-      easyLoadMockService.subscribe(syncAll),
-      loadProviderMockService.subscribe(syncAll),
-      loadPackageMockService.subscribe(syncAll),
-      loadAccountMockService.subscribe(syncAll),
-      loadVendorMockService.subscribe(syncAll),
-      loadVendorLedgerMockService.subscribe(syncAll),
-      paymentAccountMockService.subscribe(syncAll),
-    ];
-    return () => unsubs.forEach((u) => u());
   }, [
+    session?.token,
+    refreshNonce,
     branchFilter,
     actionBranchId,
     purVendorId,
@@ -282,33 +352,31 @@ export const ManagementEasyLoadScreen: React.FC = () => {
     [packages, purProviderId]
   );
 
-  const handleAddProvider = (e: React.FormEvent) => {
+  const handleAddProvider = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canManage) {
       toast.error('Only Super Admin or Admin can create providers.');
       return;
     }
-    const res = loadProviderMockService.createProvider(
-      {
-        name: newProvName,
-        providerCode: newProvCode || newProvName.toUpperCase().slice(0, 6),
-        notes: newProvNotes.trim() || undefined,
-      },
-      { actorUserId, actorRole: session?.user.role }
-    );
-    if (!res.success) {
-      toast.error(res.error || 'Unable to add provider.');
-      return;
-    }
-    toast.success(`Provider "${res.provider?.name}" added.`);
-    setNewProvName('');
-    setNewProvCode('');
-    setNewProvNotes('');
-    setProviderFormMode('NONE');
-    if (res.provider) {
-      setOpeningProviderId(res.provider.id);
-      setPurProviderId(res.provider.id);
-      setPkgProviderId(res.provider.id);
+    try {
+      const code = (newProvCode.trim() || newProvName.trim().slice(0, 6)).toUpperCase();
+      const res = await moneyServicesApiService.createEasyLoadNetwork({
+        code,
+        name: newProvName.trim(),
+      });
+      toast.success(`Provider "${res.network?.name || newProvName}" saved to database.`);
+      setNewProvName('');
+      setNewProvCode('');
+      setNewProvNotes('');
+      setProviderFormMode('NONE');
+      if (res.network?.id) {
+        setOpeningProviderId(res.network.id);
+        setPurProviderId(res.network.id);
+        setPkgProviderId(res.network.id);
+      }
+      reloadFromApi();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Unable to add provider.');
     }
   };
 
@@ -349,7 +417,7 @@ export const ManagementEasyLoadScreen: React.FC = () => {
     setProviderFormMode('NONE');
   };
 
-  const handleRecordPurchase = (e: React.FormEvent) => {
+  const handleRecordPurchase = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canManage) {
       toast.error('Sales users cannot record load or package purchases.');
@@ -360,137 +428,125 @@ export const ManagementEasyLoadScreen: React.FC = () => {
       return;
     }
 
-    if (purchaseMode === 'LOAD') {
-      const costVal = Number(purCost) || 0;
-      const paidVal = purPaid.trim() === '' ? costVal : Number(purPaid) || 0;
-      const res = loadVendorLedgerMockService.recordLoadPurchase({
-        branchId: actionBranchId,
-        vendorId: purVendorId,
-        providerId: purProviderId,
-        faceValue: Number(purFaceValue) || 0,
-        purchaseCost: costVal,
-        paidAmount: paidVal,
-        paymentAccountId: paidVal > 0 ? purPayAccId : undefined,
-        reference: purRef,
-        actorUserId,
-      });
-      if (!res.success) {
-        toast.error(res.error || 'Failed to record load purchase.');
+    const wallet = loadAccounts[0];
+    if (!wallet) {
+      toast.error('No Easy Load Wallet account found in this branch. Create a LOAD_WALLET account first.');
+      return;
+    }
+
+    try {
+      if (purchaseMode === 'LOAD') {
+        const costVal = Number(purCost) || 0;
+        const paidVal = purPaid.trim() === '' ? costVal : Number(purPaid) || 0;
+        const res = await moneyServicesApiService.postEasyLoadPurchase({
+          branchId: actionBranchId,
+          vendorId: purVendorId,
+          networkId: purProviderId,
+          walletAccountId: wallet.id,
+          faceValue: Number(purFaceValue) || 0,
+          purchaseCost: costVal,
+          paidAmount: paidVal,
+          paymentAccountId: paidVal > 0 ? purPayAccId : undefined,
+          reference: purRef.trim() || undefined,
+        });
+        toast.success(`Load Purchase ${res.purchase?.purchaseNo} saved to database!`);
+        setPurFaceValue('');
+        setPurCost('');
+        setPurPaid('');
+        setPurRef('');
+        reloadFromApi();
         return;
       }
-      toast.success(`Load Purchase ${res.purchase?.purchaseNo} recorded!`);
-      setPurFaceValue('');
-      setPurCost('');
+
+      const qty = Math.floor(Number(purPkgQty) || 0);
+      const unitCost = Number(purPkgUnitCost) || 0;
+      const totalCost = Math.round(qty * unitCost * 100) / 100;
+      const paidVal = purPaid.trim() === '' ? totalCost : Number(purPaid) || 0;
+      const res = await moneyServicesApiService.postEasyLoadPurchase({
+        branchId: actionBranchId,
+        vendorId: purVendorId,
+        networkId: purProviderId,
+        walletAccountId: wallet.id,
+        packageId: purPkgId || undefined,
+        packageQuantity: qty,
+        faceValue: totalCost,
+        purchaseCost: totalCost,
+        paidAmount: paidVal,
+        paymentAccountId: paidVal > 0 ? purPayAccId : undefined,
+        reference: purRef.trim() || undefined,
+      });
+      toast.success(`Package Purchase ${res.purchase?.purchaseNo} (+${qty} units) saved to database!`);
+      setPurPkgQty('');
+      setPurPkgUnitCost('');
       setPurPaid('');
       setPurRef('');
-      return;
+      reloadFromApi();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Failed to record purchase.');
     }
-
-    // Discrete Package Unit Purchase
-    const qty = Math.floor(Number(purPkgQty) || 0);
-    const unitCost = Number(purPkgUnitCost) || 0;
-    const totalCost = Math.round(qty * unitCost * 100) / 100;
-    const paidVal = purPaid.trim() === '' ? totalCost : Number(purPaid) || 0;
-    const res = loadVendorLedgerMockService.recordPackagePurchase({
-      branchId: actionBranchId,
-      vendorId: purVendorId,
-      providerId: purProviderId,
-      packageId: purPkgId,
-      quantity: qty,
-      unitCost,
-      paidAmount: paidVal,
-      paymentAccountId: paidVal > 0 ? purPayAccId : undefined,
-      reference: purRef,
-      actorUserId,
-    });
-    if (!res.success) {
-      toast.error(res.error || 'Failed to record package purchase.');
-      return;
-    }
-    toast.success(`Package Purchase ${res.purchase?.purchaseNo} (+${qty} units) recorded!`);
-    setPurPkgQty('');
-    setPurPkgUnitCost('');
-    setPurPaid('');
-    setPurRef('');
   };
 
-  const handleAddPackage = (e: React.FormEvent) => {
+  const handleAddPackage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canManage) {
       toast.error('Only Super Admin or Admin can create packages.');
       return;
     }
-    const hasQty = pkgOpeningQty.trim() !== '';
-    const openQty = hasQty ? Math.max(0, Math.floor(Number(pkgOpeningQty) || 0)) : undefined;
-    const hasCost = pkgPurchaseCost.trim() !== '';
-    const res = loadPackageMockService.createPackage(
-      {
-        providerId: pkgProviderId,
-        packageName: pkgName,
-        packageCode: pkgCode,
-        packageType: pkgType,
+    try {
+      const code = (pkgCode.trim() || pkgName.trim().slice(0, 8)).toUpperCase();
+      const res = await moneyServicesApiService.createEasyLoadPackage({
+        networkId: pkgProviderId,
+        name: pkgName.trim(),
+        code,
+        packageType: (['DATA', 'CALL', 'SMS', 'HYBRID'].includes(pkgType) ? pkgType : 'HYBRID'),
         faceValue: Number(pkgFaceValue) || 0,
-        purchaseCost: hasCost ? Number(pkgPurchaseCost) : undefined,
-        defaultSellingPrice: Number(pkgSellPrice) || 0,
-        openingQuantity: openQty,
-        availableQuantity: openQty,
-        branchId: actionBranchId && actionBranchId !== 'ALL' ? actionBranchId : undefined,
-      },
-      { actorUserId, actorRole: session?.user.role }
-    );
-    if (!res.success) {
-      toast.error(res.error || 'Unable to create package.');
-      return;
+        defaultCost: Number(pkgPurchaseCost) || Number(pkgFaceValue) || 0,
+        defaultSalePrice: Number(pkgSellPrice) || Number(pkgFaceValue) || 0,
+      });
+      toast.success(`Package "${res.package?.name || pkgName}" saved to database.`);
+      setPkgName('');
+      setPkgCode('');
+      setPkgFaceValue('');
+      setPkgPurchaseCost('');
+      setPkgSellPrice('');
+      setPkgOpeningQty('');
+      setShowAddPkgForm(false);
+      reloadFromApi();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Unable to create package.');
     }
-    toast.success(`Package "${res.loadPackage?.packageName}" saved.`);
-    setPkgName('');
-    setPkgCode('');
-    setPkgFaceValue('');
-    setPkgPurchaseCost('');
-    setPkgSellPrice('');
-    setPkgOpeningQty('');
-    setShowAddPkgForm(false);
   };
 
-  const handleCreateVendor = (e: React.FormEvent) => {
+  const handleCreateVendor = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canManage) {
       toast.error('Sales users cannot create Easy Load vendors.');
       return;
     }
-    const res = loadVendorMockService.createVendor(
-      {
-        vendorName: newVendorName,
-        phone: newVendorPhone,
-        branchId: actionBranchId && actionBranchId !== 'ALL' ? actionBranchId : undefined,
+    try {
+      const code = `ELV-${Date.now().toString().slice(-6)}`;
+      const res = await moneyServicesApiService.createEasyLoadVendor({
+        code,
+        name: newVendorName.trim(),
+        phone: newVendorPhone.trim(),
         address: newVendorAddress.trim() || undefined,
-      },
-      { actorUserId, actorRole: session?.user.role }
-    );
-    if (!res.success || !res.vendor) {
-      toast.error(res.error || 'Unable to create vendor.');
-      return;
-    }
-    const openAmt = Number(newVendorOpenBal) || 0;
-    if (openAmt !== 0 && actionBranchId && actionBranchId !== 'ALL') {
-      loadVendorLedgerMockService.recordOpeningBalance({
-        branchId: actionBranchId,
-        vendorId: res.vendor.id,
-        amount: Math.abs(openAmt),
-        isAdvance: openAmt < 0,
-        actorUserId,
+        branchId: actionBranchId && actionBranchId !== 'ALL' ? actionBranchId : undefined,
+        openingBalance: Math.max(0, Number(newVendorOpenBal) || 0),
       });
+      toast.success(`Vendor "${res.vendor?.name || newVendorName}" saved to database.`);
+      if (res.vendor?.id) setSelectedVendorId(res.vendor.id);
+      setNewVendorName('');
+      setNewVendorPhone('');
+      setNewVendorAddress('');
+      setNewVendorOpenBal('');
+      setVendorActionMode('NONE');
+      reloadFromApi();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Unable to create vendor.');
     }
-    toast.success(`Vendor "${res.vendor.vendorName}" added.`);
-    setSelectedVendorId(res.vendor.id);
-    setNewVendorName('');
-    setNewVendorPhone('');
-    setNewVendorAddress('');
-    setNewVendorOpenBal('');
-    setVendorActionMode('NONE');
   };
 
-  const handlePayVendor = (e: React.FormEvent) => {
+  const handlePayVendor = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canManage) {
       toast.error('Sales users cannot pay Easy Load vendors.');
@@ -500,26 +556,26 @@ export const ManagementEasyLoadScreen: React.FC = () => {
       toast.error('Select a concrete branch before paying a vendor.');
       return;
     }
-    const res = loadVendorLedgerMockService.recordVendorPayment({
-      branchId: actionBranchId,
-      vendorId: payVendorId,
-      amount: Number(payVendorAmount) || 0,
-      paymentAccountId: payVendorAccId,
-      reference: payVendorRef.trim() || undefined,
-      notes: payVendorNotes.trim() || undefined,
-      actorUserId,
-    });
-    if (!res.success) {
-      toast.error(res.error || 'Vendor payment failed.');
-      return;
+    try {
+      await moneyServicesApiService.postEasyLoadVendorPayment(payVendorId, {
+        branchId: actionBranchId,
+        amount: Number(payVendorAmount) || 0,
+        paymentAccountId: payVendorAccId,
+        reference: payVendorRef.trim() || undefined,
+        notes: payVendorNotes.trim() || undefined,
+      });
+      const ledger = await moneyServicesApiService.getEasyLoadVendorLedger(payVendorId, actionBranchId).catch(() => null);
+      const closing = ledger?.summary?.closingPayable ?? 0;
+      toast.success(`Vendor payment saved. Closing payable: Rs ${Number(closing).toLocaleString()}`);
+      setPayVendorAmount('');
+      setPayVendorRef('');
+      setPayVendorNotes('');
+      setSelectedVendorId(payVendorId);
+      setVendorActionMode('NONE');
+      reloadFromApi();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Vendor payment failed.');
     }
-    const updatedBal = loadVendorLedgerMockService.getVendorBalance(payVendorId, actionBranchId);
-    toast.success(`Vendor payment recorded. Closing balance: Rs ${updatedBal.toLocaleString()}`);
-    setPayVendorAmount('');
-    setPayVendorRef('');
-    setPayVendorNotes('');
-    setSelectedVendorId(payVendorId);
-    setVendorActionMode('NONE');
   };
 
   const handleVendorReturn = (e: React.FormEvent) => {

@@ -20,8 +20,8 @@ import {
 import { branchMockService } from '../../services/branch/branchMockService';
 import {
   PROTECTED_SUPER_ADMIN_TEST_USER,
-  userMockService,
-} from '../../services/user/userMockService';
+  inMemoryUserTestService as userMockService,
+} from '../helpers/inMemoryUserTestService';
 import { counterMockService } from '../../services/counter/counterMockService';
 import { paymentAccountMockService } from '../../services/account/paymentAccountMockService';
 import { accountLedgerMockService } from '../../services/account/accountLedgerMockService';

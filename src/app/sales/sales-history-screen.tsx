@@ -35,6 +35,8 @@ import { ReceiptModal } from '../../components/sales/receipt-modal';
 import { CurrencyText } from '../../components/ui/currency-text';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
+import { salesApiService } from '../../services/sales/salesApiService';
+import { mapApiSalesInvoice } from '../../services/api/domainMappers';
 
 export const SalesHistoryScreen: React.FC = () => {
   const { session } = useAuth();
@@ -80,6 +82,35 @@ export const SalesHistoryScreen: React.FC = () => {
 
   useEffect(() => {
     refreshData();
+    Promise.all([
+      salesApiService.listSales(branchId),
+      salesApiService.listCustomers(branchId),
+    ])
+      .then(([salesRes, custRes]) => {
+        if (salesRes?.sales) {
+          setInvoices(salesRes.sales.map((s) => mapApiSalesInvoice(s)));
+        }
+        if (custRes?.customers) {
+          setCustomers(
+            custRes.customers.map((c: any) => ({
+              id: c.id,
+              customerCode: c.customerCode || c.id,
+              name: c.name,
+              mobile: c.mobile || '',
+              customerType: c.customerType || 'RETAIL',
+              openingBalance: Number(c.openingBalance || 0),
+              status: c.status || 'ACTIVE',
+              branchId: c.branchId || undefined,
+              createdAt: c.createdAt || new Date().toISOString(),
+              createdBy: c.createdById || 'System',
+            }))
+          );
+        }
+      })
+      .catch(() => {
+        // Never substitute fake sales/customer data on API failure
+      });
+
     const unsubSales = salesMockService.subscribe(refreshData);
     const unsubMoney = moneyServiceMockService.subscribe(refreshData);
     const unsubLoad = easyLoadMockService.subscribe(refreshData);

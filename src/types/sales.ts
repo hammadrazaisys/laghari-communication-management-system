@@ -121,6 +121,7 @@ export interface SalesPayment {
   actorUserId: string;
   actorUserName: string;
   sourceType: SalesPaymentSourceType;
+  paymentSource?: 'INITIAL_CHECKOUT' | 'LATER_COLLECTION' | SalesPaymentSourceType;
   remainingOutstandingAfter: number;
   timestamp: string;
   collectedAt: string;

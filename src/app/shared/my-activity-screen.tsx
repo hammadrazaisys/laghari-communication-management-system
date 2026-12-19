@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import {
   Activity,
   ShoppingCart,
@@ -14,12 +14,10 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
-import { salesMockService } from '../../services/sales/salesMockService';
-import { moneyServiceMockService } from '../../services/moneyService/moneyServiceMockService';
-import { easyLoadMockService } from '../../services/easyLoad/easyLoadMockService';
-import { expenseMockService } from '../../services/expense/expenseMockService';
-import { shiftMockService } from '../../services/shift/shiftMockService';
-import { settlementMockService } from '../../services/settlement/settlementMockService';
+import { salesApiService } from '../../services/sales/salesApiService';
+import { moneyServicesApiService } from '../../services/moneyService/moneyServicesApiService';
+import { expenseApiService } from '../../services/expense/expenseApiService';
+import { shiftApiService } from '../../services/shift/shiftApiService';
 import { CurrencyText } from '../../components/ui/currency-text';
 import { Badge } from '../../components/ui/badge';
 import { cn } from '../../utils/cn';
@@ -57,130 +55,125 @@ export const MyActivityScreen: React.FC<MyActivityScreenProps> = ({ onBack }) =>
 
   const userId = session?.user.id || 'USR-SL-001';
 
-  // Helper to match user IDs robustly across seed formats
-  const isUserMatch = (id?: string) => {
-    if (!id) return false;
-    const cleanRecord = id.toLowerCase();
-    const cleanCurrent = userId.toLowerCase();
-    if (cleanRecord === cleanCurrent) return true;
-    if (
-      (cleanRecord.includes('sl-001') || cleanRecord.includes('sales-001')) &&
-      (cleanCurrent.includes('sl-001') || cleanCurrent.includes('sales-001'))
-    ) {
-      return true;
-    }
-    return false;
-  };
+  const [rawActivities, setRawActivities] = useState<ActivityItem[]>([]);
 
-  // Compile real activities from canonical mock services
-  const activities = useMemo<ActivityItem[]>(() => {
-    const list: ActivityItem[] = [];
-
-    // 1. POS Invoices
-    const invoices = salesMockService.getAllInvoices('ALL').filter((inv) => isUserMatch(inv.createdBy));
-    invoices.forEach((inv) => {
-      list.push({
-        id: `ACT-INV-${inv.id}`,
-        category: 'SALES',
-        title: 'Retail POS Sale',
-        reference: inv.invoiceNo,
-        branchName: inv.branchName,
-        timestamp: inv.createdAt,
-        amount: inv.grandTotal,
-        status: inv.status,
-        statusVariant: inv.status === 'PAID' ? 'success' : 'default',
-        icon: <ShoppingCart className="h-4 w-4" />,
-      });
+  useEffect(() => {
+    let active = true;
+    const scope = session?.user.role === 'SUPER_ADMIN' ? undefined : session?.assignedBranch || undefined;
+    Promise.all([
+      salesApiService.listSales(scope).catch(() => ({ sales: [] })),
+      moneyServicesApiService.listTransactions(scope).catch(() => ({ transactions: [] })),
+      moneyServicesApiService.listEasyLoadTransactions({ branchId: scope }).catch(() => ({ transactions: [] })),
+      expenseApiService.listExpenses(scope).catch(() => ({ expenses: [] })),
+      shiftApiService.listShifts({ branchId: scope }).catch(() => ({ shifts: [] })),
+      shiftApiService.listSettlements({ branchId: scope }).catch(() => ({ settlements: [] })),
+    ]).then(([salesRes, msRes, elRes, expRes, shRes, stlRes]) => {
+      if (!active) return;
+      const list: ActivityItem[] = [];
+      (salesRes.sales || [])
+        .filter((inv) => session?.user.role === 'SUPER_ADMIN' || inv.soldById === userId)
+        .forEach((inv) => {
+          list.push({
+            id: `ACT-INV-${inv.id}`,
+            category: 'SALES',
+            title: 'Retail POS Sale',
+            reference: inv.invoiceNo || inv.id,
+            branchName: inv.branch?.name || inv.branchId,
+            timestamp: inv.createdAt,
+            amount: Number(inv.grandTotal || 0),
+            status: inv.paymentStatus || inv.status,
+            statusVariant: inv.paymentStatus === 'PAID' ? 'success' : 'default',
+            icon: <ShoppingCart className="h-4 w-4" />,
+          });
+        });
+      (msRes.transactions || [])
+        .filter((t) => session?.user.role === 'SUPER_ADMIN' || t.userId === userId)
+        .forEach((t) => {
+          list.push({
+            id: `ACT-MS-${t.id}`,
+            category: 'MONEY_SERVICES',
+            title: t.serviceType === 'SEND_MONEY' ? 'Money Transfer (Send)' : t.serviceType === 'CASH_OUT' ? 'Customer Cash Out' : 'Other Money Service',
+            reference: t.providerRef || t.txnNo || t.id,
+            branchName: t.branch?.name || t.branchId,
+            timestamp: t.createdAt,
+            amount: Number(t.principalAmount || 0),
+            status: t.status,
+            statusVariant: t.status === 'POSTED' ? 'success' : 'warning',
+            icon: <Send className="h-4 w-4" />,
+          });
+        });
+      (elRes.transactions || [])
+        .filter((l) => session?.user.role === 'SUPER_ADMIN' || l.userId === userId)
+        .forEach((l) => {
+          list.push({
+            id: `ACT-LOAD-${l.id}`,
+            category: 'EASY_LOAD',
+            title: `Easy Load (${l.network?.name || 'Network'})`,
+            reference: l.providerRef || l.txnNo || l.id,
+            branchName: l.branchId,
+            timestamp: l.createdAt,
+            amount: Number(l.loadAmount || 0),
+            status: l.status,
+            statusVariant: l.status === 'POSTED' ? 'success' : 'warning',
+            icon: <Zap className="h-4 w-4" />,
+          });
+        });
+      (expRes.expenses || [])
+        .filter((e) => session?.user.role === 'SUPER_ADMIN' || e.userId === userId)
+        .forEach((e) => {
+          list.push({
+            id: `ACT-EXP-${e.id}`,
+            category: 'EXPENSES',
+            title: `Expense: ${e.category?.name || 'Expense'}`,
+            reference: e.expenseNo || e.id,
+            branchName: e.branch?.name || e.branchId,
+            timestamp: e.createdAt,
+            amount: Number(e.amount || 0),
+            status: e.status,
+            statusVariant: e.status === 'POSTED' ? 'default' : 'warning',
+            icon: <CreditCard className="h-4 w-4" />,
+          });
+        });
+      (shRes.shifts || [])
+        .filter((s) => session?.user.role === 'SUPER_ADMIN' || s.userId === userId)
+        .forEach((s) => {
+          list.push({
+            id: `ACT-SHF-${s.id}`,
+            category: 'SHIFTS',
+            title: s.status === 'ACTIVE' ? 'Register Shift In Progress' : 'Register Shift Closed',
+            reference: s.shiftNo || s.id,
+            branchName: s.branch?.name || s.branchId,
+            timestamp: s.openedAt,
+            amount: Number(s.openingCash || 0),
+            status: s.status,
+            statusVariant: s.status === 'ACTIVE' ? 'success' : 'default',
+            icon: <Clock className="h-4 w-4" />,
+          });
+        });
+      (stlRes.settlements || [])
+        .filter((s) => session?.user.role === 'SUPER_ADMIN' || s.userId === userId)
+        .forEach((s) => {
+          list.push({
+            id: `ACT-SET-${s.id}`,
+            category: 'SHIFTS',
+            title: 'Custody Till Settlement',
+            reference: s.settlementNo || s.id,
+            branchName: s.branchId,
+            timestamp: s.createdAt,
+            amount: Number(s.submittedAmount || 0),
+            status: s.status,
+            statusVariant: s.status === 'APPROVED' ? 'success' : 'warning',
+            icon: <CheckCheck className="h-4 w-4" />,
+          });
+        });
+      setRawActivities(list.sort((a, b) => b.timestamp.localeCompare(a.timestamp)));
     });
+    return () => {
+      active = false;
+    };
+  }, [userId, session?.user.role, session?.assignedBranch]);
 
-    // 2. Money Services
-    const msList = moneyServiceMockService.getTransactions('ALL').filter((t) => isUserMatch(t.userId));
-    msList.forEach((t) => {
-      list.push({
-        id: `ACT-MS-${t.id}`,
-        category: 'MONEY_SERVICES',
-        title: t.transactionType === 'SEND_MONEY' ? 'Money Transfer (Send)' : 'Customer Cash Out',
-        reference: t.officialReference || t.transactionNo,
-        branchName: t.branchName,
-        timestamp: t.postedAt || t.createdAt,
-        amount: t.serviceAmount,
-        status: t.status,
-        statusVariant: t.status === 'POSTED' ? 'success' : 'warning',
-        icon: <Send className="h-4 w-4" />,
-      });
-    });
-
-    // 3. Easy Load
-    const loadList = easyLoadMockService.getTransactions('ALL').filter((l) => isUserMatch(l.userId));
-    loadList.forEach((l) => {
-      list.push({
-        id: `ACT-LOAD-${l.id}`,
-        category: 'EASY_LOAD',
-        title: `Easy Load (${l.providerName})`,
-        reference: l.officialReference || l.transactionNo,
-        branchName: l.branchName,
-        timestamp: l.postedAt || l.createdAt,
-        amount: l.faceValue,
-        status: l.status,
-        statusVariant: l.status === 'SUCCESS' ? 'success' : 'warning',
-        icon: <Zap className="h-4 w-4" />,
-      });
-    });
-
-    // 4. Expenses
-    const expList = expenseMockService.getExpenses('ALL').filter((e) => isUserMatch(e.userId));
-    expList.forEach((e) => {
-      list.push({
-        id: `ACT-EXP-${e.id}`,
-        category: 'EXPENSES',
-        title: `Expense: ${e.categoryName}`,
-        reference: e.expenseNo,
-        branchName: e.branchName,
-        timestamp: e.postedAt || e.createdAt,
-        amount: e.amount,
-        status: e.status,
-        statusVariant: e.status === 'POSTED' ? 'default' : 'warning',
-        icon: <CreditCard className="h-4 w-4" />,
-      });
-    });
-
-    // 5. Register Shifts
-    const shiftList = shiftMockService.getShifts('ALL').filter((s) => isUserMatch(s.userId));
-    shiftList.forEach((s) => {
-      list.push({
-        id: `ACT-SHF-${s.id}`,
-        category: 'SHIFTS',
-        title: s.status === 'ACTIVE' ? 'Register Shift In Progress' : 'Register Shift Closed',
-        reference: s.id,
-        branchName: s.branchName,
-        timestamp: s.startedAt,
-        amount: s.expectedBalances?.cash,
-        status: s.status,
-        statusVariant: s.status === 'ACTIVE' ? 'success' : 'default',
-        icon: <Clock className="h-4 w-4" />,
-      });
-    });
-
-    // 6. Settlements
-    const settlementList = settlementMockService.getSettlements('ALL').filter((s) => isUserMatch(s.userId));
-    settlementList.forEach((s) => {
-      list.push({
-        id: `ACT-SET-${s.id}`,
-        category: 'SHIFTS',
-        title: 'Custody Till Settlement',
-        reference: s.settlementNo,
-        branchName: s.branchName,
-        timestamp: s.submittedAt,
-        amount: s.handoverAmount,
-        status: s.status,
-        statusVariant: s.status === 'ACKNOWLEDGED' ? 'success' : 'warning',
-        icon: <CheckCheck className="h-4 w-4" />,
-      });
-    });
-
-    // Sort descending (most recent first)
-    return list.sort((a, b) => b.id.localeCompare(a.id));
-  }, [userId]);
+  const activities = useMemo<ActivityItem[]>(() => rawActivities, [rawActivities]);
 
   const filteredActivities = useMemo(() => {
     if (selectedCategory === 'ALL') return activities;

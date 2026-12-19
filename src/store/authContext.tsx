@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { AuthResponse, AuthSession, LoginCredentials, User } from '../types/auth';
 import { authService } from '../services/auth/authService';
+import { ApiError, registerUnauthorizedHandler } from '../services/api/apiClient';
 
 interface AuthContextValue {
   session: AuthSession | null;
@@ -8,42 +9,49 @@ interface AuthContextValue {
   isAuthenticated: boolean;
   isLoading: boolean;
   error: string | null;
+  connectionError: string | null;
   login: (credentials: LoginCredentials) => Promise<AuthResponse>;
-  logout: () => void;
+  logout: () => Promise<void>;
+  retrySessionRestore: () => Promise<void>;
   clearError: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [session, setSession] = useState<AuthSession | null>(() => authService.getStoredSession());
+  const [session, setSession] = useState<AuthSession | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
 
-  // Restore session on app mount
-  useEffect(() => {
-    let mounted = true;
-    const restore = async () => {
-      try {
-        const restored = await authService.restoreSession();
-        if (mounted && restored) {
-          setSession(restored);
-        }
-      } catch (err) {
-        console.error('Session restore failed:', err);
-      } finally {
-        if (mounted) {
-          setIsLoading(false);
-        }
+  const performRestore = useCallback(async () => {
+    setIsLoading(true);
+    setConnectionError(null);
+    try {
+      const restored = await authService.restoreSession();
+      setSession(restored);
+    } catch (err: any) {
+      setSession(null);
+      if (err instanceof ApiError && (err.code === 'NETWORK_ERROR' || err.code === 'TIMEOUT')) {
+        setConnectionError(err.message);
       }
-    };
-
-    restore();
-
-    return () => {
-      mounted = false;
-    };
+    } finally {
+      setIsLoading(false);
+    }
   }, []);
+
+  // Restore session on app mount & register 401 unauthorized handler
+  useEffect(() => {
+    registerUnauthorizedHandler(() => {
+      authService.clearLocalSession();
+      setSession(null);
+      setError('Your session has expired. Please sign in again.');
+      if (typeof window !== 'undefined') {
+        window.location.hash = '#/login';
+      }
+    });
+    performRestore();
+  }, [performRestore]);
 
   const login = useCallback(async (credentials: LoginCredentials): Promise<AuthResponse> => {
     setError(null);
@@ -65,10 +73,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
-  const logout = useCallback(() => {
-    authService.logout();
+  const logout = useCallback(async () => {
+    await authService.logout();
     setSession(null);
     setError(null);
+    setConnectionError(null);
     if (typeof window !== 'undefined') {
       window.location.hash = '#/login';
     }
@@ -84,8 +93,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     isAuthenticated: !!session,
     isLoading,
     error,
+    connectionError,
     login,
     logout,
+    retrySessionRestore: performRestore,
     clearError,
   };
 

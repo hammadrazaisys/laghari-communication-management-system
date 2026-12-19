@@ -173,7 +173,7 @@ export const SalesBalanceScreen: React.FC = () => {
           </div>
           <div className="text-right">
             <span className="text-[10px] text-slate-400 block">Starting Float</span>
-            <CurrencyText amount={activeShift.openingBalances.cash} size="sm" className="font-semibold text-slate-700" />
+            <CurrencyText amount={Number(activeShift.openingBalances?.cash ?? 0)} size="sm" className="font-semibold text-slate-700" />
           </div>
         </div>
       ) : (
@@ -323,7 +323,7 @@ export const SalesBalanceScreen: React.FC = () => {
             <div className="flex justify-between items-center py-1 border-b border-slate-100">
               <span className="text-slate-600">Starting Cash Float:</span>
               <strong className="font-mono text-slate-800">
-                Rs {activeShift ? activeShift.openingBalances.cash.toLocaleString() : totalCashBalance.toLocaleString()}
+                Rs {activeShift ? Number(activeShift.openingBalances?.cash ?? 0).toLocaleString() : totalCashBalance.toLocaleString()}
               </strong>
             </div>
 

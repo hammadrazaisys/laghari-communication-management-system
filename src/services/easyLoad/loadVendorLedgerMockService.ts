@@ -84,6 +84,7 @@ export interface LoadPurchaseRecord {
   actorUserId: string;
   actorUserName: string;
   timestamp: string;
+  createdAt?: string;
 }
 
 export interface LoadVendorPaymentRecord {
@@ -100,6 +101,7 @@ export interface LoadVendorPaymentRecord {
   actorUserId: string;
   actorUserName: string;
   timestamp: string;
+  createdAt?: string;
 }
 
 export interface LoadVendorReturnRecord {
@@ -121,6 +123,7 @@ export interface LoadVendorReturnRecord {
   actorUserId: string;
   actorUserName: string;
   timestamp: string;
+  createdAt?: string;
 }
 
 function roundMoney(value: number): number {

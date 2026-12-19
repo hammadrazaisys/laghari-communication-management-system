@@ -25,7 +25,7 @@ import { SalesReturnModal } from '../components/sales/sales-return-modal';
 import { seedTestApkDatasetV1 } from './fixtures/testApkDatasetSeeder';
 import { STORAGE_KEYS } from '../constants/config';
 import { branchMockService } from '../services/branch/branchMockService';
-import { userMockService } from '../services/user/userMockService';
+import { inMemoryUserTestService as userMockService } from './helpers/inMemoryUserTestService';
 import { shiftMockService } from '../services/shift/shiftMockService';
 import { settlementMockService } from '../services/settlement/settlementMockService';
 import { paymentAccountMockService } from '../services/account/paymentAccountMockService';

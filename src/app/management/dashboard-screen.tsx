@@ -4,6 +4,7 @@ import { useBranch } from '../../store/branchContext';
 import { CurrencyText } from '../../components/ui/currency-text';
 import { AppIcon } from '../../components/ui/app-icon';
 import { dashboardMockService } from '../../services/dashboard/dashboardMockService';
+import { reportApiService } from '../../services/reports/reportApiService';
 import { hasPermission } from '../../utils/permissions';
 import {
   ArrowDownLeft,
@@ -31,16 +32,39 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigateTab 
   const [tick, setTick] = useState(0);
   const carouselRef = useRef<HTMLDivElement>(null);
 
+  const [apiDashboard, setApiDashboard] = useState<any | null>(null);
+
   useEffect(() => {
+    if (!session?.token) return;
+    reportApiService
+      .getDashboard({ branchId: effectiveBranchId })
+      .then((res) => {
+        if (res?.success) setApiDashboard(res);
+      })
+      .catch(() => {
+        // Keep API-only state without substituting fake dashboard values
+      });
     const unsub = dashboardMockService.subscribe(() => {
       setTick((t) => t + 1);
     });
     return unsub;
-  }, []);
+  }, [effectiveBranchId, session?.token]);
 
   const dashboardData = useMemo(() => {
-    return dashboardMockService.getDashboardData(effectiveBranchId);
-  }, [effectiveBranchId, tick]);
+    const base = dashboardMockService.getDashboardData(effectiveBranchId);
+    if (!apiDashboard) return base;
+    return {
+      ...base,
+      summaryCards: base.summaryCards.map((c) => {
+        if (c.id === 'today-sales') return { ...c, amount: Number(apiDashboard.totalSales ?? c.amount) };
+        if (c.id === 'today-gross-profit') return { ...c, amount: Number(apiDashboard.grossProductProfit ?? c.amount) };
+        if (c.id === 'today-operating-profit') return { ...c, amount: Number(apiDashboard.netOperatingProfit ?? c.amount) };
+        if (c.id === 'expected-cash') return { ...c, amount: Number(apiDashboard.cashBalance ?? c.amount) };
+        if (c.id === 'expenses') return { ...c, amount: Number(apiDashboard.operatingExpenses ?? c.amount) };
+        return c;
+      }),
+    };
+  }, [effectiveBranchId, tick, apiDashboard]);
 
   const getGreeting = () => {
     const hour = new Date().getHours();

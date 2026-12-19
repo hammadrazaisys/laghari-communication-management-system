@@ -21,6 +21,8 @@ import { supplierLedgerMockService } from '../../services/purchases/supplierLedg
 import { purchaseMockService } from '../../services/purchases/purchaseMockService';
 import { purchaseReturnMockService } from '../../services/purchases/purchaseReturnMockService';
 import { supplierPaymentMockService } from '../../services/purchases/supplierPaymentMockService';
+import { purchaseApiService } from '../../services/purchases/purchaseApiService';
+import { mapApiSupplier, mapApiPurchase, mapApiPurchaseReturn } from '../../services/api/domainMappers';
 import { useBranch } from '../../store/branchContext';
 import { useAuth } from '../../store/authContext';
 import { CurrencyText } from '../../components/ui/currency-text';
@@ -99,6 +101,35 @@ export const PurchasesScreen: React.FC<{
 
   useEffect(() => {
     refreshData();
+    Promise.all([
+      purchaseApiService.listSuppliers(currentBranchId),
+      purchaseApiService.listPurchases(currentBranchId),
+      purchaseApiService.listPurchaseReturns(currentBranchId),
+    ])
+      .then(([supRes, purRes, retRes]) => {
+        if (supRes?.suppliers) {
+          setSuppliers(supRes.suppliers.map((s) => mapApiSupplier(s)));
+        }
+        if (purRes?.purchases) {
+          const mappedPurchases: Purchase[] = purRes.purchases.map((p) => mapApiPurchase(p));
+          setPurchases(mappedPurchases);
+          const payableSum = mappedPurchases.reduce((acc, p) => acc + (p.outstandingAmount || 0), 0);
+          setTotalPayable(payableSum);
+          const todayStr = new Date().toISOString().split('T')[0];
+          const todayList = mappedPurchases.filter((p) => String(p.purchaseDate).startsWith(todayStr));
+          setTodayPurchasesData({
+            count: todayList.length,
+            totalAmount: todayList.reduce((acc, p) => acc + p.grandTotal, 0),
+          });
+        }
+        if (retRes?.returns) {
+          setReturns(retRes.returns.map((r) => mapApiPurchaseReturn(r)));
+        }
+      })
+      .catch(() => {
+        // Never substitute fake supplier/purchase data on API failure
+      });
+
     const unsubSup = supplierMockService.subscribe(refreshData);
     const unsubLedg = supplierLedgerMockService.subscribe(refreshData);
     const unsubPur = purchaseMockService.subscribe(refreshData);

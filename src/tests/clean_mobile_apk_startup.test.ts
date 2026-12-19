@@ -18,7 +18,7 @@ import {
   loadPersistedData,
 } from '../services/storage/appDataPersistence';
 import { authService } from '../services/auth/authService';
-import { userMockService } from '../services/user/userMockService';
+import { inMemoryUserTestService as userMockService } from './helpers/inMemoryUserTestService';
 import { branchMockService } from '../services/branch/branchMockService';
 import { counterMockService } from '../services/counter/counterMockService';
 import { paymentAccountMockService } from '../services/account/paymentAccountMockService';

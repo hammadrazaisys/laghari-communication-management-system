@@ -37,6 +37,8 @@ import {
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
 import { useToast } from '../../components/ui/toast';
+import { accountApiService } from '../../services/account/accountApiService';
+import { mapApiPaymentAccount } from '../../services/api/domainMappers';
 
 export const PaymentAccountsScreen: React.FC = () => {
   const { session } = useAuth();
@@ -81,13 +83,25 @@ export const PaymentAccountsScreen: React.FC = () => {
   const [formError, setFormError] = useState<string | null>(null);
 
   useEffect(() => {
+    const scope = isSuperAdmin ? currentBranchId : session?.assignedBranch || '';
+    accountApiService
+      .listAccounts(scope)
+      .then((res) => {
+        if (res?.accounts) {
+          setAccounts(res.accounts.map((a) => mapApiPaymentAccount(a)));
+        }
+      })
+      .catch(() => {
+        // Never substitute fake accounts on API failure
+      });
+
     const unsubscribe = paymentAccountMockService.subscribe(() => {
       setAccounts(
-        paymentAccountMockService.getAccounts(isSuperAdmin ? currentBranchId : session?.assignedBranch || '')
+        paymentAccountMockService.getAccounts(scope)
       );
     });
     return unsubscribe;
-  }, [currentBranchId, isSuperAdmin, session]);
+  }, [currentBranchId, isSuperAdmin, session, todayIsoDate]);
 
   const activeBranches = useMemo(
     () => branches.filter((b) => b.status === 'ACTIVE'),

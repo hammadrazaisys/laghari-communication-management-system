@@ -14,3 +14,6 @@ Thumbs.db
 release/
 .env*
 !.env.example
+
+.env
+backend/.env
