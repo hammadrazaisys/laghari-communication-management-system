@@ -1131,3 +1131,31 @@ model AccountSettlement {
   notes           String?
   createdAt       DateTime  @default(now())
 }
+
+// ==========================================
+// PHASE B.1: BUSINESS SETTINGS
+// ==========================================
+
+model BusinessSetting {
+  id                  String   @id @default("default")
+  businessName        String   @default("Laghari Communication")
+  tagline             String?  @default("Multi-Branch Telecom & Mobile Shop Management System")
+  phone               String   @default("")
+  email               String   @default("")
+  address             String   @default("")
+  city                String   @default("")
+  logoUrl             String?
+  primaryColor        String   @default("#F97316")
+  secondaryColor      String   @default("#EA580C")
+  receiptBusinessName String?  @default("Laghari Communication")
+  receiptPhone        String?  @default("")
+  receiptAddress      String?  @default("")
+  receiptFooter       String   @default("Thank you for your business!")
+  currencySymbol      String   @default("Rs")
+  currencyCode        String   @default("PKR")
+  supportPhone        String   @default("")
+  supportEmail        String   @default("")
+  updatedByUserId     String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+}

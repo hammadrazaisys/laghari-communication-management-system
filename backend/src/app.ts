@@ -17,6 +17,7 @@ import { moneyServiceRouter } from './routes/moneyServices.js';
 import { expenseRouter } from './routes/expenses.js';
 import { shiftRouter } from './routes/shifts.js';
 import { reportRouter } from './routes/reports.js';
+import { settingsRouter } from './routes/settings.js';
 
 export function createApp() {
   const app = express();
@@ -52,6 +53,7 @@ export function createApp() {
   app.use('/api/v1/expenses', expenseRouter);
   app.use('/api/v1/shifts', shiftRouter);
   app.use('/api/v1/reports', reportRouter);
+  app.use('/api/v1/settings', settingsRouter);
 
   app.use(errorHandler);
   return app;
