@@ -62,6 +62,30 @@ export const easyLoadAdminController = {
       next(err);
     }
   },
+  async updateNetwork(req: Request, res: Response, next: NextFunction) {
+    try {
+      const network = await easyLoadAdminService.updateNetwork(req.auth!, String(req.params.id), req.body);
+      res.json({ success: true, network });
+    } catch (err) {
+      next(err);
+    }
+  },
+  async postVendorReturn(req: Request, res: Response, next: NextFunction) {
+    try {
+      const entry = await easyLoadAdminService.postVendorReturn(req.auth!, String(req.params.id), req.body);
+      res.status(201).json({ success: true, entry });
+    } catch (err) {
+      next(err);
+    }
+  },
+  async reverseEasyLoad(req: Request, res: Response, next: NextFunction) {
+    try {
+      const transaction = await easyLoadAdminService.reverseEasyLoad(req.auth!, req.body);
+      res.json({ success: true, transaction });
+    } catch (err) {
+      next(err);
+    }
+  },
   async listPurchases(req: Request, res: Response, next: NextFunction) {
     try {
       const branchId = typeof req.query.branchId === 'string' ? req.query.branchId : undefined;

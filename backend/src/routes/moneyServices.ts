@@ -7,6 +7,9 @@ import {
   easyLoadQuerySchema,
   postEasyLoadVendorPaymentSchema,
   postEasyLoadVendorPurchaseSchema,
+  postEasyLoadVendorReturnSchema,
+  reverseEasyLoadSchema,
+  updateEasyLoadNetworkSchema,
   updateEasyLoadPackageSchema,
   updateEasyLoadVendorSchema,
 } from '../validators/easyLoadAdminValidator.js';
@@ -47,13 +50,16 @@ moneyServiceRouter.post('/reversals', validateBody(reverseMoneyServiceSchema), m
 // Easy Load
 moneyServiceRouter.get('/easyload/networks', moneyServiceController.listEasyLoadNetworks);
 moneyServiceRouter.post('/easyload/networks', validateBody(createEasyLoadNetworkSchema), moneyServiceController.createEasyLoadNetwork);
+moneyServiceRouter.patch('/easyload/networks/:id', validateParams(idParamSchema), validateBody(updateEasyLoadNetworkSchema), easyLoadAdminController.updateNetwork);
 moneyServiceRouter.get('/easyload/transactions', validateQuery(easyLoadQuerySchema), easyLoadAdminController.listTransactions);
 moneyServiceRouter.post('/easyload/transactions', validateBody(postEasyLoadSchema), moneyServiceController.postEasyLoad);
+moneyServiceRouter.post('/easyload/reversals', validateBody(reverseEasyLoadSchema), easyLoadAdminController.reverseEasyLoad);
 moneyServiceRouter.get('/easyload/vendors', validateQuery(easyLoadQuerySchema), easyLoadAdminController.listVendors);
 moneyServiceRouter.post('/easyload/vendors', validateBody(createEasyLoadVendorSchema), easyLoadAdminController.createVendor);
 moneyServiceRouter.patch('/easyload/vendors/:id', validateParams(idParamSchema), validateBody(updateEasyLoadVendorSchema), easyLoadAdminController.updateVendor);
 moneyServiceRouter.get('/easyload/vendors/:id/ledger', validateParams(idParamSchema), validateQuery(easyLoadQuerySchema), easyLoadAdminController.getVendorLedger);
 moneyServiceRouter.post('/easyload/vendors/:id/payments', validateParams(idParamSchema), validateBody(postEasyLoadVendorPaymentSchema), easyLoadAdminController.postVendorPayment);
+moneyServiceRouter.post('/easyload/vendors/:id/returns', validateParams(idParamSchema), validateBody(postEasyLoadVendorReturnSchema), easyLoadAdminController.postVendorReturn);
 moneyServiceRouter.get('/easyload/packages', validateQuery(easyLoadQuerySchema), easyLoadAdminController.listPackages);
 moneyServiceRouter.post('/easyload/packages', validateBody(createEasyLoadPackageSchema), easyLoadAdminController.createPackage);
 moneyServiceRouter.patch('/easyload/packages/:id', validateParams(idParamSchema), validateBody(updateEasyLoadPackageSchema), easyLoadAdminController.updatePackage);

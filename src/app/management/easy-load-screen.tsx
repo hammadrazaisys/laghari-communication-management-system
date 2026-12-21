@@ -331,9 +331,8 @@ export const ManagementEasyLoadScreen: React.FC = () => {
   );
 
   const totalVendorPayables = useMemo(
-    () => loadVendorLedgerMockService.getTotalVendorPayables(branchFilter),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [branchFilter, vendorLedgerEntries, vendors]
+    () => vendors.reduce((s, v) => s + Number((v as any).payableBalance || 0), 0),
+    [vendors]
   );
 
   const selectedVendor = useMemo(
@@ -343,9 +342,31 @@ export const ManagementEasyLoadScreen: React.FC = () => {
 
   const selectedVendorSummary = useMemo(() => {
     if (!selectedVendor) return null;
-    return loadVendorLedgerMockService.getVendorLedgerSummary(selectedVendor.id, branchFilter);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedVendor, branchFilter, vendorLedgerEntries]);
+    const entries = vendorLedgerEntries.filter((e) => e.vendorId === selectedVendor.id);
+    const creditPurchasesCost = entries
+      .filter((e) => (e.entryType as string).includes('PURCHASE'))
+      .reduce((s, e) => s + Number((e as any).creditAmount || (e as any).debitAmount || (e as any).amount || 0), 0);
+    const vendorPayments = entries
+      .filter((e) => (e.entryType as string).includes('PAYMENT'))
+      .reduce((s, e) => s + Number((e as any).debitAmount || (e as any).creditAmount || (e as any).amount || 0), 0);
+    const vendorReturnsCredits = entries
+      .filter((e) => (e.entryType as string).includes('RETURN'))
+      .reduce((s, e) => s + Number((e as any).debitAmount || (e as any).creditAmount || (e as any).amount || 0), 0);
+    const openingPayable = Number((selectedVendor as any).openingBalance || 0);
+    const closingBalance = Number(
+      (selectedVendor as any).payableBalance ?? openingPayable + creditPurchasesCost - vendorPayments - vendorReturnsCredits
+    );
+    return {
+      vendorId: selectedVendor.id,
+      openingPayable,
+      creditPurchasesCost,
+      vendorPayments,
+      vendorReturnsCredits,
+      adjustmentsNet: 0,
+      closingBalance,
+      entries,
+    };
+  }, [selectedVendor, vendorLedgerEntries]);
 
   const providerFilteredPackages = useMemo(
     () => packages.filter((p) => p.status === 'ACTIVE' && (!purProviderId || p.providerId === purProviderId)),
@@ -578,31 +599,32 @@ export const ManagementEasyLoadScreen: React.FC = () => {
     }
   };
 
-  const handleVendorReturn = (e: React.FormEvent) => {
+  const handleVendorReturn = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!actionBranchId || actionBranchId === 'ALL') {
       toast.error('Select a concrete branch before recording a vendor return.');
       return;
     }
-    const res = loadVendorLedgerMockService.recordVendorReturn({
-      branchId: actionBranchId,
-      vendorId: retVendorId,
-      providerId: retProviderId,
-      returnedFaceValue: Number(retFaceValue) || 0,
-      reason: retReason || 'Vendor load return',
-      actorUserId,
-    });
-    if (!res.success) {
-      toast.error(res.error || 'Vendor return failed.');
+    const amt = Number(retFaceValue) || 0;
+    if (amt <= 0) {
+      toast.error('Enter a valid return amount.');
       return;
     }
-    toast.success(
-      `Returned Rs ${(Number(retFaceValue) || 0).toLocaleString()} face load to vendor.`
-    );
-    setRetFaceValue('');
-    setRetReason('');
-    setSelectedVendorId(retVendorId);
-    setVendorActionMode('NONE');
+    try {
+      await moneyServicesApiService.postEasyLoadVendorReturn(retVendorId, {
+        branchId: actionBranchId,
+        amount: amt,
+        reason: retReason.trim() || 'Vendor load return',
+      });
+      toast.success(`Returned Rs ${amt.toLocaleString()} to vendor (saved to database).`);
+      setRetFaceValue('');
+      setRetReason('');
+      setSelectedVendorId(retVendorId);
+      setVendorActionMode('NONE');
+      reloadFromApi();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Vendor return failed.');
+    }
   };
 
   const formatLedgerEntryType = (entryType: LoadVendorLedgerEntry['entryType']) => {
@@ -1250,12 +1272,17 @@ export const ManagementEasyLoadScreen: React.FC = () => {
                       {canManage && (
                         <button
                           type="button"
-                          onClick={(e) => {
+                          onClick={async (e) => {
                             e.stopPropagation();
-                            loadProviderMockService.toggleProviderStatus(p.id, {
-                              actorUserId,
-                              actorRole: session?.user.role,
-                            });
+                            try {
+                              await moneyServicesApiService.updateEasyLoadNetwork(p.id, {
+                                status: p.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE',
+                              });
+                              toast.success(`Provider ${p.status === 'ACTIVE' ? 'deactivated' : 'activated'}.`);
+                              reloadFromApi();
+                            } catch (err: any) {
+                              toast.error(err?.message || 'Failed to update provider status.');
+                            }
                           }}
                           className="text-slate-500 hover:text-slate-800 font-semibold cursor-pointer"
                         >
@@ -1695,12 +1722,17 @@ export const ManagementEasyLoadScreen: React.FC = () => {
                       {canManage && (
                         <button
                           type="button"
-                          onClick={() =>
-                            loadPackageMockService.togglePackageStatus(pkg.id, {
-                              actorUserId,
-                              actorRole: session?.user.role,
-                            })
-                          }
+                          onClick={async () => {
+                            try {
+                              await moneyServicesApiService.updateEasyLoadPackage(pkg.id, {
+                                status: pkg.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE',
+                              });
+                              toast.success(`Package ${pkg.status === 'ACTIVE' ? 'deactivated' : 'activated'}.`);
+                              reloadFromApi();
+                            } catch (err: any) {
+                              toast.error(err?.message || 'Failed to update package status.');
+                            }
+                          }}
                           className="text-xs text-orange-600 font-semibold cursor-pointer shrink-0"
                         >
                           {pkg.status === 'ACTIVE' ? 'Deactivate' : 'Activate'}
@@ -2113,7 +2145,7 @@ export const ManagementEasyLoadScreen: React.FC = () => {
           ) : (
             <div className="space-y-2">
               {vendors.map((v) => {
-                const bal = loadVendorLedgerMockService.getVendorBalance(v.id, branchFilter);
+                const bal = Number((v as any).payableBalance || 0);
                 const isSelected = selectedVendor?.id === v.id;
                 return (
                   <button

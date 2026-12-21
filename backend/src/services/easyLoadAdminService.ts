@@ -371,4 +371,116 @@ export const easyLoadAdminService = {
       });
     });
   },
+
+  async updateNetwork(
+    auth: AuthContext,
+    id: string,
+    data: { name?: string; commissionRate?: number; status?: 'ACTIVE' | 'INACTIVE' }
+  ) {
+    if (auth.role !== 'SUPER_ADMIN' && auth.role !== 'ADMIN') {
+      throw new AppError(403, 'FORBIDDEN', 'Only Super Admin or Admin can update Easy Load networks.');
+    }
+    const existing = await prisma.easyLoadNetwork.findUnique({ where: { id } });
+    if (!existing) throw new AppError(404, 'EASY_LOAD_NETWORK_NOT_FOUND', 'Easy Load network not found.');
+    return prisma.easyLoadNetwork.update({
+      where: { id },
+      data: {
+        ...(data.name !== undefined ? { name: data.name } : {}),
+        ...(data.commissionRate !== undefined ? { commissionRate: data.commissionRate } : {}),
+        ...(data.status !== undefined ? { status: data.status } : {}),
+      },
+    });
+  },
+
+  async postVendorReturn(
+    auth: AuthContext,
+    vendorId: string,
+    data: { branchId: string; amount: number; reason: string; reference?: string | null }
+  ) {
+    if (auth.role !== 'SUPER_ADMIN' && auth.role !== 'ADMIN') {
+      throw new AppError(403, 'FORBIDDEN', 'Only Super Admin or Admin can record vendor returns.');
+    }
+    const vendor = await prisma.easyLoadVendor.findUnique({ where: { id: vendorId } });
+    if (!vendor) throw new AppError(404, 'EASY_LOAD_VENDOR_NOT_FOUND', 'Easy Load vendor not found.');
+
+    const amount = roundMoney(data.amount);
+    const refNo = data.reference?.trim() || `ELVR-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+
+    return prisma.$transaction(async (tx) => {
+      const prevEntries = await tx.easyLoadVendorLedgerEntry.findMany({
+        where: { vendorId, branchId: data.branchId },
+        select: { debit: true, credit: true },
+      });
+      const prevBal = roundMoney(prevEntries.reduce((s, e) => s + e.debit - e.credit, 0));
+
+      return tx.easyLoadVendorLedgerEntry.create({
+        data: {
+          branchId: data.branchId,
+          vendorId,
+          entryType: 'RETURN',
+          referenceNo: refNo,
+          description: `Return credit: ${data.reason.trim()}`,
+          debit: 0,
+          credit: amount,
+          runningBalance: roundMoney(prevBal - amount),
+          actorUserId: auth.userId,
+        },
+      });
+    });
+  },
+
+  async reverseEasyLoad(
+    auth: AuthContext,
+    data: { transactionId: string; branchId: string; reason: string }
+  ) {
+    if (auth.role !== 'SUPER_ADMIN' && auth.role !== 'ADMIN') {
+      throw new AppError(403, 'FORBIDDEN', 'Only Super Admin or Admin can reverse Easy Load transactions.');
+    }
+    const existing = await prisma.easyLoadTransaction.findUnique({ where: { id: data.transactionId } });
+    if (!existing) throw new AppError(404, 'EASY_LOAD_TXN_NOT_FOUND', 'Easy Load transaction not found.');
+    if (existing.branchId !== data.branchId) {
+      throw new AppError(403, 'BRANCH_MISMATCH', 'Transaction does not belong to the specified branch.');
+    }
+    if (existing.status === 'REVERSED') {
+      throw new AppError(409, 'ALREADY_REVERSED', 'Easy Load transaction is already reversed.');
+    }
+
+    return prisma.$transaction(async (tx) => {
+      const updated = await tx.easyLoadTransaction.update({
+        where: { id: existing.id },
+        data: { status: 'REVERSED' },
+      });
+
+      const revRef = `ELREV-${existing.txnNo}`;
+      await accountService.postLedgerMovementTx(tx, {
+        accountId: existing.walletAccountId,
+        branchId: existing.branchId,
+        entryType: 'REVERSAL',
+        sourceModule: 'EASY_LOAD_REVERSAL',
+        sourceId: revRef,
+        referenceNo: revRef,
+        description: `Easy Load reversal (${existing.txnNo}): ${data.reason.trim()}`,
+        direction: 'IN',
+        amount: roundMoney(existing.loadAmount),
+        actorUserId: auth.userId,
+      });
+
+      if (existing.cashAccountId && existing.customerPaid > 0) {
+        await accountService.postLedgerMovementTx(tx, {
+          accountId: existing.cashAccountId,
+          branchId: existing.branchId,
+          entryType: 'REVERSAL',
+          sourceModule: 'EASY_LOAD_REVERSAL',
+          sourceId: `${revRef}-CASH`,
+          referenceNo: revRef,
+          description: `Customer refund for reversed Easy Load ${existing.txnNo}`,
+          direction: 'OUT',
+          amount: roundMoney(existing.customerPaid),
+          actorUserId: auth.userId,
+        });
+      }
+
+      return updated;
+    });
+  },
 };

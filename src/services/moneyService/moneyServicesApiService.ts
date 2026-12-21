@@ -38,6 +38,8 @@ export const moneyServicesApiService = {
     apiRequest<{ success: boolean; networks: any[] }>('/money-services/easyload/networks'),
   createEasyLoadNetwork: (data: { code: string; name: string; commissionRate?: number; linkedAccountId?: string }) =>
     apiRequest<{ success: boolean; network: any }>('/money-services/easyload/networks', { method: 'POST', body: data }),
+  updateEasyLoadNetwork: (id: string, data: { name?: string; commissionRate?: number; status?: 'ACTIVE' | 'INACTIVE' }) =>
+    apiRequest<{ success: boolean; network: any }>(`/money-services/easyload/networks/${id}`, { method: 'PATCH', body: data }),
   listEasyLoadTransactions: (params?: { branchId?: string; networkId?: string }) => {
     const qs = new URLSearchParams();
     if (params?.branchId) qs.set('branchId', params.branchId);
@@ -47,6 +49,8 @@ export const moneyServicesApiService = {
   },
   postEasyLoad: (data: any) =>
     apiRequest<{ success: boolean; transaction: any }>('/money-services/easyload/transactions', { method: 'POST', body: data }),
+  reverseEasyLoad: (data: { transactionId: string; branchId: string; reason: string }) =>
+    apiRequest<{ success: boolean; transaction: any }>('/money-services/easyload/reversals', { method: 'POST', body: data }),
   listEasyLoadVendors: (branchId?: string) =>
     apiRequest<{ success: boolean; vendors: any[] }>(`/money-services/easyload/vendors${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`),
   createEasyLoadVendor: (data: any) =>
@@ -59,6 +63,8 @@ export const moneyServicesApiService = {
     ),
   postEasyLoadVendorPayment: (vendorId: string, data: any) =>
     apiRequest<{ success: boolean; entry: any }>(`/money-services/easyload/vendors/${vendorId}/payments`, { method: 'POST', body: data }),
+  postEasyLoadVendorReturn: (vendorId: string, data: { branchId: string; amount: number; reason: string; reference?: string }) =>
+    apiRequest<{ success: boolean; entry: any }>(`/money-services/easyload/vendors/${vendorId}/returns`, { method: 'POST', body: data }),
   listEasyLoadPackages: (networkId?: string) =>
     apiRequest<{ success: boolean; packages: any[] }>(`/money-services/easyload/packages${networkId ? `?networkId=${encodeURIComponent(networkId)}` : ''}`),
   createEasyLoadPackage: (data: any) =>

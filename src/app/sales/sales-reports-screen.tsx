@@ -11,7 +11,7 @@
  * 6. My Shift Summary (own active and recent register shifts, cash custody, variances)
  */
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   BarChart3,
   ShoppingCart,
@@ -20,11 +20,7 @@ import {
   CreditCard,
   Clock,
   CheckCheck,
-  Calendar,
-  Building2,
   ChevronRight,
-  User,
-  ShieldCheck,
   Receipt,
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
@@ -32,18 +28,27 @@ import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
 import { DateRangeFilter } from '../../types/reports';
 import { reportDateRangeService } from '../../services/reports/reportDateRangeService';
-import { salesReportService } from '../../services/reports/salesReportService';
-import { moneyServiceReportService } from '../../services/reports/moneyServiceReportService';
-import { easyLoadReportService } from '../../services/reports/easyLoadReportService';
-import { expenseReportService } from '../../services/reports/expenseReportService';
-import { shiftReportService } from '../../services/reports/shiftReportService';
-import { settlementMockService } from '../../services/settlement/settlementMockService';
+import { salesApiService } from '../../services/sales/salesApiService';
+import { moneyServicesApiService } from '../../services/moneyService/moneyServicesApiService';
+import { expenseApiService } from '../../services/expense/expenseApiService';
+import { shiftApiService } from '../../services/shift/shiftApiService';
 
 import { ReportFilterBar } from '../../components/reports/report-filter-bar';
 import { ReportHeader } from '../../components/reports/report-header';
 import { ReportKpiCard } from '../../components/reports/report-kpi-card';
 import { CurrencyText } from '../../components/ui/currency-text';
 import { Badge } from '../../components/ui/badge';
+
+function inDateRange(iso: string | undefined, range: DateRangeFilter): boolean {
+  if (!iso) return false;
+  const t = new Date(iso).getTime();
+  const start = new Date(range.startDate).getTime();
+  const end = new Date(range.endDate).getTime();
+  if (Number.isNaN(t)) return true;
+  if (!Number.isNaN(start) && t < start) return false;
+  if (!Number.isNaN(end) && t > end) return false;
+  return true;
+}
 
 function isUserMatch(recordUser?: string, targetUser?: string): boolean {
   if (!targetUser) return true;
@@ -78,30 +83,144 @@ export const SalesReportsScreen: React.FC<SalesReportsScreenProps> = () => {
     'sales' | 'money' | 'load' | 'expenses' | 'settlements' | 'shifts'
   >('sales');
 
-  // Scoped queries to actual logged-in user!
-  const myRetail = salesReportService.getRetailSummary(branchId, dateRange, userId);
-  const myInvoices = salesReportService.getFilteredInvoices(branchId, dateRange, userId);
-  const myProducts = salesReportService.getProductSalesRows(branchId, dateRange, userId);
-  const myMs = moneyServiceReportService.getSummary(branchId, dateRange, userId);
-  const myMsProviders = moneyServiceReportService.getProviderRows(branchId, dateRange, userId);
-  const myEasyLoad = easyLoadReportService.getSummary(branchId, dateRange, userId);
-  const myEasyLoadNetworks = easyLoadReportService.getNetworkRows(branchId, dateRange, userId);
-  const myExpenses = expenseReportService.getSummary(branchId, dateRange, userId);
-  const myShifts = shiftReportService.getFilteredShifts(branchId, dateRange).filter((s) => isUserMatch(s.userId, userId));
-  const mySettlements = settlementMockService.getSettlements(branchId).filter((s) => isUserMatch(s.userId, userId));
+  const [rawSales, setRawSales] = useState<any[]>([]);
+  const [rawMs, setRawMs] = useState<any[]>([]);
+  const [rawLoad, setRawLoad] = useState<any[]>([]);
+  const [rawExpenses, setRawExpenses] = useState<any[]>([]);
+  const [rawShifts, setRawShifts] = useState<any[]>([]);
+  const [rawSettlements, setRawSettlements] = useState<any[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+
+  useEffect(() => {
+    if (!session?.token || !branchId) return;
+    let active = true;
+    setIsLoading(true);
+    Promise.all([
+      salesApiService.listSales(branchId).catch(() => ({ sales: [] })),
+      moneyServicesApiService.listTransactions(branchId).catch(() => ({ transactions: [] })),
+      moneyServicesApiService.listEasyLoadTransactions({ branchId }).catch(() => ({ transactions: [] })),
+      expenseApiService.listExpenses(branchId).catch(() => ({ expenses: [] })),
+      shiftApiService.listShifts({ branchId }).catch(() => ({ shifts: [] })),
+      shiftApiService.listSettlements({ branchId }).catch(() => ({ settlements: [] })),
+    ]).then(([salesRes, msRes, loadRes, expRes, shiftRes, setRes]) => {
+      if (!active) return;
+      setRawSales(salesRes.sales || []);
+      setRawMs(msRes.transactions || []);
+      setRawLoad(loadRes.transactions || []);
+      setRawExpenses(expRes.expenses || []);
+      setRawShifts(shiftRes.shifts || []);
+      setRawSettlements(setRes.settlements || []);
+      setIsLoading(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [session?.token, branchId]);
+
+  const myInvoices = useMemo(
+    () =>
+      rawSales
+        .filter((s) => isUserMatch(s.userId || s.createdBy, userId) && inDateRange(s.createdAt, dateRange))
+        .map((s) => ({
+          id: s.id,
+          invoiceNo: s.invoiceNo || s.id,
+          customerName: s.customer?.name || s.customerName || 'Walk-in Customer',
+          createdAt: s.createdAt,
+          grandTotal: Number(s.grandTotal ?? s.totalAmount ?? 0),
+          paidAmount: Number(s.paidAmount ?? s.amountPaid ?? 0),
+          itemsCount: Array.isArray(s.items) ? s.items.reduce((sum: number, i: any) => sum + Number(i.quantity || 1), 0) : 0,
+          payments: Array.isArray(s.payments) ? s.payments : [{ paymentMethod: s.paymentMethod || 'CASH' }],
+        })),
+    [rawSales, userId, dateRange]
+  );
+
+  const myRetail = useMemo(() => ({
+    netSalesBeforeTax: myInvoices.reduce((s, inv) => s + inv.grandTotal, 0),
+    grandCustomerCollection: myInvoices.reduce((s, inv) => s + inv.paidAmount, 0),
+    invoicesCount: myInvoices.length,
+    itemsSoldCount: myInvoices.reduce((s, inv) => s + inv.itemsCount, 0),
+  }), [myInvoices]);
+
+  const myMsFiltered = useMemo(
+    () => rawMs.filter((t) => isUserMatch(t.userId || t.createdBy, userId) && inDateRange(t.createdAt, dateRange)),
+    [rawMs, userId, dateRange]
+  );
+  const myMs = useMemo(() => ({
+    principalVolume: myMsFiltered.reduce((s, t) => s + Number(t.principalAmount ?? t.amount ?? 0), 0),
+    feeIncome: myMsFiltered.reduce((s, t) => s + Number(t.feeAmount ?? t.fee ?? 0), 0),
+    postedCount: myMsFiltered.length,
+  }), [myMsFiltered]);
+
+  const myLoadFiltered = useMemo(
+    () => rawLoad.filter((t) => isUserMatch(t.userId || t.createdBy, userId) && inDateRange(t.createdAt, dateRange)),
+    [rawLoad, userId, dateRange]
+  );
+  const myEasyLoad = useMemo(() => ({
+    faceValue: myLoadFiltered.reduce((s, t) => s + Number(t.loadAmount ?? t.faceValue ?? 0), 0),
+    postedCount: myLoadFiltered.length,
+  }), [myLoadFiltered]);
+
+  const myExpensesFiltered = useMemo(
+    () => rawExpenses.filter((e) => isUserMatch(e.userId || e.createdBy, userId) && inDateRange(e.createdAt, dateRange)),
+    [rawExpenses, userId, dateRange]
+  );
+  const myExpenses = useMemo(() => ({
+    totalOperatingExpenses: myExpensesFiltered.reduce((s, e) => s + Number(e.amount ?? 0), 0),
+    expensesCount: myExpensesFiltered.length,
+    categoryBreakdown: myExpensesFiltered,
+  }), [myExpensesFiltered]);
+
+  const myShifts = useMemo(
+    () =>
+      rawShifts
+        .filter((s) => isUserMatch(s.userId || s.openedBy, userId) && inDateRange(s.startedAt || s.createdAt, dateRange))
+        .map((s) => ({
+          id: s.id,
+          status: s.status,
+          openingBalances: { cash: Number(s.openingCash ?? 0) },
+          expectedCash: Number(s.expectedCash ?? s.openingCash ?? 0),
+          variances: { totalVariance: Number(s.variance ?? 0) },
+          startedAt: s.startedAt || s.createdAt,
+          closedAt: s.closedAt,
+        })),
+    [rawShifts, userId, dateRange]
+  );
+
+  const mySettlements = useMemo(
+    () =>
+      rawSettlements
+        .filter((s) => isUserMatch(s.userId || s.submittedByUserId, userId))
+        .map((s) => ({
+          id: s.id,
+          settlementNo: s.settlementNo || s.id,
+          status: s.status,
+          recipientSupervisorName: s.approvedBy?.fullName || s.reviewerName || 'Supervisor',
+          handoverAmount: Number(s.amount ?? s.handoverAmount ?? 0),
+          submittedAt: s.createdAt || s.submittedAt || '',
+        })),
+    [rawSettlements, userId]
+  );
 
   const activeExportData =
     activeTab === 'sales'
       ? myInvoices
       : activeTab === 'money'
-      ? myMsProviders
+      ? myMsFiltered
       : activeTab === 'load'
-      ? myEasyLoadNetworks
+      ? myLoadFiltered
       : activeTab === 'expenses'
       ? myExpenses.categoryBreakdown
       : activeTab === 'settlements'
       ? mySettlements
       : myShifts;
+
+  if (isLoading && rawSales.length === 0 && rawMs.length === 0 && rawLoad.length === 0) {
+    return (
+      <div className="p-8 text-center text-xs text-slate-500">
+        Loading your reports from server...
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-3 pb-6">

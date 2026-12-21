@@ -51,6 +51,12 @@ export const updateEasyLoadPackageSchema = Joi.object({
   status: Joi.string().valid('ACTIVE', 'INACTIVE').optional(),
 }).min(1);
 
+export const updateEasyLoadNetworkSchema = Joi.object({
+  name: Joi.string().trim().min(2).max(120).optional(),
+  commissionRate: Joi.number().min(0).max(100).optional(),
+  status: Joi.string().valid('ACTIVE', 'INACTIVE').optional(),
+}).min(1);
+
 export const postEasyLoadVendorPurchaseSchema = Joi.object({
   branchId: Joi.string().trim().min(1).required(),
   vendorId: Joi.string().trim().min(1).required(),
@@ -72,4 +78,17 @@ export const postEasyLoadVendorPaymentSchema = Joi.object({
   paymentAccountId: Joi.string().trim().min(1).required(),
   reference: Joi.string().trim().max(80).allow(null, '').optional(),
   notes: Joi.string().trim().max(255).allow(null, '').optional(),
+});
+
+export const postEasyLoadVendorReturnSchema = Joi.object({
+  branchId: Joi.string().trim().min(1).required(),
+  amount: Joi.number().positive().required(),
+  reason: Joi.string().trim().min(2).max(255).required(),
+  reference: Joi.string().trim().max(80).allow(null, '').optional(),
+});
+
+export const reverseEasyLoadSchema = Joi.object({
+  transactionId: Joi.string().trim().min(1).required(),
+  branchId: Joi.string().trim().min(1).required(),
+  reason: Joi.string().trim().min(2).max(255).required(),
 });

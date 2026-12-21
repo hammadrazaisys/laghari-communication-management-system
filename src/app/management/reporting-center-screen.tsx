@@ -45,10 +45,10 @@ import { shiftReportService } from '../../services/reports/shiftReportService';
 import { branchComparisonService } from '../../services/reports/branchComparisonService';
 import { salesReturnMockService } from '../../services/sales/salesReturnMockService';
 import { userMockService } from '../../services/user/userMockService';
-import { customerMockService } from '../../services/customer/customerMockService';
-import { supplierMockService } from '../../services/purchases/supplierMockService';
-import { paymentAccountMockService } from '../../services/account/paymentAccountMockService';
-import { loadProviderMockService } from '../../services/easyLoad/loadProviderMockService';
+import { salesApiService } from '../../services/sales/salesApiService';
+import { purchaseApiService } from '../../services/purchases/purchaseApiService';
+import { accountApiService } from '../../services/account/accountApiService';
+import { moneyServicesApiService } from '../../services/moneyService/moneyServicesApiService';
 import { ReportFilterBar } from '../../components/reports/report-filter-bar';
 import { ReportHeader } from '../../components/reports/report-header';
 import { FinancialFamilyViews, FinancialSubTab } from '../../components/reports/financial-family-views';
@@ -207,13 +207,31 @@ export const ReportingCenterScreen: React.FC<ReportingCenterScreenProps> = ({
     return raw.map((u) => ({ id: u.id, name: `${u.fullName} (${u.role})` }));
   }, [session?.user.role, currentBranchId]);
 
-  const customersList = useMemo(() => customerMockService.getCustomers(), [currentBranchId]);
-  const suppliersList = useMemo(() => supplierMockService.getSuppliers(), [currentBranchId]);
-  const providersList = useMemo(() => loadProviderMockService.getProviders(), [currentBranchId]);
-  const branchAccountsList = useMemo(
-    () => paymentAccountMockService.getAccounts(currentBranchId),
-    [currentBranchId]
-  );
+  const [customersList, setCustomersList] = useState<any[]>([]);
+  const [suppliersList, setSuppliersList] = useState<any[]>([]);
+  const [providersList, setProvidersList] = useState<any[]>([]);
+  const [branchAccountsList, setBranchAccountsList] = useState<any[]>([]);
+
+  useEffect(() => {
+    if (!session?.token) return;
+    let active = true;
+    const scope = currentBranchId && currentBranchId !== 'ALL' ? currentBranchId : undefined;
+    Promise.all([
+      salesApiService.listCustomers(scope).catch(() => ({ customers: [] })),
+      purchaseApiService.listSuppliers(scope).catch(() => ({ suppliers: [] })),
+      moneyServicesApiService.listEasyLoadNetworks().catch(() => ({ networks: [] })),
+      accountApiService.listAccounts(scope).catch(() => ({ accounts: [] })),
+    ]).then(([custRes, supRes, netRes, accRes]) => {
+      if (!active) return;
+      setCustomersList(custRes.customers || []);
+      setSuppliersList(supRes.suppliers || []);
+      setProvidersList(netRes.networks || []);
+      setBranchAccountsList(accRes.accounts || []);
+    });
+    return () => {
+      active = false;
+    };
+  }, [session?.token, currentBranchId]);
 
   // Reset report-specific filters cleanly when switching report family
   useEffect(() => {
