@@ -141,7 +141,6 @@ class UserMockService {
           ...(data.assignedBranchId !== undefined ? { assignedBranchId: data.assignedBranchId } : {}),
           ...(data.status !== undefined ? { status: data.status } : {}),
           ...(data.permissions !== undefined ? { permissions: data.permissions } : {}),
-          ...(data.password ? { password: data.password } : {}),
         },
       });
       const mapped = mapBackendUser(res.user);
@@ -168,16 +167,20 @@ class UserMockService {
   }
 
   async resetPasswordAsync(
-    id: string,
-    customPassword?: string
+    id: string
   ): Promise<{ success: boolean; tempPassword?: string; error?: string }> {
-    const tempPassword =
-      customPassword || `Lg@${Math.random().toString(36).slice(-6)}9`;
-    const res = await this.updateUserAsync(id, { password: tempPassword });
-    if (!res.success) {
-      return { success: false, error: res.error };
+    try {
+      const res = await apiRequest<{ success: boolean; tempPassword: string }>(
+        `/users/${id}/reset-password`,
+        { method: 'POST', body: {} }
+      );
+      return { success: true, tempPassword: res.tempPassword };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err instanceof ApiError ? err.message : 'Failed to reset password.',
+      };
     }
-    return { success: true, tempPassword };
   }
 
   subscribe(listener: () => void): () => void {

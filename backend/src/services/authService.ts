@@ -46,8 +46,11 @@ export const authService = {
   },
 
   async login(username: string, password: string) {
-    const user = await prisma.user.findUnique({
-      where: { username: username.trim().toLowerCase() },
+    const identifier = username.trim().toLowerCase();
+    const user = await prisma.user.findFirst({
+      where: {
+        OR: [{ username: identifier }, { email: identifier }],
+      },
     });
 
     if (!user || !(await bcrypt.compare(password, user.passwordHash))) {

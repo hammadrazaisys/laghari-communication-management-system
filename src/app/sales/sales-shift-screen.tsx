@@ -10,7 +10,8 @@ import {
   ShiftRecord,
   SHIFT_VARIANCE_TOLERANCE,
 } from '../../services/shift/shiftMockService';
-import { counterMockService, Counter } from '../../services/counter/counterMockService';
+import { counterApiService } from '../../services/counter/counterApiService';
+import { Counter } from '../../services/counter/counterMockService';
 import { paymentAccountMockService, PaymentAccount } from '../../services/account/paymentAccountMockService';
 import { StatusBadge } from '../../components/ui/status-badge';
 import {
@@ -50,9 +51,7 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
     shiftMockService.getActiveShiftForUser(userId)
   );
 
-  const [counters, setCounters] = useState<Counter[]>(() =>
-    counterMockService.getCounters(branchId)
-  );
+  const [counters, setCounters] = useState<Counter[]>([]);
 
   const [assignedAccounts, setAssignedAccounts] = useState<PaymentAccount[]>(() =>
     paymentAccountMockService.getAccountsForUser(userId, branchId)
@@ -63,7 +62,7 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
     () => shiftMockService.getSuggestedOpeningCarry(userId, branchId),
     [userId, branchId, activeShift]
   );
-  const [selectedCounterId, setSelectedCounterId] = useState<string>('CTR-001');
+  const [selectedCounterId, setSelectedCounterId] = useState<string>('');
   const [openingCashInput, setOpeningCashInput] = useState<string>(() =>
     String(shiftMockService.getSuggestedOpeningCarry(userId, branchId).carryAmount)
   );
@@ -81,8 +80,31 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
     Promise.all([
       salesApiService.getActiveShift(branchId),
       accountApiService.listAccounts(branchId),
+      counterApiService.listCounters({ branchId, status: 'ACTIVE' }),
     ])
-      .then(([shiftRes, accRes]) => {
+      .then(([shiftRes, accRes, counterRes]) => {
+        if (counterRes?.counters) {
+          const mappedCounters: Counter[] = counterRes.counters.map((c) => ({
+            id: c.id,
+            name: c.name,
+            code: c.code,
+            branchId: c.branchId,
+            branchName: c.branchName || branchName || '',
+            assignedCashierId: c.assignedCashierId || undefined,
+            assignedCashierName: c.assignedCashierName || undefined,
+            status: c.status,
+            notes: c.notes || undefined,
+            createdAt: c.createdAt,
+          }));
+          setCounters(mappedCounters);
+          const preferred =
+            mappedCounters.find((c) => c.assignedCashierId === userId) || mappedCounters[0];
+          if (preferred) {
+            setSelectedCounterId((prev) =>
+              prev && mappedCounters.some((c) => c.id === prev) ? prev : preferred.id
+            );
+          }
+        }
         if (shiftRes?.shift) {
           const openingCash = Number(shiftRes.shift.openingCash || 0);
           setActiveShift({
@@ -129,16 +151,12 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
     const unsubShift = shiftMockService.subscribe(() => {
       setActiveShift(shiftMockService.getActiveShiftForUser(userId));
     });
-    const unsubCounters = counterMockService.subscribe(() => {
-      setCounters(counterMockService.getCounters(branchId));
-    });
     const unsubAccounts = paymentAccountMockService.subscribe(() => {
       setAssignedAccounts(paymentAccountMockService.getAccountsForUser(userId, branchId));
     });
 
     return () => {
       unsubShift();
-      unsubCounters();
       unsubAccounts();
     };
   }, [userId, branchId]);

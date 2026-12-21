@@ -31,3 +31,9 @@ usersRouter.patch(
   validateBody(updateUserSchema),
   userController.update
 );
+usersRouter.post(
+  '/:id/reset-password',
+  requireRole('SUPER_ADMIN'),
+  validateParams(userIdParamSchema),
+  userController.resetPassword
+);

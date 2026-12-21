@@ -21,11 +21,11 @@ function mapBackendBranch(b: any): Branch {
     phone: b.phone || '',
     address: b.address || '',
     city: b.city || '',
-    openingDate: b.createdAt ? String(b.createdAt).split('T')[0] : new Date().toISOString().split('T')[0],
+    openingDate: b.openingDate || (b.createdAt ? String(b.createdAt).split('T')[0] : new Date().toISOString().split('T')[0]),
     status: b.status || 'ACTIVE',
     isMain: Boolean(b.isMain),
     defaultCounterName: 'Counter 1',
-    notes: '',
+    notes: b.notes || '',
     assignedAdminName: b.assignedAdminName || 'Unassigned',
     usersCount: b._count?.users ?? b.usersCount ?? 0,
     todaySales: 0,
@@ -78,6 +78,8 @@ class BranchMockService {
           city: data.city.trim(),
           address: data.address?.trim() || undefined,
           phone: data.phone?.trim() || undefined,
+          openingDate: data.openingDate?.trim() || undefined,
+          notes: data.notes?.trim() || undefined,
           status: data.status || 'ACTIVE',
         },
       });
@@ -98,11 +100,12 @@ class BranchMockService {
       const res = await apiRequest<{ success: boolean; branch: any }>(`/branches/${id}`, {
         method: 'PATCH',
         body: {
-          ...(data.code !== undefined ? { code: data.code.trim().toUpperCase() } : {}),
           ...(data.name !== undefined ? { name: data.name.trim() } : {}),
           ...(data.city !== undefined ? { city: data.city.trim() } : {}),
           ...(data.address !== undefined ? { address: data.address.trim() } : {}),
           ...(data.phone !== undefined ? { phone: data.phone.trim() } : {}),
+          ...(data.openingDate !== undefined ? { openingDate: data.openingDate.trim() || null } : {}),
+          ...(data.notes !== undefined ? { notes: data.notes.trim() || null } : {}),
           ...(data.status !== undefined ? { status: data.status } : {}),
         },
       });

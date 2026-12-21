@@ -35,6 +35,7 @@ import {
   Check,
   ChevronRight,
   Lock,
+  Copy,
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
 
@@ -72,7 +73,9 @@ export const UsersScreen: React.FC = () => {
     notes: '',
   });
   const [formError, setFormError] = useState<string | null>(null);
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [tempPasswordNotice, setTempPasswordNotice] = useState<string | null>(null);
+  const [copiedTempPassword, setCopiedTempPassword] = useState(false);
 
   useEffect(() => {
     userMockService.refreshUsers().catch(() => {});
@@ -136,6 +139,7 @@ export const UsersScreen: React.FC = () => {
       notes: '',
     });
     setFormError(null);
+    setConfirmPassword('');
     setTempPasswordNotice(null);
     setViewMode('add');
   };
@@ -172,7 +176,20 @@ export const UsersScreen: React.FC = () => {
     setFormError(null);
 
     if (viewMode === 'add') {
-      const res = await userMockService.addUserAsync(formData);
+      const pwd = (formData.password || '').trim();
+      if (!pwd) {
+        setFormError('Password is required when creating a new user.');
+        return;
+      }
+      if (pwd.length < 8) {
+        setFormError('Password must be at least 8 characters long.');
+        return;
+      }
+      if (pwd !== confirmPassword.trim()) {
+        setFormError('Password and Confirm Password do not match.');
+        return;
+      }
+      const res = await userMockService.addUserAsync({ ...formData, password: pwd });
       if (!res.success) {
         setFormError(res.error || 'Failed to create user.');
         return;
@@ -203,7 +220,23 @@ export const UsersScreen: React.FC = () => {
       return;
     }
     if (res.success && res.tempPassword) {
-      setTempPasswordNotice(`Temporary Password generated: ${res.tempPassword}`);
+      setTempPasswordNotice(res.tempPassword);
+      setCopiedTempPassword(false);
+    }
+  };
+
+  const handleCopyTempPassword = async () => {
+    if (!tempPasswordNotice) return;
+    try {
+      if (!navigator?.clipboard?.writeText) {
+        throw new Error('Clipboard API unavailable');
+      }
+      await navigator.clipboard.writeText(tempPasswordNotice);
+      setCopiedTempPassword(true);
+      toast.success('Temporary password copied.');
+      window.setTimeout(() => setCopiedTempPassword(false), 2500);
+    } catch {
+      toast.error('Could not copy automatically. Please select and copy the password manually.');
     }
   };
 
@@ -389,12 +422,38 @@ export const UsersScreen: React.FC = () => {
           </div>
 
           {tempPasswordNotice && (
-            <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-medium flex items-start gap-2 shadow-2xs">
-              <KeyRound className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
-              <div>
-                <p className="font-semibold">Password Reset Successful</p>
-                <p className="font-mono mt-0.5">{tempPasswordNotice}</p>
+            <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-medium flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-2xs">
+              <div className="flex items-start gap-2 min-w-0">
+                <KeyRound className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <p className="font-semibold">Password Reset Successful</p>
+                  <p className="mt-0.5 break-all">
+                    Temporary Password generated:{' '}
+                    <span className="font-mono font-semibold text-emerald-950 select-all">
+                      {tempPasswordNotice}
+                    </span>
+                  </p>
+                </div>
               </div>
+              <button
+                type="button"
+                onClick={handleCopyTempPassword}
+                aria-label="Copy temporary password"
+                title="Copy temporary password"
+                className="h-9 px-3 rounded-lg bg-white border border-emerald-300 hover:bg-emerald-100 active:scale-95 text-emerald-800 font-semibold text-xs inline-flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer shrink-0 transition-all"
+              >
+                {copiedTempPassword ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-600" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5 text-emerald-600" />
+                    <span>Copy Password</span>
+                  </>
+                )}
+              </button>
             </div>
           )}
 
@@ -593,6 +652,42 @@ export const UsersScreen: React.FC = () => {
                   className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-orange-500 focus:ring-1 focus:ring-orange-500"
                 />
               </div>
+
+              {/* Password & Confirm Password (Create mode only) */}
+              {viewMode === 'add' && (
+                <>
+                  <div>
+                    <label className="text-xs font-semibold text-slate-700 block mb-1">
+                      Password <span className="text-red-500">*</span> (Min 8 characters)
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      autoComplete="new-password"
+                      placeholder="Enter a strong password"
+                      value={formData.password || ''}
+                      onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                      className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-orange-500 focus:ring-1 focus:ring-orange-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-semibold text-slate-700 block mb-1">
+                      Confirm Password <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      autoComplete="new-password"
+                      placeholder="Re-enter password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-orange-500 focus:ring-1 focus:ring-orange-500"
+                    />
+                  </div>
+                </>
+              )}
 
               {/* Role Selection */}
               <div>

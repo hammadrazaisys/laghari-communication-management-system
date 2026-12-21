@@ -29,4 +29,13 @@ export const userController = {
       next(err);
     }
   },
+
+  async resetPassword(req: Request, res: Response, next: NextFunction) {
+    try {
+      const result = await userService.resetPassword(req.auth!, String(req.params.id));
+      res.json({ success: true, tempPassword: result.tempPassword });
+    } catch (err) {
+      next(err);
+    }
+  },
 };
