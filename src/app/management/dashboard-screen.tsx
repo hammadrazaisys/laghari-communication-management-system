@@ -44,10 +44,6 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigateTab 
       .catch(() => {
         // Keep API-only state without substituting fake dashboard values
       });
-    const unsub = dashboardMockService.subscribe(() => {
-      setTick((t) => t + 1);
-    });
-    return unsub;
   }, [effectiveBranchId, session?.token]);
 
   const dashboardData = useMemo(() => {

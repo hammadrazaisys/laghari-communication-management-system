@@ -81,7 +81,6 @@ export const SalesHistoryScreen: React.FC = () => {
   };
 
   useEffect(() => {
-    refreshData();
     Promise.all([
       salesApiService.listSales(branchId),
       salesApiService.listCustomers(branchId),
@@ -110,18 +109,6 @@ export const SalesHistoryScreen: React.FC = () => {
       .catch(() => {
         // Never substitute fake sales/customer data on API failure
       });
-
-    const unsubSales = salesMockService.subscribe(refreshData);
-    const unsubMoney = moneyServiceMockService.subscribe(refreshData);
-    const unsubLoad = easyLoadMockService.subscribe(refreshData);
-    const unsubCust = customerMockService.subscribe(refreshData);
-
-    return () => {
-      unsubSales();
-      unsubMoney();
-      unsubLoad();
-      unsubCust();
-    };
   }, [branchId]);
 
   const tabs: Array<'All' | 'Sales' | 'Money' | 'Easy Load'> = [

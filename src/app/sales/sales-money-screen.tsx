@@ -141,26 +141,6 @@ export const SalesMoneyScreen: React.FC<SalesMoneyScreenProps> = ({
       .catch(() => {
         // Never substitute fake data on API failure
       });
-
-    const unsubAccounts = paymentAccountMockService.subscribe(() => {
-      setAssignedAccounts(paymentAccountMockService.getAccountsForUser(userId, branchId));
-    });
-    const unsubShift = shiftMockService.subscribe(() => {
-      setActiveShift(shiftMockService.getActiveShiftForUser(userId));
-    });
-    const unsubMoney = moneyServiceMockService.subscribe(() => {
-      setTransactions(moneyServiceMockService.getTransactions(branchId));
-    });
-    const unsubDrafts = moneyServiceDraftService.subscribe(() => {
-      setPendingDrafts(moneyServiceDraftService.getDrafts());
-    });
-
-    return () => {
-      unsubAccounts();
-      unsubShift();
-      unsubMoney();
-      unsubDrafts();
-    };
   }, [userId, branchId]);
 
   const isShiftActive = Boolean(activeShift && activeShift.status === 'ACTIVE');

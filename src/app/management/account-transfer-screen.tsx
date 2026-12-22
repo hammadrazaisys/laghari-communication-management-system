@@ -39,12 +39,8 @@ export const AccountTransferScreen: React.FC = () => {
   const [selectedMasterId, setSelectedMasterId] = useState(sharedMasters[0]?.accountId || '');
   const [fromSliceId, setFromSliceId] = useState('');
   const [toSliceId, setToSliceId] = useState('');
-  const [accounts, setAccounts] = useState<PaymentAccount[]>(() =>
-    paymentAccountMockService.getAccounts(isSuperAdmin ? currentBranchId : session?.assignedBranch || '')
-  );
-  const [transfers, setTransfers] = useState<AccountTransferRecord[]>(() =>
-    accountTransferMockService.getTransfers(isSuperAdmin ? currentBranchId : session?.assignedBranch || '')
-  );
+  const [accounts, setAccounts] = useState<PaymentAccount[]>([]);
+  const [transfers, setTransfers] = useState<AccountTransferRecord[]>([]);
 
   const [fromAccountId, setFromAccountId] = useState<string>('');
   const [toAccountId, setToAccountId] = useState<string>('');
@@ -75,16 +71,6 @@ export const AccountTransferScreen: React.FC = () => {
   useEffect(() => {
     const scope = isSuperAdmin ? currentBranchId : session?.assignedBranch || '';
     refreshFromApi(scope);
-    const unsubAccounts = paymentAccountMockService.subscribe(() => {
-      setAccounts(paymentAccountMockService.getAccounts(scope));
-    });
-    const unsubTransfers = accountTransferMockService.subscribe(() => {
-      setTransfers(accountTransferMockService.getTransfers(scope));
-    });
-    return () => {
-      unsubAccounts();
-      unsubTransfers();
-    };
   }, [currentBranchId, isSuperAdmin, session]);
 
   // Set default accounts once accounts load

@@ -38,4 +38,13 @@ export const userController = {
       next(err);
     }
   },
+
+  async updateSelfProfile(req: Request, res: Response, next: NextFunction) {
+    try {
+      const user = await userService.updateSelfProfile(req.auth!, req.body);
+      res.json({ success: true, user });
+    } catch (err) {
+      next(err);
+    }
+  },
 };

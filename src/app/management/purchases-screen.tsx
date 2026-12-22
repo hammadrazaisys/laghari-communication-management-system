@@ -71,6 +71,7 @@ export const PurchasesScreen: React.FC<{
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [returns, setReturns] = useState<PurchaseReturn[]>([]);
   const [totalPayable, setTotalPayable] = useState<number>(0);
+  const [liveLedgerEntries, setLiveLedgerEntries] = useState<any[]>([]);
   const [todayPurchasesData, setTodayPurchasesData] = useState<{ count: number; totalAmount: number }>({
     count: 0,
     totalAmount: 0,
@@ -91,30 +92,25 @@ export const PurchasesScreen: React.FC<{
     }
   };
 
-  const refreshData = () => {
-    setSuppliers(supplierMockService.getSuppliers(true));
-    setPurchases(purchaseMockService.getPurchases(currentBranchId));
-    setReturns(purchaseReturnMockService.getReturnsByBranch(currentBranchId));
-    setTotalPayable(supplierLedgerMockService.getTotalOutstandingPayable(currentBranchId));
-    setTodayPurchasesData(purchaseMockService.getTodayPurchases(currentBranchId));
-  };
+  const getLiveSupplierBalance = (supplierId: string) =>
+    purchases
+      .filter((p) => p.supplierId === supplierId)
+      .reduce((acc, p) => acc + Number(p.outstandingAmount || 0), 0);
 
   useEffect(() => {
-    refreshData();
     Promise.all([
       purchaseApiService.listSuppliers(currentBranchId),
       purchaseApiService.listPurchases(currentBranchId),
       purchaseApiService.listPurchaseReturns(currentBranchId),
     ])
-      .then(([supRes, purRes, retRes]) => {
+      .then(async ([supRes, purRes, retRes]) => {
+        const mappedSups = supRes?.suppliers ? supRes.suppliers.map((s) => mapApiSupplier(s)) : [];
         if (supRes?.suppliers) {
-          setSuppliers(supRes.suppliers.map((s) => mapApiSupplier(s)));
+          setSuppliers(mappedSups);
         }
         if (purRes?.purchases) {
           const mappedPurchases: Purchase[] = purRes.purchases.map((p) => mapApiPurchase(p));
           setPurchases(mappedPurchases);
-          const payableSum = mappedPurchases.reduce((acc, p) => acc + (p.outstandingAmount || 0), 0);
-          setTotalPayable(payableSum);
           const todayStr = new Date().toISOString().split('T')[0];
           const todayList = mappedPurchases.filter((p) => String(p.purchaseDate).startsWith(todayStr));
           setTodayPurchasesData({
@@ -125,22 +121,56 @@ export const PurchasesScreen: React.FC<{
         if (retRes?.returns) {
           setReturns(retRes.returns.map((r) => mapApiPurchaseReturn(r)));
         }
+        if (mappedSups.length > 0) {
+          let totalLedgerPayable = 0;
+          const ledgerResults = await Promise.all(
+            mappedSups.map((sup) =>
+              purchaseApiService
+                .getSupplierLedger(sup.id, currentBranchId)
+                .then((lr) => {
+                  const entries = lr?.entries || [];
+                  let running = 0;
+                  const mapped = entries.map((e: any) => {
+                    const credit = Number(e.credit || 0);
+                    const debit = Number(e.debit || 0);
+                    running += credit - debit;
+                    return {
+                      id: e.id,
+                      supplierId: e.supplierId || sup.id,
+                      supplierName: sup.name,
+                      branchId: e.branchId || currentBranchId,
+                      entryType: e.entryType,
+                      reference: e.referenceNo || e.reference || '',
+                      description: e.description || '',
+                      debit,
+                      credit,
+                      runningBalance: running,
+                      createdAt: e.createdAt,
+                    };
+                  });
+                  const closing =
+                    lr?.closingBalance !== undefined && lr?.closingBalance !== null
+                      ? Number(lr.closingBalance)
+                      : running;
+                  if (closing > 0) totalLedgerPayable += closing;
+                  return mapped;
+                })
+                .catch(() => [])
+            )
+          );
+          setTotalPayable(totalLedgerPayable);
+          const merged = ledgerResults
+            .flat()
+            .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+          setLiveLedgerEntries(merged);
+        } else {
+          setTotalPayable(0);
+          setLiveLedgerEntries([]);
+        }
       })
       .catch(() => {
         // Never substitute fake supplier/purchase data on API failure
       });
-
-    const unsubSup = supplierMockService.subscribe(refreshData);
-    const unsubLedg = supplierLedgerMockService.subscribe(refreshData);
-    const unsubPur = purchaseMockService.subscribe(refreshData);
-    const unsubRet = purchaseReturnMockService.subscribe(refreshData);
-
-    return () => {
-      unsubSup();
-      unsubLedg();
-      unsubPur();
-      unsubRet();
-    };
   }, [currentBranchId]);
 
   // Filtered Suppliers
@@ -249,7 +279,7 @@ export const PurchasesScreen: React.FC<{
             <CurrencyText amount={totalPayable} size="md" />
           </span>
           <span className="text-[10px] text-amber-700 block mt-0.5">
-            {suppliers.filter((s) => supplierLedgerMockService.getSupplierBalance(s.id, currentBranchId) > 0).length} vendors with credit balance
+            {suppliers.filter((s) => getLiveSupplierBalance(s.id) > 0).length} vendors with credit balance
           </span>
         </div>
 
@@ -305,8 +335,10 @@ export const PurchasesScreen: React.FC<{
               activeTab === 'purchases'
                 ? 'Search purchase #, vendor, invoice...'
                 : activeTab === 'suppliers'
-                ? 'Search vendor name, code, phone...'
-                : 'Search return #, voucher, reason...'
+                  ? 'Search vendor name, code, phone...'
+                  : activeTab === 'ledger'
+                    ? 'Search supplier, reference #, type...'
+                    : 'Search return #, voucher, reason...'
             }
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
@@ -403,8 +435,8 @@ export const PurchasesScreen: React.FC<{
                           pur.status === 'PAID'
                             ? 'success'
                             : pur.status === 'CREDIT'
-                            ? 'warning'
-                            : 'info'
+                              ? 'warning'
+                              : 'info'
                         }
                         size="sm"
                       >
@@ -476,7 +508,7 @@ export const PurchasesScreen: React.FC<{
             </div>
           ) : (
             filteredSuppliers.map((s) => {
-              const balance = supplierLedgerMockService.getSupplierBalance(s.id, currentBranchId);
+              const balance = getLiveSupplierBalance(s.id);
 
               return (
                 <div
@@ -613,15 +645,15 @@ export const PurchasesScreen: React.FC<{
       {activeTab === 'ledger' && (
         <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden shadow-2xs">
           {(() => {
-            const entries = supplierLedgerMockService
-              .getAllEntries()
-              .filter((e) => (currentBranchId === 'ALL' || e.branchId === currentBranchId))
-              .filter((e) =>
-                !searchQuery.trim()
-                  ? true
-                  : e.reference.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                    e.entryType.toLowerCase().includes(searchQuery.toLowerCase())
-              );
+            const q = searchQuery.toLowerCase().trim();
+            const entries = liveLedgerEntries.filter((e) =>
+              !q
+                ? true
+                : String(e.reference || '').toLowerCase().includes(q) ||
+                String(e.entryType || '').toLowerCase().includes(q) ||
+                String(e.supplierName || '').toLowerCase().includes(q) ||
+                String(e.description || '').toLowerCase().includes(q)
+            );
             if (entries.length === 0) {
               return (
                 <div className="p-8 text-center text-xs text-slate-400">
@@ -635,12 +667,12 @@ export const PurchasesScreen: React.FC<{
                 e.entryType === 'OPENING_BALANCE'
                   ? 'Opening Balance'
                   : e.entryType === 'CREDIT_PURCHASE'
-                  ? 'Credit Purchase'
-                  : e.entryType === 'SUPPLIER_PAYMENT'
-                  ? 'Supplier Payment'
-                  : e.entryType === 'PURCHASE_RETURN'
-                  ? 'Product Return'
-                  : 'Adjustment';
+                    ? 'Credit Purchase'
+                    : e.entryType === 'SUPPLIER_PAYMENT'
+                      ? 'Supplier Payment'
+                      : e.entryType === 'PURCHASE_RETURN'
+                        ? 'Product Return'
+                        : 'Adjustment';
               return (
                 <div
                   key={e.id}
@@ -678,7 +710,7 @@ export const PurchasesScreen: React.FC<{
                 !searchQuery.trim()
                   ? true
                   : p.supplierName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                    p.paymentNo.toLowerCase().includes(searchQuery.toLowerCase())
+                  p.paymentNo.toLowerCase().includes(searchQuery.toLowerCase())
               );
             if (payments.length === 0) {
               return (

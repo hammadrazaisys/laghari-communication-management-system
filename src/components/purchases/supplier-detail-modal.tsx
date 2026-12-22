@@ -4,6 +4,8 @@
  */
 
 import React, { useState, useEffect } from 'react';
+import { purchaseApiService } from '../../services/purchases/purchaseApiService';
+import { mapApiSupplier, mapApiPurchase, mapApiPurchaseReturn } from '../../services/api/domainMappers';
 import {
   Supplier,
   Purchase,
@@ -64,24 +66,14 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
     'overview'
   );
 
-  const [supplier, setSupplier] = useState<Supplier | null>(() =>
-    supplierId ? supplierMockService.getSupplierById(supplierId) || null : null
-  );
-  const [purchases, setPurchases] = useState<Purchase[]>(() =>
-    supplierId ? purchaseMockService.getPurchasesBySupplier(supplierId, currentBranchId) : []
-  );
-  const [payments, setPayments] = useState<SupplierPayment[]>(() =>
-    supplierId ? supplierPaymentMockService.getPaymentsBySupplier(supplierId, currentBranchId) : []
-  );
-  const [returns, setReturns] = useState<PurchaseReturn[]>(() =>
-    supplierId ? purchaseReturnMockService.getReturnsBySupplier(supplierId, currentBranchId) : []
-  );
-  const [ledgerEntries, setLedgerEntries] = useState<SupplierLedgerEntry[]>(() =>
-    supplierId ? supplierLedgerMockService.getEntriesForSupplier(supplierId, currentBranchId) : []
-  );
-  const [currentBalance, setCurrentBalance] = useState<number>(() =>
-    supplierId ? supplierLedgerMockService.getSupplierBalance(supplierId, currentBranchId) : 0
-  );
+  const [supplier, setSupplier] = useState<Supplier | null>(null);
+  const [purchases, setPurchases] = useState<Purchase[]>([]);
+  const [payments, setPayments] = useState<SupplierPayment[]>([]);
+  const [returns, setReturns] = useState<PurchaseReturn[]>([]);
+  const [ledgerEntries, setLedgerEntries] = useState<SupplierLedgerEntry[]>([]);
+  const [currentBalance, setCurrentBalance] = useState<number>(0);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Manual Adjustment Sheet
   const [adjOpen, setAdjOpen] = useState(false);
@@ -90,32 +82,75 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
   const [adjReason, setAdjReason] = useState('');
   const [adjError, setAdjError] = useState<string | null>(null);
 
-  const refreshAll = () => {
+  const refreshAll = async () => {
     if (!supplierId) return;
-    const sup = supplierMockService.getSupplierById(supplierId);
-    setSupplier(sup || null);
-    setPurchases(purchaseMockService.getPurchasesBySupplier(supplierId, currentBranchId));
-    setPayments(supplierPaymentMockService.getPaymentsBySupplier(supplierId, currentBranchId));
-    setReturns(purchaseReturnMockService.getReturnsBySupplier(supplierId, currentBranchId));
-    setLedgerEntries(supplierLedgerMockService.getEntriesForSupplier(supplierId, currentBranchId));
-    setCurrentBalance(supplierLedgerMockService.getSupplierBalance(supplierId, currentBranchId));
+    setIsLoading(true);
+    setLoadError(null);
+    try {
+      const branchScope = currentBranchId === 'ALL' ? undefined : currentBranchId;
+      const [supRes, purRes, payRes, retRes, ledgRes] = await Promise.all([
+        purchaseApiService.getSupplier(supplierId),
+        purchaseApiService.listPurchases(branchScope),
+        purchaseApiService.listSupplierPayments(branchScope).catch(() => ({ payments: [] })),
+        purchaseApiService.listPurchaseReturns(branchScope).catch(() => ({ returns: [] })),
+        purchaseApiService.getSupplierLedger(supplierId, branchScope).catch(() => ({ entries: [], closingBalance: 0 })),
+      ]);
+
+      if (supRes?.supplier) {
+        setSupplier(mapApiSupplier(supRes.supplier));
+      } else {
+        setSupplier(null);
+      }
+
+      const supPurchases = (purRes?.purchases || [])
+        .filter((p: any) => p.supplierId === supplierId)
+        .map((p: any) => mapApiPurchase(p));
+      setPurchases(supPurchases);
+
+      const supPayments = (payRes?.payments || []).filter((p: any) => p.supplierId === supplierId);
+      setPayments(supPayments as any);
+
+      const supReturns = (retRes?.returns || [])
+        .filter((r: any) => r.supplierId === supplierId)
+        .map((r: any) => mapApiPurchaseReturn(r));
+      setReturns(supReturns);
+
+      let running = 0;
+      const mappedLedger = (ledgRes?.entries || []).map((e: any) => {
+        const credit = Number(e.credit || 0);
+        const debit = Number(e.debit || 0);
+        running += credit - debit;
+        return {
+          id: e.id,
+          supplierId: e.supplierId || supplierId,
+          branchId: e.branchId || currentBranchId,
+          entryType: e.entryType,
+          reference: e.referenceNo || e.reference || '',
+          description: e.description || '',
+          debit,
+          credit,
+          runningBalance: running,
+          createdAt: e.createdAt,
+          userName: e.actorUser?.fullName || e.actorUserId || '',
+        };
+      });
+      setLedgerEntries(mappedLedger as any);
+
+      const closingBal =
+        ledgRes?.closingBalance !== undefined
+          ? Number(ledgRes.closingBalance)
+          : supPurchases.reduce((sum, p) => sum + Number(p.outstandingAmount || 0), 0);
+      setCurrentBalance(closingBal);
+    } catch (err: any) {
+      setLoadError(err?.message || 'Failed to load supplier details.');
+      setSupplier(null);
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   useEffect(() => {
     refreshAll();
-    const unsubSup = supplierMockService.subscribe(refreshAll);
-    const unsubLedg = supplierLedgerMockService.subscribe(refreshAll);
-    const unsubPur = purchaseMockService.subscribe(refreshAll);
-    const unsubPay = supplierPaymentMockService.subscribe(refreshAll);
-    const unsubRet = purchaseReturnMockService.subscribe(refreshAll);
-
-    return () => {
-      unsubSup();
-      unsubLedg();
-      unsubPur();
-      unsubPay();
-      unsubRet();
-    };
   }, [supplierId, currentBranchId]);
 
   const branchLabel =
@@ -123,11 +158,25 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
       ? 'All Branches'
       : branches.find((b) => b.id === currentBranchId)?.name || currentBranchId;
 
+  if (isLoading) {
+    return (
+      <WorkflowPageLayout
+        title="Supplier Detail"
+        subtitle="Loading..."
+        branchLabel={branchLabel}
+        isBranchLocked={!isSuperAdmin}
+        onBack={onClose}
+      >
+        <div className="p-8 text-center text-xs text-slate-500">Loading supplier details from server...</div>
+      </WorkflowPageLayout>
+    );
+  }
+
   if (!supplier) {
     return (
       <WorkflowPageLayout
         title="Supplier Detail"
-        subtitle="Account Not Found"
+        subtitle={loadError ? 'Error Loading Supplier' : 'Account Not Found'}
         branchLabel={branchLabel}
         isBranchLocked={!isSuperAdmin}
         isAllBranches={currentBranchId === 'ALL'}

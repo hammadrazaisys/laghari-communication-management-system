@@ -9,7 +9,13 @@ import { accountService } from './accountService.js';
 export const salesService = {
   async startShift(
     auth: AuthContext,
-    data: { branchId: string; counterId?: string; counterName?: string; openingCash: number }
+    data: {
+      branchId: string;
+      counterId?: string;
+      counterName?: string;
+      openingCash: number;
+      openingBalances?: Array<{ accountId: string; declaredOpeningBalance: number }>;
+    }
   ) {
     const branchId = resolveOperationalBranch(auth, data.branchId, true);
 
@@ -36,28 +42,85 @@ export const salesService = {
       throw new AppError(400, 'Counter is required to start a shift.', 'COUNTER_REQUIRED');
     }
 
-    const shiftNo = `SHF-${Date.now().toString().slice(-6)}`;
-    const shift = await prisma.shift.create({
-      data: {
-        shiftNo,
-        branchId,
-        userId: auth.userId,
-        counterId: resolvedCounterId,
-        counterName: resolvedCounterName,
-        openingCash: roundMoney(data.openingCash),
-        status: 'ACTIVE',
-      },
-    });
+    const openingInputs = data.openingBalances || [];
+    const seenAccountIds = new Set<string>();
+    for (const item of openingInputs) {
+      if (seenAccountIds.has(item.accountId)) {
+        throw new AppError(400, `Duplicate opening balance account: ${item.accountId}.`, 'DUPLICATE_OPENING_ACCOUNT');
+      }
+      seenAccountIds.add(item.accountId);
+    }
 
-    await prisma.auditLog.create({
-      data: {
-        actorUserId: auth.userId,
-        branchId,
-        action: 'SHIFT_STARTED',
-        entityType: 'SHIFT',
-        entityId: shift.id,
-        details: { shiftNo, counterId: shift.counterId, counterName: shift.counterName, openingCash: shift.openingCash },
-      },
+    const shiftNo = `SHF-${Date.now().toString().slice(-6)}`;
+    const shift = await prisma.$transaction(async (tx) => {
+      const validatedAccounts = [];
+      for (const item of openingInputs) {
+        const account = await tx.paymentAccount.findUnique({ where: { id: item.accountId } });
+        if (!account || account.status !== 'ACTIVE' || account.branchId !== branchId) {
+          throw new AppError(
+            400,
+            `Payment account ${item.accountId} is invalid, inactive, or belongs to another branch.`,
+            'INVALID_OPENING_ACCOUNT'
+          );
+        }
+        if (auth.role === 'SALES' && !(account.assignedUserIds || []).includes(auth.userId)) {
+          throw new AppError(
+            403,
+            `You are not authorized for payment account ${account.name}.`,
+            'UNAUTHORIZED_ACCOUNT'
+          );
+        }
+        const expected = roundMoney(Number(account.currentBalance || 0));
+        const declared = roundMoney(Number(item.declaredOpeningBalance || 0));
+        validatedAccounts.push({
+          accountId: account.id,
+          accountName: account.name,
+          accountType: account.type,
+          systemExpectedBalance: expected,
+          declaredOpeningBalance: declared,
+          variance: roundMoney(declared - expected),
+        });
+      }
+
+      const createdShift = await tx.shift.create({
+        data: {
+          shiftNo,
+          branchId,
+          userId: auth.userId,
+          counterId: resolvedCounterId,
+          counterName: resolvedCounterName,
+          openingCash: roundMoney(data.openingCash),
+          status: 'ACTIVE',
+          openingSnapshots:
+            validatedAccounts.length > 0
+              ? {
+                  create: validatedAccounts,
+                }
+              : undefined,
+        },
+        include: {
+          openingSnapshots: { orderBy: { createdAt: 'asc' } },
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          actorUserId: auth.userId,
+          branchId,
+          action: 'SHIFT_STARTED',
+          entityType: 'SHIFT',
+          entityId: createdShift.id,
+          details: {
+            shiftNo,
+            counterId: createdShift.counterId,
+            counterName: createdShift.counterName,
+            openingCash: createdShift.openingCash,
+            openingSnapshotCount: validatedAccounts.length,
+          },
+        },
+      });
+
+      return createdShift;
     });
 
     return shift;
@@ -70,6 +133,9 @@ export const salesService = {
         userId: auth.userId,
         status: 'ACTIVE',
         ...(scopeBranch === 'ALL' ? {} : { branchId: scopeBranch }),
+      },
+      include: {
+        openingSnapshots: { orderBy: { createdAt: 'asc' } },
       },
     });
   },

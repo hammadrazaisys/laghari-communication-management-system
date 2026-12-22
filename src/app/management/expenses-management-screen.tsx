@@ -173,22 +173,6 @@ export const ManagementExpensesScreen: React.FC = () => {
       .catch(() => {
         // Never substitute fake expense data on API failure
       });
-
-    const unsubExp = expenseMockService.subscribe(() => {
-      setExpenses(expenseMockService.getExpenses(branchFilter));
-    });
-    const unsubCat = expenseCategoryMockService.subscribe(() => {
-      setCategories(expenseCategoryMockService.getCategories());
-    });
-    const unsubAcc = paymentAccountMockService.subscribe(() => {
-      setAllAccounts(paymentAccountMockService.getAccounts('ALL'));
-    });
-
-    return () => {
-      unsubExp();
-      unsubCat();
-      unsubAcc();
-    };
   }, [branchFilter]);
 
   // Eligible branch payment accounts (exclude LOAD_WALLET)

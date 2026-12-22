@@ -2,15 +2,16 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
 import { CurrencyText } from '../../components/ui/currency-text';
+import { accountApiService } from '../../services/account/accountApiService';
+import { salesApiService } from '../../services/sales/salesApiService';
+import { mapApiPaymentAccount } from '../../services/api/domainMappers';
 import {
-  paymentAccountMockService,
   PaymentAccount,
 } from '../../services/account/paymentAccountMockService';
 import {
-  accountLedgerMockService,
   AccountLedgerEntry,
 } from '../../services/account/accountLedgerMockService';
-import { shiftMockService, ShiftRecord } from '../../services/shift/shiftMockService';
+import { ShiftRecord } from '../../services/shift/shiftMockService';
 import {
   Wallet,
   Smartphone,
@@ -41,17 +42,11 @@ export const SalesBalanceScreen: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<'CUSTODY' | 'RECONCILIATION' | 'CALCULATOR' | 'LEDGER'>('CUSTODY');
 
-  const [assignedAccounts, setAssignedAccounts] = useState<PaymentAccount[]>(() =>
-    paymentAccountMockService.getAccountsForUser(userId, branchId)
-  );
+  const [assignedAccounts, setAssignedAccounts] = useState<PaymentAccount[]>([]);
 
-  const [activeShift, setActiveShift] = useState<ShiftRecord | undefined>(() =>
-    shiftMockService.getActiveShiftForUser(userId)
-  );
+  const [activeShift, setActiveShift] = useState<ShiftRecord | undefined>(undefined);
 
-  const [allEntries, setAllEntries] = useState<AccountLedgerEntry[]>(() =>
-    accountLedgerMockService.getAllEntries()
-  );
+  const [allEntries, setAllEntries] = useState<AccountLedgerEntry[]>([]);
 
   // Cash Denomination Calculator
   const [denominations, setDenominations] = useState<{ [key: string]: number }>({
@@ -66,20 +61,47 @@ export const SalesBalanceScreen: React.FC = () => {
   });
 
   useEffect(() => {
-    const unsubAccounts = paymentAccountMockService.subscribe(() => {
-      setAssignedAccounts(paymentAccountMockService.getAccountsForUser(userId, branchId));
-    });
-    const unsubShift = shiftMockService.subscribe(() => {
-      setActiveShift(shiftMockService.getActiveShiftForUser(userId));
-    });
-    const unsubLedger = accountLedgerMockService.subscribe(() => {
-      setAllEntries(accountLedgerMockService.getAllEntries());
-    });
-
+    if (!branchId) return;
+    let active = true;
+    Promise.all([
+      accountApiService.listAccounts(branchId),
+      salesApiService.getActiveShift(branchId),
+    ])
+      .then(([accRes, shiftRes]) => {
+        if (!active) return;
+        if (accRes?.accounts) {
+          setAssignedAccounts(
+            accRes.accounts
+              .filter((a: any) => a.status === 'ACTIVE' && (a.assignedUserIds || []).includes(userId))
+              .map((a: any) => mapApiPaymentAccount(a))
+          );
+        }
+        if (shiftRes?.shift) {
+          const s = shiftRes.shift;
+          const openingCash = Number(s.openingCash || 0);
+          setActiveShift({
+            id: s.id,
+            userId: s.userId,
+            userName: session?.user.fullName || '',
+            branchId: s.branchId,
+            branchName: currentBranch?.name || '',
+            counterId: s.counterId || '',
+            counterName: s.counterName || 'Counter',
+            startedAt: s.openedAt || new Date().toISOString(),
+            openedAt: s.openedAt || new Date().toISOString(),
+            status: s.status,
+            openingBalances: { cash: openingCash, jazzCash: 0, easyPaisa: 0, loadWallet: 0, accounts: s.openingSnapshots || [] },
+            expectedBalances: { cash: openingCash, jazzCash: 0, easyPaisa: 0, loadWallet: 0, accounts: s.openingSnapshots || [] },
+          } as ShiftRecord);
+        } else {
+          setActiveShift(undefined);
+        }
+      })
+      .catch(() => {
+        // Never substitute mock/localStorage financial data on API failure
+      });
     return () => {
-      unsubAccounts();
-      unsubShift();
-      unsubLedger();
+      active = false;
     };
   }, [userId, branchId]);
 
@@ -99,14 +121,10 @@ export const SalesBalanceScreen: React.FC = () => {
   const totalCashBalance = useMemo(() => cashAccounts.reduce((sum, a) => sum + a.currentBalance, 0), [cashAccounts]);
   const totalDigitalBalance = useMemo(() => digitalAccounts.reduce((sum, a) => sum + a.currentBalance, 0), [digitalAccounts]);
   const totalLoadBalance = useMemo(() => loadAccounts.reduce((sum, a) => sum + a.currentBalance, 0), [loadAccounts]);
-  const totalCustodyFloat = totalCashBalance + totalDigitalBalance + totalLoadBalance;
-
-  // Expected Cash (from active shift canonical breakdown or primary till account)
-  const shiftCashBreakdown = useMemo(
-    () => (activeShift ? shiftMockService.getShiftExpectedCashBreakdown(activeShift.id) : null),
-    [activeShift, totalCashBalance]
-  );
-  const expectedTillCash = shiftCashBreakdown ? shiftCashBreakdown.expectedCash : totalCashBalance;
+  // Expected Cash (from active shift opening cash or primary till account balance)
+  const expectedTillCash = activeShift ? Number(activeShift.openingBalances?.cash ?? totalCashBalance) : totalCashBalance;
+  const effectiveCashHeld = cashAccounts.length > 0 ? totalCashBalance : expectedTillCash;
+  const totalCustodyFloat = effectiveCashHeld + totalDigitalBalance + totalLoadBalance;
 
   // Physical Denomination Count Total
   const countedPhysicalCash = useMemo(() => {
@@ -195,7 +213,7 @@ export const SalesBalanceScreen: React.FC = () => {
         <div className="grid grid-cols-3 gap-2 pt-2 border-t border-white/10 text-center">
           <div className="p-2 rounded-xl bg-white/5">
             <span className="text-[10px] text-slate-300 block">Cash Till</span>
-            <span className="text-xs font-semibold font-mono text-emerald-400">Rs {totalCashBalance.toLocaleString()}</span>
+            <span className="text-xs font-semibold font-mono text-emerald-400">Rs {effectiveCashHeld.toLocaleString()}</span>
           </div>
           <div className="p-2 rounded-xl bg-white/5">
             <span className="text-[10px] text-slate-300 block">Agent Wallets</span>
@@ -349,12 +367,12 @@ export const SalesBalanceScreen: React.FC = () => {
 
             <div className="flex justify-between items-center py-1 border-b border-slate-100 text-emerald-700">
               <span>+ Cash Transfers Received:</span>
-              <strong className="font-mono">+Rs {(shiftCashBreakdown?.cashTransfersReceived ?? 0).toLocaleString()}</strong>
+              <strong className="font-mono">+Rs {(0).toLocaleString()}</strong>
             </div>
 
             <div className="flex justify-between items-center py-1 border-b border-slate-100 text-rose-700">
               <span>- Cash Transfers Sent:</span>
-              <strong className="font-mono">-Rs {(shiftCashBreakdown?.cashTransfersSent ?? 0).toLocaleString()}</strong>
+              <strong className="font-mono">-Rs {(0).toLocaleString()}</strong>
             </div>
 
             <div className="flex justify-between items-center py-1 border-b border-slate-100 text-rose-700">

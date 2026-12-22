@@ -128,38 +128,6 @@ export const SalesHomeScreen: React.FC<SalesHomeScreenProps> = ({ onNavigateTab 
       .catch(() => {
         // Never substitute fake data on API failure
       });
-
-    setSalesState(salesMockService.getState(branchId));
-    const unsubSales = salesMockService.subscribe(() => {
-      setSalesState(salesMockService.getState(branchId));
-      setRecentInvoices(salesMockService.getAllInvoices(branchId));
-    });
-    const unsubMoney = moneyServiceMockService.subscribe(() => {
-      setSalesState(salesMockService.getState(branchId));
-      setRecentMoneyTxns(moneyServiceMockService.getTransactions(branchId));
-    });
-    const unsubLoad = easyLoadMockService.subscribe(() => {
-      setSalesState(salesMockService.getState(branchId));
-      setRecentLoadTxns(easyLoadMockService.getTransactions(branchId));
-    });
-    const unsubShift = shiftMockService.subscribe(() => {
-      setActiveShift(shiftMockService.getActiveShiftForUser(userId));
-    });
-    const unsubSettlement = settlementMockService.subscribe(() => {
-      setMySettlements(settlementMockService.getSettlementsForUser(userId, branchId));
-    });
-    const unsubAccounts = paymentAccountMockService.subscribe(() => {
-      setAssignedAccounts(paymentAccountMockService.getAccountsForUser(userId, branchId));
-    });
-
-    return () => {
-      unsubSales();
-      unsubMoney();
-      unsubLoad();
-      unsubShift();
-      unsubSettlement();
-      unsubAccounts();
-    };
   }, [userId, branchId]);
 
   const getGreeting = () => {

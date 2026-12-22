@@ -9,7 +9,10 @@
  * 4. Validates amount and restricts unauthorized advances.
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { purchaseApiService } from '../../services/purchases/purchaseApiService';
+import { accountApiService } from '../../services/account/accountApiService';
+import { mapApiSupplier, mapApiPaymentAccount } from '../../services/api/domainMappers';
 import { Supplier } from '../../types/purchases';
 import { supplierMockService } from '../../services/purchases/supplierMockService';
 import { supplierPaymentMockService } from '../../services/purchases/supplierPaymentMockService';
@@ -48,11 +51,10 @@ export const PaySupplierModal: React.FC<PaySupplierModalProps> = ({
   const { session } = useAuth();
   const { currentBranchId, branches } = useBranch();
   const isSuperAdmin = session?.user.role === 'SUPER_ADMIN';
-  const suppliers = supplierMockService.getSuppliers(false);
-  const [selectedSupplierId, setSelectedSupplierId] = useState(
-    supplier?.id || suppliers[0]?.id || ''
-  );
-  const activeSupplier = supplier || suppliers.find((s) => s.id === selectedSupplierId) || suppliers[0];
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [selectedSupplierId, setSelectedSupplierId] = useState(supplier?.id || '');
+  const [accounts, setAccounts] = useState<any[]>([]);
+  const [currentPayable, setCurrentPayable] = useState<number>(0);
 
   const effectiveBranchId = isSuperAdmin
     ? currentBranchId !== 'ALL'
@@ -60,18 +62,70 @@ export const PaySupplierModal: React.FC<PaySupplierModalProps> = ({
       : ''
     : session?.assignedBranch || '';
 
-  const accounts = effectiveBranchId
-    ? paymentAccountMockService
-        .getAccounts(effectiveBranchId)
-        .filter((a) => a.status === 'ACTIVE')
-    : [];
+  const activeSupplier =
+    supplier || suppliers.find((s) => s.id === selectedSupplierId) || suppliers[0];
 
-  const currentPayable = activeSupplier
-    ? supplierLedgerMockService.getSupplierBalance(activeSupplier.id, effectiveBranchId || 'ALL')
-    : 0;
+  const [amount, setAmount] = useState('');
+  const [selectedAccountId, setSelectedAccountId] = useState('');
 
-  const [amount, setAmount] = useState(currentPayable > 0 ? String(currentPayable) : '');
-  const [selectedAccountId, setSelectedAccountId] = useState(accounts[0]?.id || '');
+  useEffect(() => {
+    let active = true;
+    const branchScope = effectiveBranchId || undefined;
+    Promise.all([
+      purchaseApiService.listSuppliers(branchScope),
+      effectiveBranchId ? accountApiService.listAccounts(effectiveBranchId) : Promise.resolve({ accounts: [] }),
+    ])
+      .then(([supRes, accRes]) => {
+        if (!active) return;
+        const activeSups = (supRes?.suppliers || [])
+          .filter((s: any) => !s.status || s.status === 'ACTIVE')
+          .map((s: any) => mapApiSupplier(s));
+        setSuppliers(activeSups);
+        const resolvedSupId = supplier?.id || selectedSupplierId || activeSups[0]?.id || '';
+        if (resolvedSupId && !selectedSupplierId) {
+          setSelectedSupplierId(resolvedSupId);
+        }
+
+        const activeAccs = (accRes?.accounts || [])
+          .filter((a: any) => !a.status || a.status === 'ACTIVE')
+          .map((a: any) => mapApiPaymentAccount(a));
+        setAccounts(activeAccs);
+        if (activeAccs[0]?.id) {
+          setSelectedAccountId((prev) =>
+            prev && activeAccs.some((a) => a.id === prev) ? prev : activeAccs[0].id
+          );
+        }
+      })
+      .catch(() => {
+        // Never substitute mock/localStorage suppliers or accounts on API failure
+      });
+    return () => {
+      active = false;
+    };
+  }, [effectiveBranchId, supplier?.id]);
+
+  useEffect(() => {
+    const targetId = supplier?.id || selectedSupplierId;
+    if (!targetId) {
+      setCurrentPayable(0);
+      return;
+    }
+    let active = true;
+    purchaseApiService
+      .getSupplierLedger(targetId, effectiveBranchId || undefined)
+      .then((res) => {
+        if (!active) return;
+        const bal = Number(res?.closingBalance || 0);
+        setCurrentPayable(bal);
+        setAmount((prev) => (prev ? prev : bal > 0 ? String(bal) : ''));
+      })
+      .catch(() => {
+        if (active) setCurrentPayable(0);
+      });
+    return () => {
+      active = false;
+    };
+  }, [supplier?.id, selectedSupplierId, effectiveBranchId]);
   const [paymentDate, setPaymentDate] = useState(new Date().toISOString().slice(0, 10));
   const [reference, setReference] = useState('');
   const [notes, setNotes] = useState('');
@@ -82,7 +136,7 @@ export const PaySupplierModal: React.FC<PaySupplierModalProps> = ({
 
   const selectedAccount = accounts.find((a) => a.id === selectedAccountId);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
 
@@ -128,26 +182,34 @@ export const PaySupplierModal: React.FC<PaySupplierModalProps> = ({
 
       setIsSubmitting(true);
     try {
-      supplierPaymentMockService.postPayment(
-        {
-          supplierId: activeSupplier.id,
-          amount: payAmount,
-          paymentAccountId: selectedAccountId,
-          paymentDate: new Date(paymentDate).toISOString(),
-          reference: reference.trim() || undefined,
-          notes: notes.trim() || undefined,
-          branchId: effectiveBranchId,
-          allowAdvance,
-        },
-        {
-          id: session?.user.id || 'usr-admin',
-          fullName: session?.user.fullName || 'Admin',
-          role: session?.user.role || 'ADMIN',
-        }
-      );
+      const methodMap: Record<string, string> = {
+        PHYSICAL_CASH: 'CASH',
+        JAZZCASH: 'JAZZCASH',
+        EASYPAISA: 'EASYPAISA',
+        BANK: 'BANK',
+        ONLINE_ACCOUNT: 'ONLINE_ACCOUNT',
+      };
+      await purchaseApiService.recordSupplierPayment({
+        supplierId: activeSupplier.id,
+        branchId: effectiveBranchId,
+        amount: payAmount,
+        paymentMethod: methodMap[selectedAccount.type] || 'CASH',
+        paymentAccountId: selectedAccountId,
+        paymentDate: new Date(paymentDate).toISOString(),
+        ...(reference.trim() ? { reference: reference.trim() } : {}),
+        ...(notes.trim() ? { notes: notes.trim() } : {}),
+      });
       onSuccess();
     } catch (err: any) {
-      setFormError(err.message || 'Payment execution failed.');
+      const details = err?.details;
+      const fieldMsg =
+        details && typeof details === 'object'
+          ? Object.entries(details)
+              .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : String(v)}`)
+              .join(' | ')
+          : '';
+      const baseMsg = err?.message || 'Payment execution failed.';
+      setFormError(fieldMsg ? `${baseMsg} (${fieldMsg})` : baseMsg);
       setIsSubmitting(false);
     }
   };

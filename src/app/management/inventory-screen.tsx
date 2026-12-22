@@ -102,6 +102,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
   // KPI Active Slide Indicator
   const [activeSlide, setActiveSlide] = useState(0);
+  const [liveDevices, setLiveDevices] = useState<any[]>([]);
+  const [liveMovements, setLiveMovements] = useState<any[]>([]);
+  const [liveCounts, setLiveCounts] = useState<any[]>([]);
+  const [liveTransfers, setLiveTransfers] = useState<any[]>([]);
 
   const categories = productCategoryMockService.getCategories();
   const brands = brandMockService.getBrands();
@@ -113,7 +117,6 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   };
 
   useEffect(() => {
-    refreshData();
     Promise.all([
       productCategoryMockService.refreshCategories(),
       brandMockService.refreshBrands(),
@@ -121,36 +124,74 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       productMockService.refreshProducts(currentBranchId),
       inventoryApiService.getBranchStock(currentBranchId),
       inventoryApiService.getValuation(currentBranchId),
+      inventoryApiService.getDevices(currentBranchId).catch(() => ({ devices: [] })),
+      inventoryApiService.getMovements(currentBranchId).catch(() => ({ movements: [] })),
+      inventoryApiService.getStockCounts(currentBranchId).catch(() => ({ counts: [] })),
+      inventoryApiService.getTransfers(currentBranchId).catch(() => ({ transfers: [] })),
     ])
-      .then(([, , , apiProducts, stockRes, valRes]) => {
-        const stockRows = stockRes?.stock || stockRes?.stocks;
-        if (stockRows) {
-          const mappedStocks: ProductStockInfo[] = stockRows.map((s) => mapApiStockInfo(s));
-          setStocks(mappedStocks);
-        }
-        if (valRes?.valuation) {
-          setValuation({
-            totalSkus: apiProducts.length,
-            totalQuantity: Number(valRes.valuation.totalUnits || 0),
-            totalCostValue: Number(valRes.valuation.totalCostValue || 0),
-            totalRetailValue: Number(valRes.valuation.totalRetailValue || 0),
-            lowStockCount: Number(valRes.valuation.lowStockCount || 0),
-            outOfStockCount: Number(valRes.valuation.outOfStockCount || 0),
-            phonesInStockCount: Number(valRes.valuation.phonesInStockCount || 0),
-            accessoriesInStockCount: Number(valRes.valuation.accessoriesInStockCount || 0),
-          });
-        }
+      .then(([, , , apiProducts, stockRes, valRes, devRes, movRes, cntRes, trfRes]) => {
+        setProducts(apiProducts);
+        if (Array.isArray(devRes?.devices)) setLiveDevices(devRes.devices);
+        if (Array.isArray(movRes?.movements)) setLiveMovements(movRes.movements);
+        if (Array.isArray(cntRes?.counts)) setLiveCounts(cntRes.counts);
+        if (Array.isArray(trfRes?.transfers)) setLiveTransfers(trfRes.transfers);
+        const stockRows = stockRes?.stock || stockRes?.stocks || [];
+        const qtyByProduct = new Map<string, number>();
+        stockRows.forEach((s: any) => {
+          qtyByProduct.set(s.productId, (qtyByProduct.get(s.productId) || 0) + Number(s.quantity || 0));
+        });
+
+        const canonicalStocks: ProductStockInfo[] = apiProducts.map((p: any) => {
+          const existingRow = stockRows.find((s: any) => s.productId === p.id);
+          const qty = qtyByProduct.get(p.id) || 0;
+          const reorder = Number(p.reorderLevel || 0);
+          const status = qty <= 0 ? 'OUT_OF_STOCK' : qty <= reorder ? 'LOW_STOCK' : 'IN_STOCK';
+          if (existingRow) {
+            const mapped = mapApiStockInfo(existingRow);
+            return {
+              ...mapped,
+              availableQuantity: qty,
+              stockStatus: status,
+            } as ProductStockInfo;
+          }
+          return {
+            productId: p.id,
+            branchId: currentBranchId,
+            availableQuantity: 0,
+            reservedQuantity: 0,
+            totalQuantity: 0,
+            averageUnitCost: Number(p.defaultPurchaseCost || 0),
+            costValue: 0,
+            retailValue: 0,
+            stockStatus: status,
+          } as any;
+        });
+        setStocks(canonicalStocks);
+
+        const totalUnits = canonicalStocks.reduce((sum, s) => sum + Number(s.availableQuantity || 0), 0);
+        const lowCount = canonicalStocks.filter((s) => s.stockStatus === 'LOW_STOCK').length;
+        const outCount = canonicalStocks.filter((s) => s.stockStatus === 'OUT_OF_STOCK').length;
+        const phonesStock = apiProducts
+          .filter((p: any) => p.productType === 'NEW_PHONE' || p.productType === 'USED_PHONE')
+          .reduce((sum, p: any) => sum + (qtyByProduct.get(p.id) || 0), 0);
+        const accessoriesStock = apiProducts
+          .filter((p: any) => p.productType === 'ACCESSORY')
+          .reduce((sum, p: any) => sum + (qtyByProduct.get(p.id) || 0), 0);
+
+        setValuation({
+          totalSkus: apiProducts.length,
+          totalQuantity: totalUnits,
+          totalCostValue: Number(valRes?.valuation?.totalCostValue || 0),
+          totalRetailValue: Number(valRes?.valuation?.totalRetailValue || 0),
+          lowStockCount: lowCount,
+          outOfStockCount: outCount,
+          phonesInStockCount: phonesStock,
+          accessoriesInStockCount: accessoriesStock,
+        });
       })
       .catch(() => {
         // Keep API-only state without substituting fake inventory
       });
-
-    const unsubStock = inventoryStockService.subscribe(refreshData);
-    const unsubProd = productMockService.subscribe(refreshData);
-    return () => {
-      unsubStock();
-      unsubProd();
-    };
   }, [currentBranchId]);
 
   // Combined Filtering
@@ -170,7 +211,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       // Check if query matches an IMEI
       let matchImei = false;
       if (prod.imeiTracking) {
-        const dev = inventoryDeviceMockService.getDeviceByImei(searchQuery.trim());
+        const dev = liveDevices.find((d) => String(d.imei1 || d.imei || '').toLowerCase() === searchQuery.trim().toLowerCase());
         if (dev && dev.productId === prod.id) {
           matchImei = true;
         }
@@ -387,8 +428,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
       {inventoryTab === 'imei' && (
         <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden shadow-2xs">
-          {inventoryDeviceMockService
-            .getAllDevices()
+          {liveDevices
             .filter((d) => currentBranchId === 'ALL' || d.branchId === currentBranchId)
             .map((d) => {
               const p = products.find((prod) => prod.id === d.productId);
@@ -396,14 +436,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 <div key={d.id} className="p-3 flex items-center justify-between text-xs hover:bg-slate-50">
                   <div>
                     <div className="flex items-center gap-1.5">
-                      <span className="font-medium text-slate-900">{p?.name || d.productId}</span>
-                      <Badge variant={d.stockStatus === 'AVAILABLE' ? 'success' : 'default'}>{d.stockStatus}</Badge>
+                      <span className="font-medium text-slate-900">{p?.name || d.product?.name || d.productId}</span>
+                      <Badge variant={d.stockStatus === 'AVAILABLE' || d.status === 'IN_STOCK' ? 'success' : 'default'}>{d.stockStatus || d.status}</Badge>
                     </div>
                     <span className="text-[10px] font-mono text-slate-500 block">
-                      IMEI: {d.imei1} · {d.branchId} · {d.sourceReference}
+                      IMEI: {d.imei1 || d.imei} · {d.branchId} · {d.sourceReference || ''}
                     </span>
                   </div>
-                  <CurrencyText amount={d.purchaseCostSnapshot} size="sm" />
+                  <CurrencyText amount={Number(d.purchaseCostSnapshot ?? d.costPrice ?? 0)} size="sm" />
                 </div>
               );
             })}
@@ -423,8 +463,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             </Button>
           </div>
           <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden shadow-2xs">
-            {stockMovementMockService
-              .getAllMovements()
+            {liveMovements
               .filter((m) => currentBranchId === 'ALL' || m.branchId === currentBranchId)
               .slice(0, 40)
               .map((m) => {
@@ -432,12 +471,12 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 return (
                   <div key={m.id} className="p-3 flex items-center justify-between text-xs hover:bg-slate-50">
                     <div>
-                      <span className="font-medium text-slate-900 block">{p?.name || m.productId} · {m.movementType}</span>
-                      <span className="text-[10px] font-mono text-slate-500">{m.movementNo} · {m.sourceReference}</span>
+                      <span className="font-medium text-slate-900 block">{p?.name || m.product?.name || m.productId} · {m.movementType || m.type}</span>
+                      <span className="text-[10px] font-mono text-slate-500">{m.movementNo || m.id} · {m.sourceReference || m.reference || ''}</span>
                     </div>
                     <div className="text-right tabular-nums">
                       <span className="font-mono font-medium text-slate-900 block">{m.quantity} units</span>
-                      <span className="text-[10px] text-slate-400 font-mono">@ Rs {m.unitCostSnapshot.toLocaleString()}</span>
+                      <span className="text-[10px] text-slate-400 font-mono">@ Rs {Number(m.unitCostSnapshot ?? m.unitCost ?? 0).toLocaleString()}</span>
                     </div>
                   </div>
                 );
@@ -466,16 +505,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             </Button>
           </div>
           <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden shadow-2xs">
-            {physicalCountMockService.getSessions(currentBranchId).length === 0 ? (
+            {liveCounts.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-400">
                 No physical stock count sessions recorded for this scope yet.
               </div>
             ) : (
-              physicalCountMockService.getSessions(currentBranchId).map((c) => (
+              liveCounts.map((c) => (
                 <div key={c.id} className="p-3 flex items-center justify-between text-xs">
                   <div>
-                    <span className="font-mono font-medium text-slate-900">{c.sessionNo}</span>
-                    <span className="text-[10px] text-slate-500 block">{c.branchId} · Started {new Date(c.startedAt).toLocaleDateString()}</span>
+                    <span className="font-mono font-medium text-slate-900">{c.sessionNo || c.id}</span>
+                    <span className="text-[10px] text-slate-500 block">{c.branchId} · Started {new Date(c.startedAt || c.createdAt).toLocaleDateString()}</span>
                   </div>
                   <Badge variant={c.status === 'POSTED' || c.status === 'APPROVED' ? 'success' : 'warning'}>{c.status}</Badge>
                 </div>
@@ -531,10 +570,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 </Button>
               </div>
               <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden shadow-2xs">
-                {branchStockTransferMockService.getTransfers(currentBranchId).map((tr) => (
+                {liveTransfers.map((tr) => (
                   <div key={tr.id} className="p-3 flex items-center justify-between text-xs">
                     <div>
-                      <span className="font-mono font-medium text-slate-900">{tr.transferNo}</span>
+                      <span className="font-mono font-medium text-slate-900">{tr.transferNo || tr.id}</span>
                       <span className="text-[10px] text-slate-500 block">{tr.fromBranchId} → {tr.toBranchId}</span>
                     </div>
                     <Badge variant={tr.status === 'RECEIVED' ? 'success' : 'warning'}>{tr.status}</Badge>

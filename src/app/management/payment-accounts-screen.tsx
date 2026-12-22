@@ -46,9 +46,7 @@ export const PaymentAccountsScreen: React.FC = () => {
   const { branches, currentBranch, currentBranchId } = useBranch();
   const isSuperAdmin = session?.user.role === 'SUPER_ADMIN';
 
-  const [accounts, setAccounts] = useState<PaymentAccount[]>(() =>
-    paymentAccountMockService.getAccounts(isSuperAdmin ? currentBranchId : session?.assignedBranch || '')
-  );
+  const [accounts, setAccounts] = useState<PaymentAccount[]>([]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<'ALL' | PaymentAccountType>('ALL');
@@ -82,25 +80,18 @@ export const PaymentAccountsScreen: React.FC = () => {
   });
   const [formError, setFormError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const refreshAccountsFromServer = async () => {
     const scope = isSuperAdmin ? currentBranchId : session?.assignedBranch || '';
-    accountApiService
-      .listAccounts(scope)
-      .then((res) => {
-        if (res?.accounts) {
-          setAccounts(res.accounts.map((a) => mapApiPaymentAccount(a)));
-        }
-      })
-      .catch(() => {
-        // Never substitute fake accounts on API failure
-      });
+    const res = await accountApiService.listAccounts(scope);
+    if (res?.accounts) {
+      setAccounts(res.accounts.map((a) => mapApiPaymentAccount(a)));
+    }
+  };
 
-    const unsubscribe = paymentAccountMockService.subscribe(() => {
-      setAccounts(
-        paymentAccountMockService.getAccounts(scope)
-      );
+  useEffect(() => {
+    refreshAccountsFromServer().catch(() => {
+      // Never substitute fake accounts on API failure
     });
-    return unsubscribe;
   }, [currentBranchId, isSuperAdmin, session, todayIsoDate]);
 
   const activeBranches = useMemo(
@@ -322,7 +313,7 @@ export const PaymentAccountsScreen: React.FC = () => {
     setViewMode('edit');
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
 
@@ -343,53 +334,57 @@ export const PaymentAccountsScreen: React.FC = () => {
         setFormError('Opening balance cannot be negative.');
         return;
       }
-      const res = paymentAccountMockService.addAccount(
-        formData,
-        branchNameMap,
-        session?.user
-          ? {
-              id: session.user.id,
-              fullName: session.user.fullName,
-              role: session.user.role,
-              assignedBranchId: session.assignedBranch,
-            }
-          : undefined
-      );
-      if (!res.success) {
-        setFormError(res.error || 'Failed to create payment account.');
-        return;
+      try {
+        const res = await accountApiService.createAccount({
+          name: formData.name.trim(),
+          type: formData.type,
+          provider: (formData.provider || formData.type).trim(),
+          accountNumber: (formData.accountNumber || '0000').trim(),
+          branchId: formData.branchId,
+          openingBalance: Number(formData.openingBalance) || 0,
+          ...(formData.type === 'PHYSICAL_CASH' && formData.custodyTier ? { custodyTier: formData.custodyTier } : {}),
+          ...(formData.type === 'PHYSICAL_CASH' ? { isManagementVault: Boolean(formData.isManagementVault) } : {}),
+          assignedUserIds: formData.assignedUserIds || [],
+          ...(formData.notes?.trim() ? { notes: formData.notes.trim() } : {}),
+        });
+        await refreshAccountsFromServer();
+        setSelectedAccountId(res.account?.id || null);
+        setViewMode('detail');
+      } catch (err: any) {
+        setFormError(err?.message || 'Failed to create payment account.');
       }
-      setSelectedAccountId(res.account?.id || null);
-      setViewMode('detail');
     } else if (viewMode === 'edit' && selectedAccountId) {
-      const res = paymentAccountMockService.updateAccount(
-        selectedAccountId,
-        formData,
-        branchNameMap,
-        session?.user
-          ? {
-              id: session.user.id,
-              role: session.user.role,
-              assignedBranchId: session.assignedBranch,
-            }
-          : undefined
-      );
-      if (!res.success) {
-        setFormError(res.error || 'Failed to update account.');
-        return;
+      try {
+        await accountApiService.updateAccount(selectedAccountId, {
+          name: formData.name.trim(),
+          provider: (formData.provider || formData.type).trim(),
+          status: formData.status,
+          ...(formData.type === 'PHYSICAL_CASH' && formData.custodyTier ? { custodyTier: formData.custodyTier } : {}),
+          assignedUserIds: formData.assignedUserIds || [],
+          ...(formData.notes?.trim() ? { notes: formData.notes.trim() } : {}),
+        });
+        await refreshAccountsFromServer();
+        setViewMode('detail');
+      } catch (err: any) {
+        setFormError(err?.message || 'Failed to update account.');
       }
-      setViewMode('detail');
     }
   };
 
-  const handleToggleStatus = (id: string) => {
-    const res = paymentAccountMockService.toggleAccountStatus(id);
-    if (!res.success) {
-      toast.error(res.error || 'Could not change status.');
+  const handleToggleStatus = async (id: string) => {
+    const existing = accounts.find((a) => a.id === id);
+    if (!existing) return;
+    try {
+      await accountApiService.updateAccount(id, {
+        status: existing.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE',
+      });
+      await refreshAccountsFromServer();
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not change status.');
     }
   };
 
-  const handleToggleUserAssignment = (userId: string) => {
+  const handleToggleUserAssignment = async (userId: string) => {
     if (!selectedAccount) return;
     const currentList = [...selectedAccount.assignedUserIds];
     const idx = currentList.indexOf(userId);
@@ -398,7 +393,14 @@ export const PaymentAccountsScreen: React.FC = () => {
     } else {
       currentList.splice(idx, 1);
     }
-    paymentAccountMockService.assignUsers(selectedAccount.id, currentList);
+    try {
+      await accountApiService.updateAccount(selectedAccount.id, {
+        assignedUserIds: currentList,
+      });
+      await refreshAccountsFromServer();
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not update user assignment.');
+    }
   };
 
   return (

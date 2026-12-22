@@ -174,34 +174,47 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
     }
   };
 
-  const handleConfirmStartShift = () => {
+  const handleConfirmStartShift = async () => {
     setStartError(null);
-    const openCash = Math.max(0, Number(openingCashInput) || 0);
-    const openJc = Math.max(0, Number(openingJazzCashInput) || 0);
-    const openEp = Math.max(0, Number(openingEasyPaisaInput) || 0);
-    const openLoad = Math.max(0, Number(openingLoadWalletInput) || 0);
-
-    const res = shiftMockService.startShift({
-      userId,
-      userName: session?.user.fullName || 'Counter Sales User',
-      branchId,
-      branchName,
-      counterId: selectedCounter?.id || 'CTR-001',
-      counterName: selectedCounter?.name || 'Counter 1',
-      openingCash: openCash,
-      openingJazzCash: openJc,
-      openingEasyPaisa: openEp,
-      openingLoadWallet: openLoad,
-      notes: startNotesInput,
-    });
-
-    if (!res.success) {
-      setStartError(res.error || 'Failed to start shift.');
+    if (!selectedCounter) {
+      setStartError('Please select an active register counter before starting your shift.');
       setShowStartConfirmModal(false);
       return;
     }
+    const openCash = Math.max(0, Number(openingCashInput) || 0);
 
-    setShowStartConfirmModal(false);
+    try {
+      const res = await salesApiService.startShift({
+        branchId,
+        counterId: selectedCounter.id,
+        counterName: selectedCounter.name,
+        openingCash: openCash,
+      });
+      if (!res?.shift) {
+        setStartError('Failed to start shift on server.');
+        setShowStartConfirmModal(false);
+        return;
+      }
+      const shiftOpeningCash = Number(res.shift.openingCash || 0);
+      setActiveShift({
+        id: res.shift.id,
+        userId: res.shift.userId,
+        userName: session?.user.fullName || '',
+        branchId: res.shift.branchId,
+        branchName: branchName || '',
+        counterId: res.shift.counterId || selectedCounter.id,
+        counterName: res.shift.counterName || selectedCounter.name,
+        startedAt: res.shift.openedAt || new Date().toISOString(),
+        openedAt: res.shift.openedAt || new Date().toISOString(),
+        status: res.shift.status,
+        openingBalances: { cash: shiftOpeningCash, jazzCash: 0, easyPaisa: 0, loadWallet: 0, accounts: [] },
+        expectedBalances: { cash: shiftOpeningCash, jazzCash: 0, easyPaisa: 0, loadWallet: 0, accounts: [] },
+      } as ShiftRecord);
+      setShowStartConfirmModal(false);
+    } catch (err: any) {
+      setStartError(err?.message || 'Failed to start shift.');
+      setShowStartConfirmModal(false);
+    }
   };
 
   return (
@@ -411,7 +424,7 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
               <div className="grid grid-cols-2 gap-2 text-xs">
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                   <span className="text-[10px] text-slate-400 block font-semibold">Physical Cash</span>
-                  <CurrencyText amount={shiftMockService.getShiftExpectedCashBreakdown(activeShift.id).expectedCash} size="md" className="font-semibold text-slate-900 mt-0.5" />
+                  <CurrencyText amount={Number(activeShift.expectedBalances?.cash ?? activeShift.openingBalances?.cash ?? 0)} size="md" className="font-semibold text-slate-900 mt-0.5" />
                   <span className="text-[9px] text-slate-400 block mt-0.5">Opening: Rs {Number(activeShift.openingBalances?.cash ?? 0).toLocaleString()}</span>
                 </div>
 

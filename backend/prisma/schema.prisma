@@ -595,9 +595,25 @@ model Shift {
   openedAt    DateTime    @default(now())
   closedAt    DateTime?
 
-  sales       Sale[]
-  payments    CustomerPayment[]
-  saleReturns SaleReturn[]
+  sales            Sale[]
+  payments         CustomerPayment[]
+  saleReturns      SaleReturn[]
+  openingSnapshots ShiftOpeningBalance[]
+}
+
+model ShiftOpeningBalance {
+  id                     String   @id @default(cuid())
+  shiftId                String
+  shift                  Shift    @relation(fields: [shiftId], references: [id], onDelete: Cascade)
+  accountId              String
+  accountName            String
+  accountType            String
+  systemExpectedBalance  Float
+  declaredOpeningBalance Float
+  variance               Float
+  createdAt              DateTime @default(now())
+
+  @@unique([shiftId, accountId])
 }
 
 model Sale {

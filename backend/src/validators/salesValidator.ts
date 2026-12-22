@@ -37,6 +37,14 @@ export const startShiftSchema = Joi.object({
   counterId: Joi.string().trim().min(1).optional(),
   counterName: Joi.string().trim().min(1).max(60).optional(),
   openingCash: Joi.number().min(0).default(0),
+  openingBalances: Joi.array()
+    .items(
+      Joi.object({
+        accountId: Joi.string().trim().min(1).required(),
+        declaredOpeningBalance: Joi.number().min(0).required(),
+      })
+    )
+    .optional(),
 }).or('counterId', 'counterName');
 
 export const createSaleSchema = Joi.object({

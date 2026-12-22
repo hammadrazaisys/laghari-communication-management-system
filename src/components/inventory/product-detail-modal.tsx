@@ -15,6 +15,7 @@ import {
 import { productCategoryMockService } from '../../services/inventory/productCategoryMockService';
 import { brandMockService } from '../../services/inventory/brandMockService';
 import { unitMockService } from '../../services/inventory/unitMockService';
+import { inventoryApiService } from '../../services/inventory/inventoryApiService';
 import { inventoryStockService } from '../../services/inventory/inventoryStockService';
 import { stockMovementMockService } from '../../services/inventory/stockMovementMockService';
 import { inventoryDeviceMockService } from '../../services/inventory/inventoryDeviceMockService';
@@ -72,23 +73,92 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   const [printLabelsOpen, setPrintLabelsOpen] = useState(false);
   const [printImeiFilter, setPrintImeiFilter] = useState<string | undefined>(undefined);
   const [, setBarcodeTick] = useState(0);
+  const [branchQtyMap, setBranchQtyMap] = useState<Record<string, number>>({});
 
   useEffect(() => {
     if (!product) return;
+    let active = true;
 
-    const refresh = () => {
-      setStockInfo(inventoryStockService.getProductStock(product, currentBranchId));
-      setMovements(stockMovementMockService.getMovementsByProduct(product.id, currentBranchId));
-      if (product.imeiTracking) {
-        setDevices(
-          inventoryDeviceMockService.getDevicesByProductAndBranch(product.id, currentBranchId, false)
+    Promise.all([
+      inventoryApiService.getBranchStock(currentBranchId),
+      inventoryApiService.getMovements(currentBranchId),
+      product.imeiTracking
+        ? inventoryApiService.getDevices(currentBranchId).catch(() => ({ devices: [] }))
+        : Promise.resolve({ devices: [] }),
+    ])
+      .then(([stockRes, movRes, devRes]) => {
+        if (!active) return;
+        const stockRows = (stockRes?.stock || stockRes?.stocks || []).filter(
+          (s: any) => s.productId === product.id
         );
-      }
-    };
+        const qty = stockRows.reduce((sum: number, s: any) => sum + Number(s.quantity || 0), 0);
+        const qtyByBranch: Record<string, number> = {};
+        stockRows.forEach((s: any) => {
+          qtyByBranch[s.branchId] = (qtyByBranch[s.branchId] || 0) + Number(s.quantity || 0);
+        });
+        setBranchQtyMap(qtyByBranch);
 
-    refresh();
-    const unsubStock = inventoryStockService.subscribe(refresh);
-    return unsubStock;
+        const rawMovs = (movRes?.movements || [])
+          .filter((m: any) => m.productId === product.id)
+          .sort((a: any, b: any) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+
+        let runningQty = 0;
+        const movRows = rawMovs.map((m: any) => {
+          const isOut = String(m.movementType || '').includes('OUT') || String(m.movementType || '').includes('SALE');
+          const mQty = Number(m.quantity || 0);
+          runningQty += isOut ? -mQty : mQty;
+          return {
+            id: m.id,
+            movementNo: m.movementNo || m.id,
+            productId: m.productId,
+            branchId: m.branchId,
+            movementType: m.movementType,
+            quantity: mQty,
+            unitCostSnapshot: Number(m.unitCost ?? m.unitCostSnapshot ?? 0),
+            totalCostSnapshot: Number(m.totalCost ?? m.totalCostSnapshot ?? 0),
+            runningBalance: runningQty,
+            sourceReference: m.sourceReference || '',
+            reason: m.reason || '',
+            createdAt: m.createdAt,
+            createdBy: m.actorUserId || '',
+          };
+        }).reverse();
+        setMovements(movRows as any);
+
+        const totalCost = movRows.reduce((sum: number, m: any) => {
+          const isOut = String(m.movementType || '').includes('OUT') || String(m.movementType || '').includes('SALE');
+          return sum + (isOut ? -Number(m.totalCostSnapshot || 0) : Number(m.totalCostSnapshot || 0));
+        }, 0);
+
+        const reorder = Number(product.reorderLevel || 0);
+        const status = qty <= 0 ? 'OUT_OF_STOCK' : qty <= reorder ? 'LOW_STOCK' : 'IN_STOCK';
+        setStockInfo({
+          productId: product.id,
+          sku: product.sku,
+          branchId: currentBranchId,
+          availableQuantity: qty,
+          totalQuantity: qty,
+          currentQuantity: qty,
+          stockStatus: status,
+          status,
+          costValue: Math.max(0, totalCost),
+          totalCostValue: Math.max(0, totalCost),
+          totalRetailValue: qty * Number((product as any).defaultSellingPrice ?? product.defaultSalePrice ?? 0),
+          averageUnitCost: qty > 0 ? Math.max(0, totalCost) / qty : Number(product.defaultPurchaseCost || 0),
+          reservedQuantity: 0,
+        } as any);
+
+        if (product.imeiTracking && Array.isArray(devRes?.devices)) {
+          setDevices(devRes.devices.filter((d: any) => d.productId === product.id) as any);
+        }
+      })
+      .catch(() => {
+        // Never substitute mock/localStorage stock data on API failure
+      });
+
+    return () => {
+      active = false;
+    };
   }, [product, currentBranchId]);
 
   useEffect(() => {
@@ -447,7 +517,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
               <div className="space-y-2">
                 {branches.map((b) => {
-                  const qty = inventoryStockService.getAvailableQuantity(product.id, b.id);
+                  const qty = branchQtyMap[b.id] ?? 0;
                   const isCurrent = currentBranchId === b.id;
 
                   return (
@@ -526,7 +596,17 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
                         <div className="flex justify-between text-[11px] text-slate-500">
                           <span>Ref: {m.sourceReference || m.movementNo}</span>
-                          <span>Branch: {m.branchId}</span>
+                          <span>
+                            Branch: {(() => {
+                              const br = branches.find((b) => b.id === m.branchId);
+                              return br ? `${br.name} (${br.code})` : m.branchId;
+                            })()}
+                          </span>
+                        </div>
+                        <div className="flex justify-between text-[10.5px] font-mono text-slate-600 pt-1 border-t border-slate-100">
+                          <span>Unit: Rs {Number((m as any).unitCostSnapshot || 0).toLocaleString()}</span>
+                          <span>Total: Rs {Number((m as any).totalCostSnapshot || 0).toLocaleString()}</span>
+                          <span className="font-semibold text-slate-800">Bal: {Number((m as any).runningBalance ?? 0)}</span>
                         </div>
 
                         {m.notes && (

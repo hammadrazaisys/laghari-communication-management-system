@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
+import { apiRequest } from '../../services/api/apiClient';
 import { RoleBadge } from '../../components/branding/role-badge';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
@@ -39,6 +40,8 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({ onBack }) => {
     user?.username?.includes('@') ? user.username : `${user?.username || 'user'}`
   );
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
 
   if (!user) return null;
 
@@ -55,11 +58,35 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({ onBack }) => {
     .map((n) => n[0].toUpperCase())
     .join('') || 'LC';
 
-  const handleSaveProfile = (e: React.FormEvent) => {
+  const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    setIsEditing(false);
-    setSavedSuccess(true);
-    setTimeout(() => setSavedSuccess(false), 2500);
+    const trimmedName = displayName.trim();
+    if (trimmedName.length < 2) {
+      setSaveError('Display Full Name must be at least 2 characters.');
+      return;
+    }
+    setIsSaving(true);
+    setSaveError(null);
+    try {
+      const res = await apiRequest<{ success: boolean; user: any }>('/users/me/profile', {
+        method: 'PATCH',
+        body: {
+          fullName: trimmedName,
+          ...(phone.trim() ? { phone: phone.trim() } : {}),
+        },
+      });
+      if (res?.user && session) {
+        session.user.fullName = res.user.fullName || trimmedName;
+      }
+      setDisplayName(res?.user?.fullName || trimmedName);
+      setIsEditing(false);
+      setSavedSuccess(true);
+      setTimeout(() => setSavedSuccess(false), 2500);
+    } catch (err: any) {
+      setSaveError(err?.message || 'Failed to update profile.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (

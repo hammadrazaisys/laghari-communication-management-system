@@ -153,32 +153,6 @@ export const SalesExpenseScreen: React.FC<SalesExpenseScreenProps> = ({
   const [historySearch, setHistorySearch] = useState('');
 
   useEffect(() => {
-    const unsubShift = shiftMockService.subscribe(() => {
-      setActiveShift(shiftMockService.getActiveShiftForUser(userId));
-    });
-    const unsubCats = expenseCategoryMockService.subscribe(() => {
-      setCategories(expenseCategoryMockService.getActiveCategories());
-    });
-    const unsubAccounts = paymentAccountMockService.subscribe(() => {
-      setUserAccounts(
-        paymentAccountMockService
-          .getAccountsForUser(userId, branchId)
-          .filter((a) => a.type !== 'LOAD_WALLET')
-      );
-    });
-    const unsubExpenses = expenseMockService.subscribe(() => {
-      setExpenses(expenseMockService.getExpensesForUser(userId, branchId));
-    });
-
-    return () => {
-      unsubShift();
-      unsubCats();
-      unsubAccounts();
-      unsubExpenses();
-    };
-  }, [userId, branchId]);
-
-  useEffect(() => {
     if (userAccounts.length > 0 && !selectedAccountId) {
       const cashAcc = userAccounts.find((a) => a.type === 'PHYSICAL_CASH') || userAccounts[0];
       setSelectedAccountId(cashAcc.id);

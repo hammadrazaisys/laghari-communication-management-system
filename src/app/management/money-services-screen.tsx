@@ -161,15 +161,6 @@ export const ManagementMoneyScreen: React.FC = () => {
       .catch(() => {
         // Never substitute fake money service data on API failure
       });
-
-    const unsubs = [
-      paymentAccountMockService.subscribe(sync),
-      accountLedgerMockService.subscribe(sync),
-      moneyServiceMockService.subscribe(sync),
-      moneyServiceReversalRequestMockService.subscribe(sync),
-      moneyServiceDraftService.subscribe(sync),
-    ];
-    return () => unsubs.forEach((u) => u());
   }, [branchScope]);
 
   useEffect(() => {

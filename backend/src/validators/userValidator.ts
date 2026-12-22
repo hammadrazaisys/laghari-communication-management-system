@@ -27,3 +27,10 @@ export const updateUserSchema = Joi.object({
   assignedBranchId: Joi.string().trim().min(1).optional(),
   permissions: Joi.array().items(Joi.string()).optional(),
 }).unknown(false);
+
+export const updateSelfProfileSchema = Joi.object({
+  fullName: Joi.string().trim().min(2).max(100).optional(),
+  phone: Joi.string().trim().allow('', null).max(30).optional(),
+})
+  .min(1)
+  .unknown(false);

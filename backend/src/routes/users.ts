@@ -5,6 +5,7 @@ import { validateBody, validateParams, validateQuery } from '../middleware/valid
 import {
   createUserSchema,
   listUsersQuerySchema,
+  updateSelfProfileSchema,
   updateUserSchema,
   userIdParamSchema,
 } from '../validators/userValidator.js';
@@ -12,6 +13,11 @@ import {
 export const usersRouter = Router();
 
 usersRouter.use(requireAuth);
+usersRouter.patch(
+  '/me/profile',
+  validateBody(updateSelfProfileSchema),
+  userController.updateSelfProfile
+);
 usersRouter.get(
   '/',
   requireRole('SUPER_ADMIN', 'ADMIN'),

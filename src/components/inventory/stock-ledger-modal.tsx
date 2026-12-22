@@ -5,6 +5,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { StockMovement, StockMovementType } from '../../types/inventory';
+import { inventoryApiService } from '../../services/inventory/inventoryApiService';
 import { stockMovementMockService } from '../../services/inventory/stockMovementMockService';
 import { productMockService } from '../../services/inventory/productMockService';
 import { useBranch } from '../../store/branchContext';
@@ -48,22 +49,68 @@ export const StockLedgerModal: React.FC<StockLedgerModalProps> = ({
   const [selectedType, setSelectedType] = useState<string>('ALL');
 
   const [movements, setMovements] = useState<StockMovement[]>([]);
+  const [productsMap, setProductsMap] = useState<Record<string, { name: string; sku: string }>>({});
   const [reversalTarget, setReversalTarget] = useState<StockMovement | null>(null);
   const [reversalReason, setReversalReason] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const refreshMovements = () => {
-    setMovements(stockMovementMockService.getMovementsByBranch(selectedBranchId));
-  };
-
   useEffect(() => {
-    refreshMovements();
-    const unsub = stockMovementMockService.subscribe(refreshMovements);
-    return unsub;
-  }, [selectedBranchId]);
+    let active = true;
+    Promise.all([
+      inventoryApiService.getMovements(selectedBranchId),
+      inventoryApiService.listProducts(selectedBranchId),
+    ])
+      .then(([movRes, prodRes]) => {
+        if (!active) return;
+        const pMap: Record<string, { name: string; sku: string }> = {};
+        (prodRes?.products || []).forEach((p: any) => {
+          pMap[p.id] = { name: p.name, sku: p.sku };
+        });
+        setProductsMap(pMap);
+
+        const raw = (movRes?.movements || []).sort(
+          (a: any, b: any) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+        );
+        const balByKey: Record<string, number> = {};
+        const mapped = raw
+          .map((m: any) => {
+            const key = `${m.branchId}::${m.productId}`;
+            const isOut =
+              String(m.movementType || '').includes('OUT') ||
+              String(m.movementType || '').includes('SALE');
+            const qty = Number(m.quantity || 0);
+            balByKey[key] = (balByKey[key] || 0) + (isOut ? -qty : qty);
+            const br = branches.find((b) => b.id === m.branchId);
+            return {
+              id: m.id,
+              movementNo: m.movementNo || m.sourceReference || m.id,
+              productId: m.productId,
+              branchId: m.branchId,
+              branchLabel: br ? `${br.name} (${br.code})` : m.branchId,
+              movementType: m.movementType,
+              quantity: qty,
+              unitCostSnapshot: Number(m.unitCost ?? m.unitCostSnapshot ?? 0),
+              totalCostSnapshot: Number(m.totalCost ?? m.totalCostSnapshot ?? 0),
+              runningBalance: balByKey[key],
+              sourceReference: m.sourceReference || '',
+              reason: m.reason || '',
+              createdAt: m.createdAt,
+              createdBy: m.actorUser?.fullName || m.actorUserName || m.actorUserId || '',
+            };
+          })
+          .reverse();
+        setMovements(mapped as any);
+      })
+      .catch(() => {
+        // Never substitute mock/localStorage movements on API failure
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedBranchId, branches]);
 
   const filteredMovements = movements.filter((m) => {
-    const prod = productMockService.getProductById(m.productId);
+    const prod = productsMap[m.productId] || productMockService.getProductById(m.productId);
     const matchesSearch =
       !searchQuery ||
       prod?.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -91,7 +138,7 @@ export const StockLedgerModal: React.FC<StockLedgerModalProps> = ({
       );
       setReversalTarget(null);
       setReversalReason('');
-      refreshMovements();
+      setSelectedBranchId((b) => b);
       onSuccess?.();
     } catch (err: any) {
       setErrorMsg(err.message || 'Failed to reverse movement.');

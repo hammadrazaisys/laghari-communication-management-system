@@ -4,8 +4,8 @@ import { PaymentAccountsScreen } from './payment-accounts-screen';
 import { AccountTransferScreen } from './account-transfer-screen';
 import { accountReportService } from '../../services/reports/accountReportService';
 import { reportDateRangeService } from '../../services/reports/reportDateRangeService';
-import { paymentAccountMockService } from '../../services/account/paymentAccountMockService';
-import { settlementMockService } from '../../services/settlement/settlementMockService';
+import { accountApiService } from '../../services/account/accountApiService';
+import { shiftApiService } from '../../services/shift/shiftApiService';
 import { generalLedgerReportService } from '../../services/reports/generalLedgerReportService';
 import { InterBranchCashTransferPanel } from '../../components/accounts/inter-branch-cash-transfer-modal';
 import { SettlementsOperationsPanel } from '../../components/accounts/settlements-operations-panel';
@@ -52,6 +52,27 @@ export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
   );
   const [custodyLevel, setCustodyLevel] = useState<'tiers' | 'users'>('tiers');
   const [ledgerRange] = useState(() => reportDateRangeService.getDateRange('THIS_MONTH'));
+  const [liveAccounts, setLiveAccounts] = useState<any[]>([]);
+  const [liveSettlements, setLiveSettlements] = useState<any[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      accountApiService.listAccounts(currentBranchId),
+      shiftApiService.listSettlements({ branchId: currentBranchId }),
+    ])
+      .then(([accRes, setRes]) => {
+        if (!active) return;
+        setLiveAccounts(accRes?.accounts || []);
+        setLiveSettlements(setRes?.settlements || []);
+      })
+      .catch(() => {
+        // Never substitute mock/localStorage financial data on API failure
+      });
+    return () => {
+      active = false;
+    };
+  }, [currentBranchId, activeTab]);
 
   useEffect(() => {
     if (initialTab === 'cash-transfers') {
@@ -78,9 +99,7 @@ export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
   );
 
   const overviewStats = useMemo(() => {
-    const accounts = paymentAccountMockService
-      .getAccounts(currentBranchId)
-      .filter((a) => a.status === 'ACTIVE');
+    const accounts = liveAccounts.filter((a) => a.status === 'ACTIVE');
     const digitalBalance = accounts
       .filter(
         (a) =>
@@ -90,20 +109,19 @@ export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
           a.type === 'ONLINE_ACCOUNT' ||
           a.type === 'OTHER'
       )
-      .reduce((s, a) => s + a.currentBalance, 0);
+      .reduce((s, a) => s + Number(a.currentBalance || 0), 0);
     const loadFaceValue = accounts
       .filter((a) => a.type === 'LOAD_WALLET')
-      .reduce((s, a) => s + a.currentBalance, 0);
-    const pendingSettlements = settlementMockService
-      .getSettlements(currentBranchId)
-      .filter(
-        (s) =>
-          s.status === 'SUBMITTED' ||
-          s.status === 'PENDING_APPROVAL' ||
-          s.status === 'PARTIALLY_ACCEPTED'
-      );
+      .reduce((s, a) => s + Number(a.currentBalance || 0), 0);
+    const pendingSettlements = liveSettlements.filter(
+      (s) =>
+        s.status === 'PENDING' ||
+        s.status === 'SUBMITTED' ||
+        s.status === 'PENDING_APPROVAL' ||
+        s.status === 'PARTIALLY_ACCEPTED'
+    );
     const pendingSetAmt = pendingSettlements.reduce(
-      (s, it) => s + (it.remainingAmount ?? it.submittedAmount ?? it.handoverAmount),
+      (s, it) => s + Number(it.remainingCash ?? it.remainingAmount ?? it.submittedAmount ?? it.handoverAmount ?? 0),
       0
     );
     const bs = generalLedgerReportService.getBalanceSheet(currentBranchId);

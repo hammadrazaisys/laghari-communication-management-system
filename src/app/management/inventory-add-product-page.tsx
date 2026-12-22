@@ -55,6 +55,12 @@ export const InventoryAddProductPage: React.FC<InventoryAddProductPageProps> = (
   const [categories, setCategories] = useState<Array<{ id: string; name: string }>>([]);
   const [brands, setBrands] = useState<Array<{ id: string; name: string }>>([]);
   const [units, setUnits] = useState<Array<{ id: string; name: string; shortName?: string }>>([]);
+  const [mastersLoading, setMastersLoading] = useState(true);
+  const [mastersError, setMastersError] = useState<string | null>(null);
+  const [quickAdd, setQuickAdd] = useState<'category' | 'brand' | 'unit' | null>(null);
+  const [quickName, setQuickName] = useState('');
+  const [quickShortName, setQuickShortName] = useState('');
+  const [quickSaving, setQuickSaving] = useState(false);
 
   // Basic Master State
   const [productType, setProductType] = useState<ProductType>('ACCESSORY');
@@ -64,32 +70,126 @@ export const InventoryAddProductPage: React.FC<InventoryAddProductPageProps> = (
   const [model, setModel] = useState('');
   const [unitId, setUnitId] = useState('');
 
+  const [existingSkus, setExistingSkus] = useState<string[]>([]);
+  const [existingBarcodes, setExistingBarcodes] = useState<string[]>([]);
+
+  const computeNextSku = (type: ProductType, skus: string[]): string => {
+    const prefix =
+      type === 'NEW_PHONE'
+        ? 'PHN'
+        : type === 'USED_PHONE'
+        ? 'UPHN'
+        : type === 'ACCESSORY'
+        ? 'ACC'
+        : 'OTH';
+    let maxNum = 0;
+    for (const s of skus) {
+      const m = String(s || '').toUpperCase().match(new RegExp(`^${prefix}-(\\d+)$`));
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (n > maxNum) maxNum = n;
+      }
+    }
+    return `${prefix}-${String(maxNum + 1).padStart(4, '0')}`;
+  };
+
+  const computeUniqueBarcode = (currentSku: string, barcodes: string[]): string => {
+    const cleanSku = currentSku.replace(/[^A-Za-z0-9]/g, '').toUpperCase() || 'ITEM';
+    const existingSet = new Set(barcodes.map((b) => String(b || '').toUpperCase()));
+    let seq = 1;
+    let candidate = `LGC-${cleanSku}-${String(seq).padStart(4, '0')}`;
+    while (existingSet.has(candidate.toUpperCase())) {
+      seq += 1;
+      candidate = `LGC-${cleanSku}-${String(seq).padStart(4, '0')}`;
+    }
+    return candidate;
+  };
+
   useEffect(() => {
     let active = true;
+    setMastersLoading(true);
+    setMastersError(null);
     Promise.all([
       inventoryApiService.listCategories(),
       inventoryApiService.listBrands(),
       inventoryApiService.listUnits(),
+      inventoryApiService.listProducts(),
     ])
-      .then(([catRes, brRes, unRes]) => {
+      .then(([catRes, brRes, unRes, prodRes]) => {
         if (!active) return;
         const cats = (catRes.categories || []).filter((c: any) => !c.status || c.status === 'ACTIVE');
         const brs = (brRes.brands || []).filter((b: any) => !b.status || b.status === 'ACTIVE');
         const uns = (unRes.units || []).filter((u: any) => !u.status || u.status === 'ACTIVE');
+        const skus = (prodRes.products || []).map((p: any) => String(p.sku || '')).filter(Boolean);
+        const barcodes = (prodRes.products || []).map((p: any) => String(p.barcode || '')).filter(Boolean);
         setCategories(cats);
         setBrands(brs);
         setUnits(uns);
+        setExistingSkus(skus);
+        setExistingBarcodes(barcodes);
         if (cats[0]?.id) setCategoryId((prev) => prev || cats[0].id);
         if (brs[0]?.id) setBrandId((prev) => prev || brs[0].id);
         if (uns[0]?.id) setUnitId((prev) => prev || uns[0].id);
+        setSku((prev) => {
+          const upperSet = new Set(skus.map((s) => s.toUpperCase()));
+          return !prev || upperSet.has(prev.toUpperCase())
+            ? computeNextSku('ACCESSORY', skus)
+            : prev;
+        });
       })
-      .catch(() => {
-        // Leave empty on API failure; never substitute mock master IDs
+      .catch((err: any) => {
+        if (!active) return;
+        setMastersError(err?.message || 'Failed to load categories, brands, and units.');
+      })
+      .finally(() => {
+        if (active) setMastersLoading(false);
       });
     return () => {
       active = false;
     };
   }, []);
+
+  const handleQuickCreateMaster = async () => {
+    const trimmed = quickName.trim();
+    if (!trimmed || !quickAdd) return;
+    if (quickAdd === 'unit' && !quickShortName.trim()) {
+      setFormError('Unit short name is required (e.g., pcs, box).');
+      return;
+    }
+    setQuickSaving(true);
+    setFormError(null);
+    try {
+      if (quickAdd === 'category') {
+        const res = await inventoryApiService.createCategory(trimmed);
+        if (res.category?.id) {
+          setCategories((prev) => [...prev, res.category]);
+          setCategoryId(res.category.id);
+        }
+      } else if (quickAdd === 'brand') {
+        const res = await inventoryApiService.createBrand(trimmed);
+        if (res.brand?.id) {
+          setBrands((prev) => [...prev, res.brand]);
+          setBrandId(res.brand.id);
+        }
+      } else if (quickAdd === 'unit') {
+        const res = await inventoryApiService.createUnit({
+          name: trimmed,
+          shortName: quickShortName.trim(),
+        });
+        if (res.unit?.id) {
+          setUnits((prev) => [...prev, res.unit]);
+          setUnitId(res.unit.id);
+        }
+      }
+      setQuickAdd(null);
+      setQuickName('');
+      setQuickShortName('');
+    } catch (err: any) {
+      setFormError(err?.message || `Failed to create ${quickAdd}.`);
+    } finally {
+      setQuickSaving(false);
+    }
+  };
 
   // Identification
   const [sku, setSku] = useState(() => productMockService.generateNextSku('ACCESSORY'));
@@ -131,7 +231,7 @@ export const InventoryAddProductPage: React.FC<InventoryAddProductPageProps> = (
     setProductType(nextType);
     const isPhone = nextType === 'NEW_PHONE' || nextType === 'USED_PHONE';
     setImeiTracking(isPhone);
-    setSku(productMockService.generateNextSku(nextType));
+    setSku(computeNextSku(nextType, existingSkus));
 
     // Sync device rows when switching to serialized type with qty > 0
     if (isPhone && parsedOpeningQty > 0) {
@@ -194,11 +294,11 @@ export const InventoryAddProductPage: React.FC<InventoryAddProductPageProps> = (
   };
 
   const handleAutoSku = () => {
-    setSku(productMockService.generateNextSku(productType));
+    setSku(computeNextSku(productType, existingSkus));
   };
 
   const handleAutoBarcode = () => {
-    setBarcode(productMockService.generateUniqueBarcode(sku));
+    setBarcode(computeUniqueBarcode(sku, existingBarcodes));
   };
 
   const handleSubmit = async (e?: React.FormEvent) => {
@@ -238,7 +338,7 @@ export const InventoryAddProductPage: React.FC<InventoryAddProductPageProps> = (
           quantity: parsedOpeningQty,
           unitCost: Number.isNaN(costNum) ? 0 : costNum,
           reference: openingReference.trim() || `OPEN-${sku.trim()}`,
-          notes: openingNotes || undefined,
+          remarks: openingNotes?.trim() || undefined,
           devices: imeiTracking ? devices : undefined,
         });
       }
@@ -246,9 +346,17 @@ export const InventoryAddProductPage: React.FC<InventoryAddProductPageProps> = (
       setIsSubmitting(false);
       if (onSuccess) onSuccess(createdProduct);
       else onBack();
-    } catch (err) {
+    } catch (err: any) {
       setIsSubmitting(false);
-      setFormError(err instanceof Error ? err.message : 'Failed to save product.');
+      const details = err?.details;
+      const fieldMsg =
+        details && typeof details === 'object'
+          ? Object.entries(details)
+              .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : String(v)}`)
+              .join(' | ')
+          : '';
+      const baseMsg = err instanceof Error ? err.message : 'Failed to save product.';
+      setFormError(fieldMsg ? `${baseMsg} (${fieldMsg})` : baseMsg);
     }
   };
 
@@ -350,12 +458,22 @@ export const InventoryAddProductPage: React.FC<InventoryAddProductPageProps> = (
                 data-testid="select-product-category"
                 className="w-full h-9 px-2.5 rounded-lg border border-stone-200 bg-white text-xs font-medium text-stone-800 focus:outline-none focus:border-orange-500"
               >
+                {categories.length === 0 && (
+                  <option value="">{mastersLoading ? 'Loading...' : 'No active categories'}</option>
+                )}
                 {categories.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
                   </option>
                 ))}
               </select>
+              <button
+                type="button"
+                onClick={() => { setQuickAdd('category'); setQuickName(''); setFormError(null); }}
+                className="mt-1 text-[10px] font-semibold text-orange-600 hover:text-orange-700 inline-flex items-center gap-0.5 cursor-pointer"
+              >
+                <Plus className="h-3 w-3" /> Add Category
+              </button>
             </FormField>
 
             <FormField label="Brand" required>
@@ -365,12 +483,22 @@ export const InventoryAddProductPage: React.FC<InventoryAddProductPageProps> = (
                 data-testid="select-product-brand"
                 className="w-full h-9 px-2.5 rounded-lg border border-stone-200 bg-white text-xs font-medium text-stone-800 focus:outline-none focus:border-orange-500"
               >
+                {brands.length === 0 && (
+                  <option value="">{mastersLoading ? 'Loading...' : 'No active brands'}</option>
+                )}
                 {brands.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name}
                   </option>
                 ))}
               </select>
+              <button
+                type="button"
+                onClick={() => { setQuickAdd('brand'); setQuickName(''); setFormError(null); }}
+                className="mt-1 text-[10px] font-semibold text-orange-600 hover:text-orange-700 inline-flex items-center gap-0.5 cursor-pointer"
+              >
+                <Plus className="h-3 w-3" /> Add Brand
+              </button>
             </FormField>
           </div>
 
@@ -389,14 +517,69 @@ export const InventoryAddProductPage: React.FC<InventoryAddProductPageProps> = (
                 onChange={(e) => setUnitId(e.target.value)}
                 className="w-full h-9 px-2.5 rounded-lg border border-stone-200 bg-white text-xs font-medium text-stone-800 focus:outline-none focus:border-orange-500"
               >
+                {units.length === 0 && (
+                  <option value="">{mastersLoading ? 'Loading...' : 'No active units'}</option>
+                )}
                 {units.map((u) => (
                   <option key={u.id} value={u.id}>
                     {u.name} ({u.shortName})
                   </option>
                 ))}
               </select>
+              <button
+                type="button"
+                onClick={() => { setQuickAdd('unit'); setQuickName(''); setQuickShortName(''); setFormError(null); }}
+                className="mt-1 text-[10px] font-semibold text-orange-600 hover:text-orange-700 inline-flex items-center gap-0.5 cursor-pointer"
+              >
+                <Plus className="h-3 w-3" /> Add Unit
+              </button>
             </FormField>
           </div>
+
+          {mastersError && (
+            <p className="text-[11px] text-rose-600 font-medium">{mastersError}</p>
+          )}
+
+          {quickAdd && (
+            <div className="p-2.5 rounded-lg bg-orange-50/70 border border-orange-200 space-y-2">
+              <p className="text-[11px] font-semibold text-stone-800 capitalize">
+                New {quickAdd}
+              </p>
+              <div className="flex gap-2">
+                <Input
+                  placeholder={quickAdd === 'unit' ? 'e.g. Pieces' : `Enter ${quickAdd} name`}
+                  value={quickName}
+                  onChange={(e) => setQuickName(e.target.value)}
+                  className="flex-1"
+                />
+                {quickAdd === 'unit' && (
+                  <Input
+                    placeholder="Short (e.g. pcs)"
+                    value={quickShortName}
+                    onChange={(e) => setQuickShortName(e.target.value)}
+                    className="w-28"
+                  />
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={quickSaving}
+                  onClick={handleQuickCreateMaster}
+                  className="h-8 px-3 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {quickSaving ? 'Saving...' : 'Save'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setQuickAdd(null); setQuickName(''); setQuickShortName(''); }}
+                  className="h-8 px-3 rounded-lg bg-white border border-stone-200 text-stone-600 text-[11px] font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
         </section>
 
         {/* 3. IDENTIFICATION & BARCODE */}

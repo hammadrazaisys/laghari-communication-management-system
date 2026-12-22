@@ -9,7 +9,11 @@
  * 4. Purchase Preview (Part D) with atomic posting (Part E)
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { purchaseApiService } from '../../services/purchases/purchaseApiService';
+import { inventoryApiService } from '../../services/inventory/inventoryApiService';
+import { accountApiService } from '../../services/account/accountApiService';
+import { mapApiSupplier, mapApiPurchase, mapApiPaymentAccount } from '../../services/api/domainMappers';
 import {
   Purchase,
   PurchaseItem,
@@ -63,13 +67,12 @@ export const NewPurchaseModal: React.FC<NewPurchaseModalProps> = ({
   const { currentBranchId, branches } = useBranch();
   const { session } = useAuth();
   const isSuperAdmin = session?.user.role === 'SUPER_ADMIN';
-  const suppliers = supplierMockService.getSuppliers(false);
-  const products = productMockService.getProducts(true);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [accounts, setAccounts] = useState<any[]>([]);
 
   // Step 1: Purchase Header
-  const [selectedSupplierId, setSelectedSupplierId] = useState(
-    initialSupplierId || suppliers[0]?.id || ''
-  );
+  const [selectedSupplierId, setSelectedSupplierId] = useState(initialSupplierId || '');
   const [supplierInvoiceNo, setSupplierInvoiceNo] = useState(
     `INV-${new Date().getFullYear().toString().slice(-2)}-${Math.floor(1000 + Math.random() * 9000)}`
   );
@@ -81,10 +84,67 @@ export const NewPurchaseModal: React.FC<NewPurchaseModalProps> = ({
         : ''
       : session?.assignedBranch || ''
   );
-  const accounts = paymentAccountMockService
-    .getAccounts(selectedBranchId || (currentBranchId !== 'ALL' ? currentBranchId : 'NONE'))
-    .filter((a) => a.status === 'ACTIVE');
   const [notes, setNotes] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    const branchScope = selectedBranchId || (currentBranchId !== 'ALL' ? currentBranchId : '');
+    Promise.all([
+      purchaseApiService.listSuppliers(branchScope || undefined),
+      inventoryApiService.listProducts(branchScope || undefined),
+      accountApiService.listAccounts(branchScope || undefined),
+    ])
+      .then(([supRes, prodRes, accRes]) => {
+        if (!active) return;
+        const activeSups = (supRes?.suppliers || [])
+          .filter((s: any) => !s.status || s.status === 'ACTIVE')
+          .map((s: any) => mapApiSupplier(s));
+        const activeProds = (prodRes?.products || [])
+          .filter((p: any) => !p.status || p.status === 'ACTIVE')
+          .map((p: any) => ({
+            ...p,
+            defaultPurchaseCost: Number(p.defaultPurchaseCost || 0),
+            defaultSalePrice: Number(p.defaultSellingPrice ?? p.defaultSalePrice ?? 0),
+            defaultSellingPrice: Number(p.defaultSellingPrice ?? p.defaultSalePrice ?? 0),
+            imeiTracking: Boolean(p.imeiTracked ?? p.imeiTracking),
+          })) as Product[];
+        const activeAccs = (accRes?.accounts || [])
+          .filter((a: any) => !a.status || a.status === 'ACTIVE')
+          .map((a: any) => mapApiPaymentAccount(a));
+
+        setSuppliers(activeSups);
+        setProducts(activeProds);
+        setAccounts(activeAccs);
+
+        if (activeSups[0]?.id) {
+          setSelectedSupplierId((prev) =>
+            prev && activeSups.some((s) => s.id === prev) ? prev : initialSupplierId || activeSups[0].id
+          );
+        }
+        if (activeProds[0]?.id) {
+          setItems((prev) =>
+            prev.map((row, idx) =>
+              idx === 0 && (!row.productId || !activeProds.some((p) => p.id === row.productId))
+                ? {
+                    ...row,
+                    productId: activeProds[0].id,
+                    productName: activeProds[0].name,
+                    sku: activeProds[0].sku,
+                    unitCost: Number(activeProds[0].defaultPurchaseCost || 0),
+                    lineTotal: (Number(row.quantity) || 1) * Number(activeProds[0].defaultPurchaseCost || 0) - (row.lineDiscount || 0),
+                  }
+                : row
+            )
+          );
+        }
+      })
+      .catch(() => {
+        // Never substitute mock/localStorage suppliers, products, or accounts on API failure
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedBranchId, currentBranchId, initialSupplierId]);
 
   // Step 2: Line Items
   const [items, setItems] = useState<PurchaseItem[]>([
@@ -332,7 +392,7 @@ export const NewPurchaseModal: React.FC<NewPurchaseModalProps> = ({
     setShowPreviewModal(true);
   };
 
-  const handleConfirmAndPost = () => {
+  const handleConfirmAndPost = async () => {
     setIsSubmitting(true);
     setFormError(null);
 
@@ -344,30 +404,49 @@ export const NewPurchaseModal: React.FC<NewPurchaseModalProps> = ({
           ? 0
           : Number(paidAmountInput) || 0;
 
-      const postedPurchase = purchaseMockService.postPurchase(
-        {
-          supplierId: selectedSupplierId,
-          supplierInvoiceNo: supplierInvoiceNo.trim(),
-          purchaseDate: new Date(purchaseDate).toISOString(),
-          branchId: selectedBranchId,
-          items,
-          paymentMode,
-          paidAmount: paid,
-          paymentAccountId: paid > 0 ? selectedAccountId : undefined,
-          notes: notes.trim() || undefined,
-          source: 'MANUAL',
-        },
-        {
-          id: session?.user.id || 'usr-admin',
-          fullName: session?.user.fullName || 'Admin',
-          role: session?.user.role || 'ADMIN',
-        }
-      );
+      const postedRes = await purchaseApiService.createPurchase({
+        supplierId: selectedSupplierId,
+        supplierInvoiceNo: supplierInvoiceNo.trim() || undefined,
+        purchaseDate: new Date(purchaseDate).toISOString(),
+        branchId: selectedBranchId,
+        paidAmount: paid,
+        paymentMethod:
+          paymentMode === 'CREDIT'
+            ? 'CREDIT'
+            : paymentMode === 'CASH'
+            ? 'CASH'
+            : 'ONLINE_ACCOUNT',
+        ...(paid > 0 && selectedAccountId ? { paymentAccountId: selectedAccountId } : {}),
+        ...(notes.trim() ? { notes: notes.trim() } : {}),
+        lines: items.map((it) => ({
+          productId: it.productId,
+          quantity: Number(it.quantity) || 1,
+          unitCost: Number(it.unitCost) || 0,
+          ...(it.devices && it.devices.length > 0
+            ? {
+                devices: it.devices.map((d) => ({
+                  imei1: d.imei1,
+                  ...(d.imei2 ? { imei2: d.imei2 } : {}),
+                  ...(d.serialNumber ? { serialNumber: d.serialNumber } : {}),
+                  condition: d.condition === 'USED' ? 'USED' : 'NEW',
+                })),
+              }
+            : {}),
+        })),
+      });
 
       setShowPreviewModal(false);
-      onSuccess(postedPurchase);
+      onSuccess(mapApiPurchase(postedRes.purchase));
     } catch (err: any) {
-      setFormError(err.message || 'Failed to post purchase.');
+      const details = err?.details;
+      const fieldMsg =
+        details && typeof details === 'object'
+          ? Object.entries(details)
+              .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : String(v)}`)
+              .join(' | ')
+          : '';
+      const baseMsg = err?.message || 'Failed to post purchase.';
+      setFormError(fieldMsg ? `${baseMsg} (${fieldMsg})` : baseMsg);
       setShowPreviewModal(false);
       setIsSubmitting(false);
     }
@@ -745,20 +824,20 @@ export const NewPurchaseModal: React.FC<NewPurchaseModalProps> = ({
           <div className="bg-slate-900 text-white rounded-xl p-4 space-y-2 shadow-sm">
             <div className="flex justify-between items-center gap-2 text-xs text-slate-300">
               <span className="shrink-0">Subtotal:</span>
-              <span className="min-w-0 text-right">
-                <CurrencyText amount={calculatedTotals.subtotal} size="sm" className="text-slate-100" />
+              <span className="min-w-0 text-right font-mono font-semibold text-slate-100">
+                Rs {Number(calculatedTotals.subtotal || 0).toLocaleString()}
               </span>
             </div>
             <div className="flex justify-between items-center gap-2 text-xs text-slate-300">
               <span className="shrink-0">Paid Upfront:</span>
-              <span className="min-w-0 text-right">
-                <CurrencyText amount={calculatedTotals.paidAmount} size="sm" className="text-emerald-400 font-semibold" />
+              <span className="min-w-0 text-right font-mono font-semibold text-emerald-400">
+                Rs {Number(calculatedTotals.paidAmount || 0).toLocaleString()}
               </span>
             </div>
             <div className="flex justify-between items-center gap-2 text-xs text-slate-300">
               <span className="shrink-0">Supplier Credit Payable:</span>
-              <span className="min-w-0 text-right">
-                <CurrencyText amount={calculatedTotals.outstandingAmount} size="sm" className="text-amber-400 font-semibold" />
+              <span className="min-w-0 text-right font-mono font-semibold text-amber-400">
+                Rs {Number(calculatedTotals.outstandingAmount || 0).toLocaleString()}
               </span>
             </div>
             <div className="pt-2 border-t border-slate-800 flex justify-between items-baseline gap-2">

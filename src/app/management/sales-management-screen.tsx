@@ -102,7 +102,6 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
   };
 
   useEffect(() => {
-    refreshData();
     Promise.all([
       salesApiService.listSales(currentBranchId),
       salesApiService.listCustomers(currentBranchId),
@@ -138,20 +137,6 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
       .catch(() => {
         // Never substitute fake sales/customer data on API failure
       });
-
-    const unsubSales = salesMockService.subscribe(refreshData);
-    const unsubCust = customerMockService.subscribe(refreshData);
-    const unsubCustLedger = customerLedgerMockService.subscribe(() => setLedgerTick((t) => t + 1));
-    const unsubRet = salesReturnMockService.subscribe(refreshData);
-    const unsubRev = salesReversalMockService.subscribe(refreshData);
-
-    return () => {
-      unsubSales();
-      unsubCust();
-      unsubCustLedger();
-      unsubRet();
-      unsubRev();
-    };
   }, [currentBranchId]);
 
   // Sensitive Profit permission check

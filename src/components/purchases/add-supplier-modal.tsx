@@ -4,6 +4,8 @@
  */
 
 import React, { useState } from 'react';
+import { purchaseApiService } from '../../services/purchases/purchaseApiService';
+import { mapApiSupplier } from '../../services/api/domainMappers';
 import { Supplier, SupplierBalanceType } from '../../types/purchases';
 import { supplierMockService } from '../../services/purchases/supplierMockService';
 import { useAuth } from '../../store/authContext';
@@ -57,7 +59,7 @@ export const AddSupplierModal: React.FC<AddSupplierModalProps> = ({
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
 
@@ -87,51 +89,40 @@ export const AddSupplierModal: React.FC<AddSupplierModalProps> = ({
     setIsSubmitting(true);
     try {
       if (isEditing && supplier) {
-        const updated = supplierMockService.updateSupplier(
-          supplier.id,
-          {
-            name: name.trim(),
-            phone: phone.trim(),
-            alternatePhone: alternatePhone.trim() || undefined,
-            email: email.trim() || undefined,
-            contactPerson: contactPerson.trim(),
-            address: address.trim(),
-            city: city.trim(),
-            notes: notes.trim() || undefined,
-            status,
-            ...(!hasActivity
-              ? {
-                  openingBalance: opBal,
-                  openingBalanceType,
-                }
-              : {}),
-          },
-          session?.user.fullName || 'Admin'
-        );
-        onSuccess(updated);
+        const res = await purchaseApiService.updateSupplier(supplier.id, {
+          name: name.trim(),
+          phone: phone.trim(),
+          ...(email.trim() ? { email: email.trim() } : {}),
+          ...(contactPerson.trim() ? { contactPerson: contactPerson.trim() } : {}),
+          ...(address.trim() ? { address: address.trim() } : {}),
+          ...(notes.trim() ? { notes: notes.trim() } : {}),
+          status,
+        });
+        onSuccess(mapApiSupplier(res.supplier));
       } else {
-        const created = supplierMockService.addSupplier(
-          {
-            supplierCode: supplierCode.trim().toUpperCase(),
-            name: name.trim(),
-            phone: phone.trim(),
-            alternatePhone: alternatePhone.trim() || undefined,
-            email: email.trim() || undefined,
-            contactPerson: contactPerson.trim(),
-            address: address.trim(),
-            city: city.trim(),
-            openingBalance: opBal,
-            openingBalanceType: opBal > 0 ? openingBalanceType : 'NONE',
-            status,
-            notes: notes.trim() || undefined,
-          },
-          session?.user.fullName || 'Admin',
-          currentBranchId !== 'ALL' ? currentBranchId : ''
-        );
-        onSuccess(created);
+        const res = await purchaseApiService.createSupplier({
+          ...(supplierCode.trim() ? { supplierCode: supplierCode.trim().toUpperCase() } : {}),
+          name: name.trim(),
+          phone: phone.trim(),
+          ...(email.trim() ? { email: email.trim() } : {}),
+          ...(contactPerson.trim() ? { contactPerson: contactPerson.trim() } : {}),
+          ...(address.trim() ? { address: address.trim() } : {}),
+          openingBalance: opBal,
+          ...(notes.trim() ? { notes: notes.trim() } : {}),
+          ...(currentBranchId && currentBranchId !== 'ALL' ? { branchId: currentBranchId } : {}),
+        });
+        onSuccess(mapApiSupplier(res.supplier));
       }
     } catch (err: any) {
-      setFormError(err.message || 'Failed to save supplier record.');
+      const details = err?.details;
+      const fieldMsg =
+        details && typeof details === 'object'
+          ? Object.entries(details)
+              .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : String(v)}`)
+              .join(' | ')
+          : '';
+      const baseMsg = err?.message || 'Failed to save supplier record.';
+      setFormError(fieldMsg ? `${baseMsg} (${fieldMsg})` : baseMsg);
       setIsSubmitting(false);
     }
   };

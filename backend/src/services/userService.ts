@@ -207,4 +207,43 @@ export const userService = {
 
     return { tempPassword };
   },
+
+  async updateSelfProfile(
+    auth: AuthContext,
+    data: { fullName?: string; phone?: string | null }
+  ) {
+    const updateData: { fullName?: string; phone?: string | null } = {};
+    if (data.fullName !== undefined) updateData.fullName = data.fullName.trim();
+    if (data.phone !== undefined) {
+      updateData.phone = data.phone && data.phone.trim() ? data.phone.trim() : null;
+    }
+
+    const updated = await prisma.user.update({
+      where: { id: auth.userId },
+      data: updateData,
+      select: {
+        id: true,
+        username: true,
+        fullName: true,
+        email: true,
+        phone: true,
+        role: true,
+        status: true,
+        assignedBranchId: true,
+        assignedBranch: { select: { id: true, name: true, code: true } },
+        permissions: true,
+      },
+    });
+
+    await recordAuditLog({
+      actorUserId: auth.userId,
+      branchId: updated.assignedBranchId,
+      action: 'USER_PROFILE_UPDATED',
+      entityType: 'USER',
+      entityId: updated.id,
+      details: updateData,
+    });
+
+    return updated;
+  },
 };
