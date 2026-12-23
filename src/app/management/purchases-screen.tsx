@@ -71,6 +71,7 @@ export const PurchasesScreen: React.FC<{
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [returns, setReturns] = useState<PurchaseReturn[]>([]);
   const [totalPayable, setTotalPayable] = useState<number>(0);
+  const [supplierBalances, setSupplierBalances] = useState<Record<string, number>>({});
   const [liveLedgerEntries, setLiveLedgerEntries] = useState<any[]>([]);
   const [todayPurchasesData, setTodayPurchasesData] = useState<{ count: number; totalAmount: number }>({
     count: 0,
@@ -93,9 +94,9 @@ export const PurchasesScreen: React.FC<{
   };
 
   const getLiveSupplierBalance = (supplierId: string) =>
-    purchases
-      .filter((p) => p.supplierId === supplierId)
-      .reduce((acc, p) => acc + Number(p.outstandingAmount || 0), 0);
+    supplierBalances[supplierId] !== undefined
+      ? supplierBalances[supplierId]
+      : 0;
 
   useEffect(() => {
     Promise.all([
@@ -123,6 +124,7 @@ export const PurchasesScreen: React.FC<{
         }
         if (mappedSups.length > 0) {
           let totalLedgerPayable = 0;
+          const balanceMap: Record<string, number> = {};
           const ledgerResults = await Promise.all(
             mappedSups.map((sup) =>
               purchaseApiService
@@ -152,18 +154,21 @@ export const PurchasesScreen: React.FC<{
                     lr?.closingBalance !== undefined && lr?.closingBalance !== null
                       ? Number(lr.closingBalance)
                       : running;
+                  balanceMap[sup.id] = closing;
                   if (closing > 0) totalLedgerPayable += closing;
                   return mapped;
                 })
                 .catch(() => [])
             )
           );
+          setSupplierBalances(balanceMap);
           setTotalPayable(totalLedgerPayable);
           const merged = ledgerResults
             .flat()
             .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
           setLiveLedgerEntries(merged);
         } else {
+          setSupplierBalances({});
           setTotalPayable(0);
           setLiveLedgerEntries([]);
         }

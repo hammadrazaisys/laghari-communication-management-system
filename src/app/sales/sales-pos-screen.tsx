@@ -386,7 +386,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
   // Handle product card click
   const handleProductCardClick = (product: Product) => {
     setPosNotice(null);
-    const available = liveStockMap[product.id] ?? inventoryStockService.getAvailableQuantity(product.id, branchId);
+    const available = liveStockMap[product.id] ?? 0;
     if (available <= 0) {
       setPosNotice(`"${product.name}" is out of stock at this branch.`);
       return;
@@ -403,7 +403,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
       setDeviceModalProduct(product);
     } else {
       // Normal accessory addition
-      const res = posCartService.addItem(product, branchId);
+      const res = posCartService.addItem(product, branchId, undefined, available);
       if (!res.success && res.error) {
         setPosNotice(res.error);
       }
@@ -412,7 +412,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
 
   const handleSelectDeviceFromModal = (device: InventoryDevice) => {
     if (!deviceModalProduct) return;
-    const res = posCartService.addItem(deviceModalProduct, branchId, device);
+    const res = posCartService.addItem(deviceModalProduct, branchId, device, liveStockMap[deviceModalProduct.id] ?? 0);
     if (!res.success && res.error) {
       setPosNotice(res.error);
     } else {
@@ -650,13 +650,27 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
         branchName: currentBranch?.name || branchId,
         customerId: s.customerId || undefined,
         customerName: s.customerName || 'Walk-in Customer',
-        items: cartItems,
-        subtotal: Number(s.subtotal || s.grandTotal || 0),
+        customerMobile: (!isWalkIn && selectedCustomer?.mobile) || '',
+        items: cartItems.map((it) => ({
+          ...it,
+          productName: it.productName || 'Item',
+          unitSalePrice: Number(it.unitSalePrice ?? 0),
+          quantity: Number(it.quantity ?? 1),
+          lineTotal: Number(it.unitSalePrice ?? 0) * Number(it.quantity ?? 1),
+          discountAmount: 0,
+        })),
+        subtotal: Number(s.grossSales ?? s.subtotal ?? s.grandTotal ?? 0),
+        grossSubtotal: Number(s.grossSales ?? s.subtotal ?? s.grandTotal ?? 0),
         discountAmount: Number(s.discountAmount || 0),
+        invoiceDiscountAmount: Number(s.discountAmount || 0),
+        lineDiscountTotal: 0,
         taxAmount: Number(s.taxAmount || 0),
         grandTotal: Number(s.grandTotal || 0),
         paidAmount: Number(s.paidAmount || 0),
-        remainingDue: Number(s.outstandingAmt ?? 0),
+        totalPaid: Number(s.paidAmount || 0),
+        remainingDue: Number(s.outstandingAmount ?? s.outstandingAmt ?? 0),
+        outstandingAmount: Number(s.outstandingAmount ?? s.outstandingAmt ?? 0),
+        changeAmount: paymentAllocations.reduce((sum, p) => sum + Number(p.changeAmount || 0), 0),
         paymentStatus: s.paymentStatus || 'PAID',
         paymentMethod: s.payments?.[0]?.paymentMethod || paymentAllocations[0]?.paymentMethod || 'CASH',
         payments: paymentAllocations.map((p, idx) => ({
@@ -665,10 +679,10 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
           method: p.paymentMethod,
           paymentAccountId: p.paymentAccountId,
           paymentAccountName: accounts.find((a) => a.id === p.paymentAccountId)?.name || p.paymentAccountId,
-          appliedAmount: p.appliedAmount,
-          amount: p.appliedAmount,
-          tenderedAmount: p.tenderedAmount,
-          changeAmount: p.changeAmount,
+          appliedAmount: Number(p.appliedAmount || 0),
+          amount: Number(p.appliedAmount || 0),
+          tenderedAmount: Number(p.tenderedAmount || p.appliedAmount || 0),
+          changeAmount: Number(p.changeAmount || 0),
           paymentSource: 'INITIAL_CHECKOUT',
           timestamp: s.createdAt || new Date().toISOString(),
         })),
@@ -676,6 +690,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
         grossProfit: Number(s.grossProfit || 0),
         soldByUserId: session?.user.id || '',
         soldByUserName: session?.user.fullName || 'Sales Operator',
+        cashierName: session?.user.fullName || 'Sales Operator',
         shiftId: s.shiftId || activeShift.id,
         status: s.status || 'POSTED',
         createdAt: s.createdAt || new Date().toISOString(),
@@ -947,7 +962,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
       {/* 4. PRODUCT CARDS GRID */}
       <div className="grid grid-cols-2 gap-2.5">
         {filteredProducts.map((p) => {
-          const availableStock = inventoryStockService.getAvailableQuantity(p.id, branchId);
+          const availableStock = liveStockMap[p.id] ?? 0;
           const isPhone = p.productType === 'NEW_PHONE' || p.productType === 'USED_PHONE' || p.imeiTracking;
 
           // Check how many already in cart

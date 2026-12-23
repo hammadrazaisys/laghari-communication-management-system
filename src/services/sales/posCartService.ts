@@ -224,7 +224,7 @@ class PosCartService {
   /**
    * Adds an item or updates existing item in cart
    */
-  addItem(product: Product, branchId: string, exactDevice?: InventoryDevice): { success: boolean; error?: string } {
+  addItem(product: Product, branchId: string, exactDevice?: InventoryDevice, availableStockOverride?: number): { success: boolean; error?: string } {
     if (product.imeiTracking) {
       if (!exactDevice) {
         return { success: false, error: 'Please select an exact handset/device for IMEI tracked items.' };
@@ -242,7 +242,10 @@ class PosCartService {
       }
     }
 
-    const availableStock = inventoryStockService.getAvailableQuantity(product.id, branchId);
+    const availableStock =
+      availableStockOverride !== undefined
+        ? availableStockOverride
+        : inventoryStockService.getAvailableQuantity(product.id, branchId);
     if (availableStock <= 0) {
       return { success: false, error: `"${product.name}" is completely out of stock at this branch.` };
     }

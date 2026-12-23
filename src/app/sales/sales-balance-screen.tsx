@@ -67,14 +67,56 @@ export const SalesBalanceScreen: React.FC = () => {
       accountApiService.listAccounts(branchId),
       salesApiService.getActiveShift(branchId),
     ])
-      .then(([accRes, shiftRes]) => {
+      .then(async ([accRes, shiftRes]) => {
         if (!active) return;
-        if (accRes?.accounts) {
-          setAssignedAccounts(
-            accRes.accounts
+        const mappedAccounts = accRes?.accounts
+          ? accRes.accounts
               .filter((a: any) => a.status === 'ACTIVE' && (a.assignedUserIds || []).includes(userId))
               .map((a: any) => mapApiPaymentAccount(a))
+          : [];
+        if (accRes?.accounts) {
+          setAssignedAccounts(mappedAccounts);
+        }
+        if (mappedAccounts.length > 0) {
+          const ledgerLists = await Promise.all(
+            mappedAccounts.map((acc) =>
+              accountApiService
+                .getAccountLedger(acc.id)
+                .then((lr) =>
+                  (lr?.entries || []).map((e: any) => ({
+                    id: e.id,
+                    accountId: e.accountId || acc.id,
+                    accountName: acc.name,
+                    branchId: e.branchId || branchId,
+                    entryType: e.entryType,
+                    typeLabel: String(e.entryType || 'TRANSACTION')
+                      .replace(/_/g, ' ')
+                      .toLowerCase()
+                      .replace(/\b\w/g, (ch: string) => ch.toUpperCase()),
+                    sourceModule: e.sourceModule,
+                    sourceId: e.sourceId,
+                    reference: e.referenceNo || e.reference || '',
+                    description: e.description || '',
+                    notes: e.description || '',
+                    debit: Number(e.debit || 0),
+                    credit: Number(e.credit || 0),
+                    moneyIn: Number(e.credit || 0),
+                    moneyOut: Number(e.debit || 0),
+                    createdAt: e.createdAt,
+                    timestamp: e.createdAt ? new Date(e.createdAt).toLocaleString() : '',
+                  }))
+                )
+                .catch(() => [])
+            )
           );
+          if (active) {
+            const merged = ledgerLists
+              .flat()
+              .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+            setAllEntries(merged as any);
+          }
+        } else {
+          setAllEntries([]);
         }
         if (shiftRes?.shift) {
           const s = shiftRes.shift;
@@ -121,8 +163,28 @@ export const SalesBalanceScreen: React.FC = () => {
   const totalCashBalance = useMemo(() => cashAccounts.reduce((sum, a) => sum + a.currentBalance, 0), [cashAccounts]);
   const totalDigitalBalance = useMemo(() => digitalAccounts.reduce((sum, a) => sum + a.currentBalance, 0), [digitalAccounts]);
   const totalLoadBalance = useMemo(() => loadAccounts.reduce((sum, a) => sum + a.currentBalance, 0), [loadAccounts]);
-  // Expected Cash (from active shift opening cash or primary till account balance)
-  const expectedTillCash = activeShift ? Number(activeShift.openingBalances?.cash ?? totalCashBalance) : totalCashBalance;
+  const cashAccountIds = useMemo(() => new Set(cashAccounts.map((a) => a.id)), [cashAccounts]);
+  const shiftStartMs = useMemo(
+    () => (activeShift?.openedAt ? new Date(activeShift.openedAt).getTime() : 0),
+    [activeShift?.openedAt]
+  );
+  const cashSalesCollected = useMemo(
+    () =>
+      allEntries
+        .filter((e: any) => {
+          if (!cashAccountIds.has(e.accountId)) return false;
+          if (String(e.entryType || '') !== 'SALE_COLLECTION') return false;
+          if (shiftStartMs && e.createdAt && new Date(e.createdAt).getTime() < shiftStartMs) return false;
+          return true;
+        })
+        .reduce((sum: number, e: any) => sum + Number(e.moneyIn ?? e.credit ?? 0), 0),
+    [allEntries, cashAccountIds, shiftStartMs]
+  );
+
+  // Expected Cash (from active shift opening cash + live shift cash sales collections)
+  const expectedTillCash = activeShift
+    ? Number(activeShift.openingBalances?.cash ?? totalCashBalance) + cashSalesCollected
+    : totalCashBalance;
   const effectiveCashHeld = cashAccounts.length > 0 ? totalCashBalance : expectedTillCash;
   const totalCustodyFloat = effectiveCashHeld + totalDigitalBalance + totalLoadBalance;
 
@@ -190,7 +252,7 @@ export const SalesBalanceScreen: React.FC = () => {
             </div>
           </div>
           <div className="text-right">
-            <span className="text-[10px] text-slate-400 block">Starting Float</span>
+            <span className="text-[10px] text-slate-400 block">Shift Opening Cash</span>
             <CurrencyText amount={Number(activeShift.openingBalances?.cash ?? 0)} size="sm" className="font-semibold text-slate-700" />
           </div>
         </div>
@@ -201,18 +263,18 @@ export const SalesBalanceScreen: React.FC = () => {
         </div>
       )}
 
-      {/* 3. Total Custody Float Headline Card */}
+      {/* 3. Total Ledger Account Balances Headline Card */}
       <div className="p-4 rounded-xl bg-gradient-to-br from-slate-900 to-slate-800 text-white shadow-sm space-y-3">
         <div className="flex justify-between items-center text-xs text-slate-300">
-          <span>Total Net Custody Float Held</span>
-          <span className="text-[10px] font-mono bg-white/10 px-2 py-0.5 rounded">Operator Float</span>
+          <span>Total Ledger Account Balances</span>
+          <span className="text-[10px] font-mono bg-white/10 px-2 py-0.5 rounded">Ledger-Backed</span>
         </div>
 
         <CurrencyText amount={totalCustodyFloat} size="kpi" className="font-semibold text-white" />
 
         <div className="grid grid-cols-3 gap-2 pt-2 border-t border-white/10 text-center">
           <div className="p-2 rounded-xl bg-white/5">
-            <span className="text-[10px] text-slate-300 block">Cash Till</span>
+            <span className="text-[10px] text-slate-300 block">Cash Till Ledger</span>
             <span className="text-xs font-semibold font-mono text-emerald-400">Rs {effectiveCashHeld.toLocaleString()}</span>
           </div>
           <div className="p-2 rounded-xl bg-white/5">
@@ -224,6 +286,28 @@ export const SalesBalanceScreen: React.FC = () => {
             <span className="text-xs font-semibold font-mono text-amber-400">Rs {totalLoadBalance.toLocaleString()}</span>
           </div>
         </div>
+
+        {activeShift && activeShift.status === 'ACTIVE' && (
+          <div className="pt-2 border-t border-white/10 space-y-2">
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="p-2 rounded-xl bg-white/5 border border-white/10">
+                <span className="text-[10px] text-slate-300 block">Account Ledger Balance</span>
+                <span className="text-xs font-semibold font-mono text-white">Rs {totalCashBalance.toLocaleString()}</span>
+              </div>
+              <div className="p-2 rounded-xl bg-white/5 border border-white/10">
+                <span className="text-[10px] text-slate-300 block">Shift Opening Cash</span>
+                <span className="text-xs font-semibold font-mono text-amber-300">Rs {Number(activeShift.openingBalances?.cash ?? 0).toLocaleString()}</span>
+              </div>
+              <div className="p-2 rounded-xl bg-white/5 border border-white/10">
+                <span className="text-[10px] text-slate-300 block">Expected Shift Cash</span>
+                <span className="text-xs font-semibold font-mono text-emerald-300">Rs {expectedTillCash.toLocaleString()}</span>
+              </div>
+            </div>
+            <p className="text-[10px] text-slate-400 leading-snug">
+              Shift opening cash is recorded separately from account ledger balances unless transferred via Cash Handover.
+            </p>
+          </div>
+        )}
       </div>
 
       {/* 4. Tab Navigation */}
@@ -339,7 +423,7 @@ export const SalesBalanceScreen: React.FC = () => {
 
           <div className="space-y-2 text-xs">
             <div className="flex justify-between items-center py-1 border-b border-slate-100">
-              <span className="text-slate-600">Starting Cash Float:</span>
+              <span className="text-slate-600">Shift Opening Cash (Declared):</span>
               <strong className="font-mono text-slate-800">
                 Rs {activeShift ? Number(activeShift.openingBalances?.cash ?? 0).toLocaleString() : totalCashBalance.toLocaleString()}
               </strong>
@@ -347,7 +431,7 @@ export const SalesBalanceScreen: React.FC = () => {
 
             <div className="flex justify-between items-center py-1 border-b border-slate-100 text-emerald-700">
               <span>+ Cash Sales Collected:</span>
-              <strong className="font-mono">+Rs 0</strong>
+              <strong className="font-mono">+Rs {cashSalesCollected.toLocaleString()}</strong>
             </div>
 
             <div className="flex justify-between items-center py-1 border-b border-slate-100 text-emerald-700">
@@ -386,9 +470,21 @@ export const SalesBalanceScreen: React.FC = () => {
             </div>
 
             <div className="flex justify-between items-center pt-2 text-sm font-semibold text-slate-900">
-              <span>Expected Cash in Till:</span>
+              <span>Expected Shift Cash:</span>
               <span className="text-emerald-700 font-mono">Rs {expectedTillCash.toLocaleString()}</span>
             </div>
+
+            {cashAccounts.length > 0 && (
+              <div className="pt-2 mt-2 border-t border-dashed border-slate-200 space-y-0.5">
+                <div className="flex justify-between items-center text-[11px] text-slate-500">
+                  <span>Account Ledger Balance (Assigned Cash Till):</span>
+                  <span className="font-mono font-semibold text-slate-700">Rs {totalCashBalance.toLocaleString()}</span>
+                </div>
+                <p className="text-[10px] text-slate-400">
+                  Shown for reference from PaymentAccount ledger; not added to Expected Shift Cash to prevent double counting.
+                </p>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -523,9 +619,12 @@ export const SalesBalanceScreen: React.FC = () => {
                   key={entry.id}
                   className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs text-xs space-y-1"
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-slate-800">{entry.accountName}</span>
-                    <span className="text-[10px] text-slate-400">{entry.timestamp}</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="font-semibold text-slate-900 block truncate">{(entry as any).typeLabel || (entry as any).entryType}</span>
+                      <span className="text-[10.5px] text-slate-500 block truncate">{entry.accountName}</span>
+                    </div>
+                    <span className="text-[10px] text-slate-400 shrink-0">{entry.timestamp}</span>
                   </div>
                   <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-100">
                     <span className="text-slate-500 font-mono">#{entry.reference}</span>

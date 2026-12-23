@@ -3,7 +3,9 @@
  * Laghari Communication Management System
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { salesApiService } from '../../services/sales/salesApiService';
+import { mapApiSalesInvoice } from '../../services/api/domainMappers';
 import { SalesInvoice, SalesPayment } from '../../types/sales';
 import { salesMockService } from '../../services/sales/salesMockService';
 import { useAuth } from '../../store/authContext';
@@ -31,6 +33,7 @@ import { cn } from '../../utils/cn';
 
 export interface InvoiceDetailModalProps {
   invoice: SalesInvoice | null;
+  invoiceId?: string;
   onClose: () => void;
   onInitiateReturn?: (invoice: SalesInvoice) => void;
   onInitiateReversal?: (invoice: SalesInvoice) => void;
@@ -38,7 +41,8 @@ export interface InvoiceDetailModalProps {
 }
 
 export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({
-  invoice,
+  invoice: invoiceProp,
+  invoiceId,
   onClose,
   onInitiateReturn,
   onInitiateReversal,
@@ -50,17 +54,78 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({
   const [receiptOpen, setReceiptOpen] = useState(false);
   const [reprintPayment, setReprintPayment] = useState<SalesPayment | null>(null);
   const [, setRefreshTick] = useState(0);
+  const [fetchedInvoice, setFetchedInvoice] = useState<SalesInvoice | null>(invoiceProp);
+  const [isLoading, setIsLoading] = useState<boolean>(!invoiceProp && Boolean(invoiceId));
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (invoiceProp) {
+      setFetchedInvoice(invoiceProp);
+      setIsLoading(false);
+      setLoadError(null);
+      return;
+    }
+    if (!invoiceId) {
+      setFetchedInvoice(null);
+      setIsLoading(false);
+      return;
+    }
+    let active = true;
+    setIsLoading(true);
+    setLoadError(null);
+    salesApiService
+      .getSale(invoiceId)
+      .then((res) => {
+        if (!active) return;
+        if (res?.sale) {
+          setFetchedInvoice(mapApiSalesInvoice(res.sale));
+        } else {
+          setFetchedInvoice(null);
+        }
+      })
+      .catch((err: any) => {
+        if (!active) return;
+        setLoadError(err?.message || 'Failed to load invoice.');
+        setFetchedInvoice(null);
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [invoiceProp, invoiceId]);
+
+  const invoice = fetchedInvoice;
 
   const fallbackBranchLabel =
     currentBranchId === 'ALL'
       ? 'All Branches'
       : branches.find((b) => b.id === currentBranchId)?.name || currentBranchId;
 
+  if (isLoading) {
+    return (
+      <WorkflowPageLayout
+        title="Invoice Detail"
+        subtitle="Loading..."
+        branchLabel={fallbackBranchLabel}
+        isBranchLocked={!isSuperAdmin}
+        isAllBranches={currentBranchId === 'ALL'}
+        onBack={onClose}
+        testId="invoice-detail-page"
+      >
+        <div className="p-8 text-center bg-white rounded-xl border border-slate-200 text-xs text-slate-500">
+          Loading invoice from server...
+        </div>
+      </WorkflowPageLayout>
+    );
+  }
+
   if (!invoice) {
     return (
       <WorkflowPageLayout
         title="Invoice Detail"
-        subtitle="Record Not Found"
+        subtitle={loadError ? 'Error Loading Invoice' : 'Record Not Found'}
         branchLabel={fallbackBranchLabel}
         isBranchLocked={!isSuperAdmin}
         isAllBranches={currentBranchId === 'ALL'}
