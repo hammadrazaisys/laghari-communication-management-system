@@ -28,6 +28,10 @@ export const moneyServicesApiService = {
     apiRequest<{ success: boolean; transactions: any[] }>(
       `/money-services/transactions${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`
     ),
+  getTransaction: (id: string) =>
+    apiRequest<{ success: boolean; transaction: any }>(
+      `/money-services/transactions/${encodeURIComponent(id)}`
+    ),
   postTransaction: (data: any) =>
     apiRequest<{ success: boolean; transaction: any }>('/money-services/transactions', { method: 'POST', body: data }),
   reverseTransaction: (data: { transactionId: string; branchId: string; reason: string }) =>

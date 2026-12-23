@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   MoneyServiceTransactionType,
   MoneyServiceTransaction,
@@ -6,16 +6,16 @@ import {
   MoneyServiceDraft,
 } from '../../types/moneyService';
 import { calculateMoneyServiceTransaction, FeeRule } from '../../utils/financial';
-import { moneyServiceMockService } from '../../services/moneyService/moneyServiceMockService';
 import { moneyServiceDraftService } from '../../services/moneyService/moneyServiceDraftService';
-import { paymentAccountMockService, PaymentAccount } from '../../services/account/paymentAccountMockService';
-import { feeRuleMockService } from '../../services/fee/feeRuleMockService';
-import { shiftMockService, ShiftRecord } from '../../services/shift/shiftMockService';
-import { customerMockService } from '../../services/customer/customerMockService';
+import { moneyServicesApiService } from '../../services/moneyService/moneyServicesApiService';
+import { salesApiService } from '../../services/sales/salesApiService';
+import { accountApiService } from '../../services/account/accountApiService';
+import { mapApiPaymentAccount } from '../../services/api/domainMappers';
+import type { PaymentAccount } from '../../services/account/paymentAccountMockService';
+import type { ShiftRecord } from '../../services/shift/shiftMockService';
 import { Customer } from '../../types/sales';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
-import { CurrencyText } from '../ui/currency-text';
 import { WorkflowPageLayout } from '../layout/workflow-page-layout';
 import { Button } from '../ui/button';
 import {
@@ -58,26 +58,25 @@ export const MoneyServiceWorkflowModal: React.FC<MoneyServiceWorkflowModalProps>
   const { session } = useAuth();
   const { currentBranch, currentBranchId, branches, setCurrentBranch } = useBranch();
 
-  const userId = session?.user.id || 'USR-SL-001';
+  const userId = session?.user.id || '';
   const userName = session?.user.fullName || 'Counter Staff';
   const userRole = session?.user.role || 'SALES';
   const isSuperAdmin = userRole === 'SUPER_ADMIN';
   const branchId = isSuperAdmin
     ? currentBranchId || 'ALL'
-    : session?.assignedBranch || '';
+    : session?.assignedBranch || currentBranch?.id || '';
+  const scopeBranch = branchId && branchId !== 'ALL' ? branchId : undefined;
   const branchName =
     branchId === 'ALL'
       ? 'All Branches'
       : branches.find((b) => b.id === branchId)?.name || currentBranch?.name || branchId;
 
-  const [activeShift, setActiveShift] = useState<ShiftRecord | undefined>(() =>
-    shiftMockService.getActiveShiftForUser(userId)
-  );
-
-  const [branchAccounts, setBranchAccounts] = useState<PaymentAccount[]>(() =>
-    paymentAccountMockService.getAccounts(branchId)
-  );
-  const [customers] = useState<Customer[]>(() => customerMockService.getCustomers());
+  const [activeShift, setActiveShift] = useState<ShiftRecord | undefined>(undefined);
+  const [branchAccounts, setBranchAccounts] = useState<PaymentAccount[]>([]);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [apiFeeRules, setApiFeeRules] = useState<FeeRule[]>([]);
+  const [isLoadingContext, setIsLoadingContext] = useState<boolean>(true);
+  const [contextError, setContextError] = useState<string | null>(null);
 
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1); // 1: Details, 2: Fee & Settlement, 3: Pre-Post Review, 4: Success
   const [transactionType, setTransactionType] = useState<MoneyServiceTransactionType>(initialType);
@@ -104,6 +103,99 @@ export const MoneyServiceWorkflowModal: React.FC<MoneyServiceWorkflowModalProps>
   const [postedTransaction, setPostedTransaction] = useState<MoneyServiceTransaction | null>(null);
   const [idempotencyKey, setIdempotencyKey] = useState<string>(() => `IDEMP-${Date.now()}-${Math.random()}`);
 
+  const loadLiveContext = useCallback(async () => {
+    if (!userId) return;
+    setIsLoadingContext(true);
+    setContextError(null);
+    try {
+      const [shiftRes, accRes, custRes, feeRes] = await Promise.all([
+        salesApiService.getActiveShift(scopeBranch),
+        accountApiService.listAccounts(scopeBranch),
+        salesApiService.listCustomers(scopeBranch).catch(() => ({ customers: [] })),
+        moneyServicesApiService.listFeeRules({ branchId: scopeBranch }).catch(() => ({ feeRules: [] })),
+      ]);
+
+      const sh = shiftRes?.shift;
+      if (sh && sh.status === 'ACTIVE') {
+        const openingCash = Number(sh.openingCash || 0);
+        setActiveShift({
+          id: sh.id,
+          userId: sh.userId,
+          userName,
+          branchId: sh.branchId,
+          branchName,
+          counterId: sh.counterId || '',
+          counterName: sh.counterName || 'Counter',
+          startedAt: sh.openedAt || new Date().toISOString(),
+          openedAt: sh.openedAt || new Date().toISOString(),
+          status: sh.status,
+          openingBalances: { cash: openingCash, jazzCash: 0, easyPaisa: 0, loadWallet: 0, accounts: [] },
+          expectedBalances: { cash: openingCash, jazzCash: 0, easyPaisa: 0, loadWallet: 0, accounts: [] },
+        } as ShiftRecord);
+      } else {
+        setActiveShift(undefined);
+      }
+
+      const mappedAccounts: PaymentAccount[] = (accRes?.accounts || []).map((a: any) =>
+        mapApiPaymentAccount(a, branchName)
+      );
+      setBranchAccounts(mappedAccounts);
+
+      setCustomers(
+        (custRes?.customers || []).map((c: any) => ({
+          id: c.id,
+          name: c.name,
+          mobile: c.mobile || c.phone || '',
+          branchId: c.branchId || branchId,
+          status: c.status || 'ACTIVE',
+          createdAt: c.createdAt || new Date().toISOString(),
+          createdBy: c.createdById || c.createdBy || '',
+        })) as Customer[]
+      );
+
+      setApiFeeRules(
+        (feeRes?.feeRules || [])
+          .filter((r: any) => r.isActive !== false)
+          .map((r: any) => ({
+            id: r.id,
+            name: r.name || `${r.providerName || 'Default'} ${r.serviceType}`,
+            provider: r.providerName || r.provider?.name || 'ALL',
+            transactionType: r.serviceType,
+            chargeMethod: r.feeType === 'FIXED' ? 'FLAT' : r.feeType,
+            handlingMode: r.handlingMode || 'ADD_ON_TOP',
+            flatAmount: Number(r.flatAmount || 0),
+            percentageRate: Number(r.percentage || 0),
+            minFee: Number(r.minFee || 0),
+            maxFee: Number(r.maxFee || 0),
+            slabs: Array.isArray(r.slabs) ? r.slabs : [],
+            isActive: r.isActive !== false,
+            status: r.isActive === false ? 'INACTIVE' : 'ACTIVE',
+            branchId: r.branchId || 'ALL',
+          })) as unknown as FeeRule[]
+      );
+
+      if (initialDraft?.sourceAccountId) {
+        setSourceAccountId(initialDraft.sourceAccountId);
+      } else if (initialDraft?.provider) {
+        const provAcc = mappedAccounts.find(
+          (a) =>
+            a.status === 'ACTIVE' &&
+            a.provider.toLowerCase().includes(initialDraft.provider.toLowerCase()) &&
+            a.type !== 'PHYSICAL_CASH' &&
+            a.type !== 'LOAD_WALLET' &&
+            (userRole !== 'SALES' || (a.assignedUserIds || []).includes(userId))
+        );
+        if (provAcc) {
+          setSourceAccountId(provAcc.id);
+        }
+      }
+    } catch (err: any) {
+      setContextError(err?.message || 'Unable to load active shift and authorized accounts.');
+    } finally {
+      setIsLoadingContext(false);
+    }
+  }, [userId, userName, userRole, branchId, branchName, scopeBranch, initialDraft]);
+
   useEffect(() => {
     if (isOpen) {
       const type = initialDraft ? initialDraft.transactionType : initialType;
@@ -129,49 +221,36 @@ export const MoneyServiceWorkflowModal: React.FC<MoneyServiceWorkflowModalProps>
       setManualFeeInput(initialDraft?.feeAmount ? String(initialDraft.feeAmount) : '');
       setNotes(initialDraft?.notes || '');
       setIdempotencyKey(`IDEMP-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`);
-      setActiveShift(shiftMockService.getActiveShiftForUser(userId));
-      const accs = paymentAccountMockService.getAccounts(branchId);
-      setBranchAccounts(accs);
-
-      // Pre-select account if draft matched
-      if (initialDraft?.sourceAccountId) {
-        setSourceAccountId(initialDraft.sourceAccountId);
-      } else if (initialDraft?.provider) {
-        const provAcc = accs.find(
-          (a) =>
-            a.provider.toLowerCase().includes(initialDraft.provider.toLowerCase()) &&
-            a.type !== 'PHYSICAL_CASH' &&
-            a.type !== 'LOAD_WALLET'
-        );
-        if (provAcc) {
-          setSourceAccountId(provAcc.id);
-        }
-      }
+      loadLiveContext();
     }
-  }, [isOpen, initialType, initialDraft, userId, branchId]);
+  }, [isOpen, initialType, initialDraft, loadLiveContext]);
 
-  // Available digital wallets (never LOAD_WALLET or PHYSICAL_CASH) and cash till accounts
+  // Available digital wallets (never LOAD_WALLET or PHYSICAL_CASH; SALES strictly assigned only)
   const walletAccounts = useMemo(() => {
     return branchAccounts.filter(
-      (a) => a.type !== 'PHYSICAL_CASH' && a.type !== 'LOAD_WALLET' && a.status === 'ACTIVE'
+      (a) =>
+        a.type !== 'PHYSICAL_CASH' &&
+        a.type !== 'LOAD_WALLET' &&
+        a.status === 'ACTIVE' &&
+        (userRole !== 'SALES' || (a.assignedUserIds || []).includes(userId))
     );
-  }, [branchAccounts]);
+  }, [branchAccounts, userRole, userId]);
 
   const cashTillAccount = useMemo(() => {
-    return paymentAccountMockService.getAuthorizedPosAccounts(
-      session?.user.id || '',
-      session?.user.role,
-      branchId,
-      'CASH'
-    )[0];
-  }, [session?.user.id, session?.user.role, branchId, branchAccounts]);
+    return branchAccounts.find(
+      (a) =>
+        a.type === 'PHYSICAL_CASH' &&
+        a.status === 'ACTIVE' &&
+        (userRole !== 'SALES' || (a.assignedUserIds || []).includes(userId))
+    );
+  }, [branchAccounts, userRole, userId]);
 
   // Set default accounts if unset
   useEffect(() => {
-    if (walletAccounts.length > 0 && !sourceAccountId) {
+    if (walletAccounts.length > 0 && (!sourceAccountId || !walletAccounts.some((w) => w.id === sourceAccountId))) {
       setSourceAccountId(walletAccounts[0].id);
     }
-    if (cashTillAccount && !cashAccountId) {
+    if (cashTillAccount && (!cashAccountId || cashTillAccount.id !== cashAccountId)) {
       setCashAccountId(cashTillAccount.id);
     }
   }, [walletAccounts, cashTillAccount, sourceAccountId, cashAccountId]);
@@ -189,15 +268,19 @@ export const MoneyServiceWorkflowModal: React.FC<MoneyServiceWorkflowModalProps>
     return customers.find((c) => c.id === customerId);
   }, [customers, customerId]);
 
-  // Fee Rules available for this transaction type and provider
+  // Fee Rules available for this transaction type and provider (canonical PostgreSQL)
   const availableFeeRules: FeeRule[] = useMemo(() => {
     if (!selectedSourceAccount) return [];
-    return feeRuleMockService.getRulesForTransaction(
-      selectedSourceAccount.provider,
-      transactionType,
-      branchId
-    );
-  }, [selectedSourceAccount, transactionType, branchId]);
+    const targetType = transactionType === 'SERVICE_TRANSFER' ? 'OTHER_SERVICE' : transactionType;
+    const prov = selectedSourceAccount.provider.toLowerCase();
+    return apiFeeRules.filter((r) => {
+      const ruleType = String((r as any).transactionType || '');
+      const matchesType = !ruleType || ruleType === targetType;
+      const ruleProv = String((r as any).provider || 'ALL').toLowerCase();
+      const matchesProv = ruleProv === 'all' || ruleProv.includes(prov) || prov.includes(ruleProv);
+      return matchesType && matchesProv;
+    });
+  }, [apiFeeRules, selectedSourceAccount, transactionType]);
 
   // Auto-select fee rule if available
   useEffect(() => {
@@ -282,18 +365,6 @@ export const MoneyServiceWorkflowModal: React.FC<MoneyServiceWorkflowModalProps>
       return;
     }
 
-    // Check duplicate reference before proceeding
-    const duplicate = moneyServiceMockService.getTransactionByReference(
-      selectedSourceAccount.provider,
-      officialReference.trim()
-    );
-    if (duplicate) {
-      setFormError(
-        `This reference (${officialReference.trim()}) already exists for ${selectedSourceAccount.provider} in transaction #${duplicate.transactionNo}.`
-      );
-      return;
-    }
-
     setStep(2);
   };
 
@@ -337,8 +408,8 @@ export const MoneyServiceWorkflowModal: React.FC<MoneyServiceWorkflowModalProps>
     setStep(3);
   };
 
-  // STEP 3 EXECUTE ATOMIC POSTING
-  const handleConfirmAndPost = () => {
+  // STEP 3 EXECUTE ATOMIC POSTING (PostgreSQL backend)
+  const handleConfirmAndPost = async () => {
     if (isSubmitting) return; // Prevent double submit
     setFormError(null);
     setIsSubmitting(true);
@@ -349,53 +420,62 @@ export const MoneyServiceWorkflowModal: React.FC<MoneyServiceWorkflowModalProps>
       return;
     }
 
-    const postParams = {
-      transactionType,
-      providerId: selectedSourceAccount.id,
-      providerName: selectedSourceAccount.provider,
-      sourceAccountId: selectedSourceAccount.id,
-      destinationAccountId: selectedDestinationAccount?.id,
-      cashAccountId: cashTillAccount?.id,
-      customerId: selectedCustomer?.id,
-      customerName: selectedCustomer?.name,
-      serviceAmount: calcResult.serviceAmount,
-      paidAmount: isCashOut ? 0 : resolvedPaidAmount,
-      customerMobile: customerMobile.trim() || selectedCustomer?.mobile || '',
-      destinationReference: destinationReference.trim(),
-      senderReference: senderReference.trim(),
-      officialReference: officialReference.trim(),
-      feeRuleId: selectedFeeRule?.id,
-      manualFeeOverride: numManualFee,
-      notes,
-      branchId,
-      branchName,
-      counterId: activeShift.counterId,
-      counterName: activeShift.counterName,
-      shiftId: activeShift.id,
-      userId,
-      userName,
-      userRole,
-      idempotencyKey,
-      direction: isAccountToAccount ? ('ACCOUNT_TO_ACCOUNT' as const) : direction,
-      scanId: initialDraft?.scanId,
-    };
+    const backendServiceType =
+      transactionType === 'SERVICE_TRANSFER' ? 'OTHER_SERVICE' : transactionType;
+    const backendDirection = isCashOut ? 'INBOUND' : 'OUTBOUND';
 
-    const result = moneyServiceMockService.postTransaction(postParams);
-    setIsSubmitting(false);
+    try {
+      const res = await moneyServicesApiService.postTransaction({
+        branchId: activeShift.branchId || branchId,
+        shiftId: activeShift.id,
+        draftId: initialDraft?.id || undefined,
+        source: initialDraft?.source === 'AI_RECEIPT' ? 'AI_RECEIPT' : 'MANUAL',
+        providerName: selectedSourceAccount.provider,
+        serviceType: backendServiceType,
+        direction: backendDirection,
+        principalAmount: calcResult.serviceAmount,
+        serviceChargeOverride: calcResult.feeAmount,
+        cashAccountId: cashTillAccount?.id,
+        digitalAccountId: selectedSourceAccount.id,
+        senderPhone: senderReference.trim() || customerMobile.trim() || undefined,
+        recipientPhone: destinationReference.trim() || customerMobile.trim() || undefined,
+        providerRef: officialReference.trim(),
+        idempotencyKey,
+        notes: notes.trim() || undefined,
+      });
 
-    if (!result.success || !result.transaction) {
-      setFormError(result.error || 'Failed to post transaction.');
-      return;
-    }
+      const posted = res?.transaction;
+      if (!posted) {
+        setFormError('Transaction response missing from server.');
+        setIsSubmitting(false);
+        return;
+      }
 
-    if (initialDraft?.id) {
-      moneyServiceDraftService.markDraftPosted(initialDraft.id);
-    }
+      if (initialDraft?.id) {
+        moneyServiceDraftService.markDraftPosted(initialDraft.id);
+      }
 
-    setPostedTransaction(result.transaction);
-    setStep(4);
-    if (onSuccess) {
-      onSuccess(result.transaction);
+      const mappedTxn: MoneyServiceTransaction = {
+        id: posted.id,
+        transactionNo: posted.txnNo || posted.id,
+        transactionType,
+        providerName: posted.providerName || selectedSourceAccount.provider,
+        serviceAmount: Number(posted.principalAmount ?? calcResult.serviceAmount),
+        feeAmount: Number(posted.serviceCharge ?? calcResult.feeAmount),
+        officialReference: posted.providerRef || officialReference.trim(),
+        shiftId: posted.shiftId || activeShift.id,
+        userName,
+      } as MoneyServiceTransaction;
+
+      setPostedTransaction(mappedTxn);
+      setStep(4);
+      if (onSuccess) {
+        onSuccess(mappedTxn);
+      }
+    } catch (err: any) {
+      setFormError(err?.message || 'Failed to post transaction.');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -427,7 +507,7 @@ export const MoneyServiceWorkflowModal: React.FC<MoneyServiceWorkflowModalProps>
           <Button
             type="submit"
             form="step-1-form"
-            disabled={!isShiftActive || branchId === 'ALL'}
+            disabled={isLoadingContext || !isShiftActive || branchId === 'ALL' || walletAccounts.length === 0}
             className="flex-[1.6] h-10 text-xs font-semibold shadow-xs flex items-center justify-center gap-1.5"
           >
             <span>Continue to Fee</span>
@@ -552,8 +632,31 @@ export const MoneyServiceWorkflowModal: React.FC<MoneyServiceWorkflowModalProps>
             AI Verified Draft
           </div>
         )}
-          {/* Shift Warning Banner if not active */}
-          {!isShiftActive && step !== 4 && (
+          {/* Context Loading / Error / Shift Warning */}
+          {isLoadingContext && step !== 4 && (
+            <div className="p-3.5 rounded-xl bg-white border border-slate-200 text-xs text-slate-500 text-center">
+              Loading active shift and authorized wallets from PostgreSQL...
+            </div>
+          )}
+
+          {!isLoadingContext && contextError && step !== 4 && (
+            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 space-y-1.5 text-xs text-rose-800">
+              <div className="flex items-center gap-2 font-semibold">
+                <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" />
+                <span>Unable to verify shift or wallets</span>
+              </div>
+              <p className="text-[11px]">{contextError}</p>
+              <button
+                type="button"
+                onClick={loadLiveContext}
+                className="text-[11px] font-semibold underline cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
+          {!isLoadingContext && !contextError && !isShiftActive && step !== 4 && (
             <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 space-y-2 text-xs">
               <div className="flex items-center gap-2 font-semibold text-amber-900">
                 <AlertCircle className="h-4 w-4 text-amber-600 shrink-0" />
@@ -642,7 +745,13 @@ export const MoneyServiceWorkflowModal: React.FC<MoneyServiceWorkflowModalProps>
                   <span className="text-red-500">*</span>
                 </label>
                 <div className="space-y-1.5">
-                  {walletAccounts.map((acc) => {
+                  {!isLoadingContext && walletAccounts.length === 0 ? (
+                    <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                      No active digital wallet is assigned to your account in this branch. Ask
+                      Branch Admin to assign a JazzCash, Easypaisa, or Bank wallet.
+                    </div>
+                  ) : (
+                    walletAccounts.map((acc) => {
                     const isSelected = acc.id === sourceAccountId;
                     return (
                       <div
@@ -672,7 +781,8 @@ export const MoneyServiceWorkflowModal: React.FC<MoneyServiceWorkflowModalProps>
                         </div>
                       </div>
                     );
-                  })}
+                  })
+                  )}
                 </div>
               </div>
 

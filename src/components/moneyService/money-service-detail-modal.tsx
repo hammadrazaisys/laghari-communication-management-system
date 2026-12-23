@@ -1,46 +1,98 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   MoneyServiceTransaction,
-  ReversalReasonCode,
 } from '../../types/moneyService';
-import { moneyServiceMockService } from '../../services/moneyService/moneyServiceMockService';
-import { StatusBadge } from '../ui/status-badge';
+import { moneyServicesApiService } from '../../services/moneyService/moneyServicesApiService';
 import { CurrencyText } from '../ui/currency-text';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
 import { WorkflowPageLayout } from '../layout/workflow-page-layout';
 import { Button } from '../ui/button';
 import {
-  X,
   Send,
   ArrowDownLeft,
   ArrowRightLeft,
-  Building2,
-  Clock,
-  User,
-  Layers,
   Banknote,
   Wallet,
-  ShieldCheck,
   AlertCircle,
   CheckCircle2,
   Receipt,
   RotateCcw,
-  Sparkles,
-  Info,
   ScanLine,
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
 
 export interface MoneyServiceDetailModalProps {
   transaction: MoneyServiceTransaction | null;
+  transactionId?: string;
   isOpen?: boolean;
   onClose: () => void;
   canRequestReversal?: boolean;
 }
 
+function mapApiTxnToDetail(t: any): MoneyServiceTransaction {
+  const principal = Number(t.principalAmount ?? t.serviceAmount ?? 0);
+  const fee = Number(t.serviceCharge ?? t.feeAmount ?? 0);
+  const serviceType = String(t.serviceType || t.transactionType || 'OTHER_SERVICE');
+  const isCashOut = serviceType === 'CASH_OUT' || t.direction === 'INBOUND';
+  const customerPays = isCashOut ? 0 : principal + fee;
+  const customerReceives = isCashOut ? Math.max(0, principal - fee) : 0;
+  const cashEffect = isCashOut ? -Math.max(0, principal - fee) : principal + fee;
+  const walletEffect = isCashOut ? principal : -principal;
+  const createdAt = t.createdAt || new Date().toISOString();
+  const formattedDate = new Date(createdAt).toLocaleString('en-PK', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  return {
+    id: t.id,
+    transactionNo: t.txnNo || t.transactionNo || t.id,
+    transactionType: serviceType as MoneyServiceTransaction['transactionType'],
+    direction: t.direction || (isCashOut ? 'INBOUND' : 'OUTBOUND'),
+    providerName: t.providerName || 'Provider',
+    serviceAmount: principal,
+    feeAmount: fee,
+    feeIncome: fee,
+    customerPays,
+    customerReceives,
+    cashEffect,
+    walletEffect,
+    cashAccountId: t.cashAccountId || '',
+    cashAccountName: t.cashAccountName || 'Physical Cash Till',
+    sourceAccountId: t.digitalAccountId || '',
+    sourceAccountName: t.digitalAccountName || t.providerName || 'Digital Wallet',
+    officialReference: t.providerRef || t.officialReference || '—',
+    customerMobile: t.senderPhone || t.recipientPhone || t.customerMobile || '',
+    destinationReference: t.recipientPhone || t.destinationReference || '',
+    senderReference: t.senderPhone || t.senderReference || '',
+    branchId: t.branchId,
+    branchName: t.branchName || t.branchId,
+    shiftId: t.shiftNo || t.shiftId || '—',
+    counterName: t.counterName || 'Counter',
+    userId: t.userId,
+    userName: t.userName || t.userId || 'Staff',
+    userRole: t.userRole || 'SALES',
+    postedAt: formattedDate,
+    status: t.status || 'POSTED',
+    reversalStatus: t.reversal ? t.reversal.status : 'NONE',
+    reversalReason: t.reversal?.reason,
+    reversalTransactionId: t.reversal?.id,
+    reversedAt: t.reversal?.approvedAt
+      ? new Date(t.reversal.approvedAt).toLocaleString('en-PK')
+      : undefined,
+    notes: t.notes || undefined,
+    scanId: t.source === 'AI_RECEIPT' ? t.draftId || 'AI_RECEIPT' : undefined,
+    feeSnapshot: { feeRuleName: 'Applied Charge' },
+  } as unknown as MoneyServiceTransaction;
+}
+
 export const MoneyServiceDetailModal: React.FC<MoneyServiceDetailModalProps> = ({
-  transaction,
+  transaction: initialTransaction,
+  transactionId,
   isOpen = true,
   onClose,
   canRequestReversal = true,
@@ -48,14 +100,61 @@ export const MoneyServiceDetailModal: React.FC<MoneyServiceDetailModalProps> = (
   const { session } = useAuth();
   const { currentBranchId, branches } = useBranch();
   const isSuperAdmin = session?.user.role === 'SUPER_ADMIN';
+  const canReverse = session?.user.role === 'SUPER_ADMIN' || session?.user.role === 'ADMIN';
+
+  const [fetchedTransaction, setFetchedTransaction] = useState<MoneyServiceTransaction | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [isNotFound, setIsNotFound] = useState(false);
+
   const [showReversalForm, setShowReversalForm] = useState(false);
-  const [reasonCode, setReasonCode] = useState<ReversalReasonCode>('WRONG_NUMBER');
   const [reasonDescription, setReasonDescription] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
 
+  const loadTransaction = useCallback(async (id: string) => {
+    setIsLoading(true);
+    setLoadError(null);
+    setIsNotFound(false);
+    try {
+      const res = await moneyServicesApiService.getTransaction(id);
+      if (res?.transaction) {
+        setFetchedTransaction(mapApiTxnToDetail(res.transaction));
+      } else {
+        setFetchedTransaction(null);
+        setIsNotFound(true);
+      }
+    } catch (err: any) {
+      setFetchedTransaction(null);
+      const status = err?.status ?? err?.statusCode;
+      if (status === 404) {
+        setIsNotFound(true);
+      } else {
+        setLoadError(err?.message || 'Unable to load money service transaction from server.');
+      }
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (initialTransaction && (!transactionId || initialTransaction.id === transactionId)) {
+      setFetchedTransaction(null);
+      setIsLoading(false);
+      setLoadError(null);
+      setIsNotFound(false);
+      return;
+    }
+    if (transactionId) {
+      loadTransaction(transactionId);
+    }
+  }, [isOpen, transactionId, initialTransaction, loadTransaction]);
+
   if (!isOpen) return null;
+
+  const transaction = initialTransaction || fetchedTransaction;
 
   const branchLabel = transaction
     ? branches.find((b) => b.id === transaction.branchId)?.name || transaction.branchName || transaction.branchId
@@ -63,7 +162,54 @@ export const MoneyServiceDetailModal: React.FC<MoneyServiceDetailModalProps> = (
       ? 'All Branches'
       : branches.find((b) => b.id === currentBranchId)?.name || currentBranchId;
 
-  if (!transaction) {
+  if (isLoading) {
+    return (
+      <WorkflowPageLayout
+        title="Money Service Detail"
+        subtitle="Loading transaction..."
+        branchLabel={branchLabel}
+        isBranchLocked={!isSuperAdmin}
+        isAllBranches={currentBranchId === 'ALL'}
+        onBack={onClose}
+        testId="money-service-detail-page"
+      >
+        <div className="p-8 text-center bg-white rounded-xl border border-slate-200 text-xs text-slate-500">
+          Loading transaction details from PostgreSQL...
+        </div>
+      </WorkflowPageLayout>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <WorkflowPageLayout
+        title="Money Service Detail"
+        subtitle="Error Loading Transaction"
+        branchLabel={branchLabel}
+        isBranchLocked={!isSuperAdmin}
+        isAllBranches={currentBranchId === 'ALL'}
+        onBack={onClose}
+        testId="money-service-detail-page"
+      >
+        <div className="p-6 text-center bg-rose-50 rounded-xl border border-rose-200 space-y-3">
+          <AlertCircle className="h-8 w-8 mx-auto text-rose-500" />
+          <p className="text-xs font-semibold text-rose-800">{loadError}</p>
+          <div className="flex items-center justify-center gap-2">
+            {transactionId && (
+              <Button size="sm" variant="outline" onClick={() => loadTransaction(transactionId)}>
+                Retry
+              </Button>
+            )}
+            <Button size="sm" variant="outline" onClick={onClose}>
+              Back
+            </Button>
+          </div>
+        </div>
+      </WorkflowPageLayout>
+    );
+  }
+
+  if (!transaction || isNotFound) {
     return (
       <WorkflowPageLayout
         title="Money Service Detail"
@@ -85,55 +231,37 @@ export const MoneyServiceDetailModal: React.FC<MoneyServiceDetailModalProps> = (
     );
   }
 
-  const getTransactionTypeIcon = () => {
-    switch (transaction.transactionType) {
-      case 'SEND_MONEY':
-        return <Send className="h-5 w-5 text-slate-600" />;
-      case 'CASH_OUT':
-        return <ArrowDownLeft className="h-5 w-5 text-emerald-600" />;
-      default:
-        return <ArrowRightLeft className="h-5 w-5 text-slate-600" />;
-    }
-  };
-
   const handleOpenReversal = () => {
     setShowReversalForm(true);
-    setReasonCode('WRONG_NUMBER');
     setReasonDescription('');
     setErrorMsg(null);
     setSuccessNotice(null);
   };
 
-  const handleSubmitReversal = (e: React.FormEvent) => {
+  const handleSubmitReversal = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!reasonDescription.trim()) {
-      setErrorMsg('Please enter a detailed explanation for this reversal request.');
+    const reason = reasonDescription.trim();
+    if (reason.length < 3) {
+      setErrorMsg('Please enter a detailed explanation (at least 3 characters).');
       return;
     }
 
     setSubmitting(true);
     setErrorMsg(null);
-
-    const userId = session?.user.id || 'USR-SL-001';
-    const userName = session?.user.fullName || 'Counter Staff';
-
-    const res = moneyServiceMockService.requestReversal({
-      transactionId: transaction.id,
-      reasonCode,
-      reasonDescription: reasonDescription.trim(),
-      userId,
-      userName,
-    });
-
-    setSubmitting(false);
-
-    if (!res.success) {
-      setErrorMsg(res.error || 'Failed to submit reversal request.');
-      return;
+    try {
+      await moneyServicesApiService.reverseTransaction({
+        transactionId: transaction.id,
+        branchId: transaction.branchId,
+        reason,
+      });
+      setSuccessNotice('Transaction reversed atomically with paired ledger entries.');
+      setShowReversalForm(false);
+      await loadTransaction(transaction.id);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to reverse transaction.');
+    } finally {
+      setSubmitting(false);
     }
-
-    setSuccessNotice('Reversal request submitted. Awaiting manager approval.');
-    setShowReversalForm(false);
   };
 
   return (
@@ -149,6 +277,7 @@ export const MoneyServiceDetailModal: React.FC<MoneyServiceDetailModalProps> = (
           {transaction.status === 'POSTED' &&
           transaction.reversalStatus === 'NONE' &&
           canRequestReversal &&
+          canReverse &&
           !showReversalForm ? (
             <Button
               type="button"
@@ -157,7 +286,7 @@ export const MoneyServiceDetailModal: React.FC<MoneyServiceDetailModalProps> = (
               className="flex-1 h-10 text-xs font-semibold border-rose-200 text-rose-700 hover:bg-rose-50 flex items-center justify-center gap-1.5"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              <span>Request Reversal</span>
+              <span>Reverse Transaction</span>
             </Button>
           ) : null}
           <Button
@@ -370,30 +499,13 @@ export const MoneyServiceDetailModal: React.FC<MoneyServiceDetailModalProps> = (
 
               <div>
                 <label className="text-[11px] font-semibold text-amber-900 block mb-1">
-                  Reason Code <span className="text-red-500">*</span>
-                </label>
-                <select
-                  value={reasonCode}
-                  onChange={(e) => setReasonCode(e.target.value as ReversalReasonCode)}
-                  className="w-full h-10 px-3 rounded-lg border border-amber-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-amber-500"
-                >
-                  <option value="WRONG_NUMBER">Wrong Mobile / Account Number</option>
-                  <option value="INCORRECT_AMOUNT">Incorrect Amount Charged</option>
-                  <option value="CUSTOMER_CANCELLED">Customer Cancelled at Counter</option>
-                  <option value="DUPLICATE_ENTRY">Accidental Duplicate Entry</option>
-                  <option value="FRAUD_SUSPECT">Suspected Fraudulent Attempt</option>
-                  <option value="OTHER">Other Operational Discrepancy</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="text-[11px] font-semibold text-amber-900 block mb-1">
                   Detailed Explanation <span className="text-red-500">*</span>
                 </label>
                 <textarea
                   required
+                  minLength={3}
                   rows={2}
-                  placeholder="Provide specific reason for supervisor verification..."
+                  placeholder="Provide specific reason for reversal..."
                   value={reasonDescription}
                   onChange={(e) => setReasonDescription(e.target.value)}
                   className="w-full p-2.5 rounded-lg border border-amber-300 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-amber-500"
@@ -406,7 +518,7 @@ export const MoneyServiceDetailModal: React.FC<MoneyServiceDetailModalProps> = (
                 className="w-full h-10 rounded-xl bg-amber-600 hover:bg-amber-700 active:scale-98 text-white font-semibold text-xs shadow-xs transition-all cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                <span>{submitting ? 'Submitting...' : 'Submit Reversal Request'}</span>
+                <span>{submitting ? 'Reversing...' : 'Confirm Reversal'}</span>
               </button>
             </form>
           )}

@@ -44,6 +44,7 @@ moneyServiceRouter.patch('/fee-rules/:id', validateParams(idParamSchema), valida
 // Drafts, Transactions & Reversals
 moneyServiceRouter.post('/drafts', validateBody(createDraftSchema), moneyServiceController.createDraft);
 moneyServiceRouter.get('/transactions', validateQuery(moneyServiceQuerySchema), moneyServiceController.listTransactions);
+moneyServiceRouter.get('/transactions/:id', validateParams(idParamSchema), moneyServiceController.getTransaction);
 moneyServiceRouter.post('/transactions', validateBody(postMoneyServiceSchema), moneyServiceController.postTransaction);
 moneyServiceRouter.post('/reversals', validateBody(reverseMoneyServiceSchema), moneyServiceController.reverseTransaction);
 

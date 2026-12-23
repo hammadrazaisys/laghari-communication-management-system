@@ -485,6 +485,7 @@ export const AppRouter: React.FC = () => {
                     content = (
                         <InvoiceDetailPage
                             invoice={salesMockService.getInvoiceById(invId) || null}
+                            invoiceId={invId}
                             onClose={() => navigateSales(backTarget)}
                             onInitiateReturn={(inv) => navigateSales(`void?invoiceId=${encodeURIComponent(inv.id)}`)}
                         />
@@ -507,13 +508,14 @@ export const AppRouter: React.FC = () => {
                 case 'money-services-detail': {
                     const txnId = decodeURIComponent(hashParts[3] || '');
                     const fromNotifications = queryParams.get('from') === 'notifications';
-                    const backTarget = fromNotifications ? 'notifications' : 'history';
+                    const backTarget = fromNotifications ? 'notifications' : 'pos:money';
                     content = (
                         <MoneyServiceDetailPage
                             isOpen={true}
-                            transaction={moneyServiceMockService.getTransactionById(txnId) || null}
+                            transaction={null}
+                            transactionId={txnId}
                             onClose={() => navigateSales(backTarget)}
-                            canRequestReversal={true}
+                            canRequestReversal={false}
                         />
                     );
                     break;
@@ -627,6 +629,7 @@ export const AppRouter: React.FC = () => {
                     managementContent = (
                         <InvoiceDetailPage
                             invoice={salesMockService.getInvoiceById(invId) || null}
+                            invoiceId={invId}
                             onClose={() => navigateManagement(backTarget)}
                             onInitiateReturn={(inv) =>
                                 navigateManagement(`sales/void?invoiceId=${encodeURIComponent(inv.id)}`)
@@ -719,9 +722,10 @@ export const AppRouter: React.FC = () => {
                     managementContent = (
                         <MoneyServiceDetailPage
                             isOpen={true}
-                            transaction={moneyServiceMockService.getTransactionById(txnId) || null}
+                            transaction={null}
+                            transactionId={txnId}
                             onClose={() => navigateManagement(backTarget)}
-                            canRequestReversal={userRole === 'SUPER_ADMIN'}
+                            canRequestReversal={userRole === 'SUPER_ADMIN' || userRole === 'ADMIN'}
                         />
                     );
                 } else {

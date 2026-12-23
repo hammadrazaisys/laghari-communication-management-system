@@ -113,14 +113,17 @@ export const SalesHomeScreen: React.FC<SalesHomeScreenProps> = ({ onNavigateTab 
           setRecentMoneyTxns(
             msRes.transactions.slice(0, 20).map((t: any) => ({
               id: t.id,
-              referenceNo: t.txnNo || t.id,
-              type: t.serviceType,
-              direction: t.direction,
-              providerName: t.providerName,
-              principalAmount: Number(t.principalAmount || 0),
-              serviceFee: Number(t.serviceCharge || 0),
+              transactionNo: t.txnNo || t.transactionNo || t.id,
+              transactionType: String(t.serviceType || t.transactionType || 'OTHER_SERVICE'),
+              direction: t.direction || 'OUTBOUND',
+              providerName: t.providerName || 'Provider',
+              serviceAmount: Number(t.principalAmount ?? t.serviceAmount ?? 0),
+              feeAmount: Number(t.serviceCharge ?? t.feeAmount ?? 0),
+              customerMobile: t.recipientPhone || t.senderPhone || t.customerMobile || '',
+              officialReference: t.providerRef || t.officialReference || t.txnNo || '—',
               status: t.status || 'POSTED',
               createdAt: t.createdAt || new Date().toISOString(),
+              postedAt: t.createdAt || new Date().toISOString(),
             })) as any
           );
         }
@@ -268,10 +271,10 @@ export const SalesHomeScreen: React.FC<SalesHomeScreenProps> = ({ onNavigateTab 
     const moneyItems = recentMoneyTxns.map((txn) => ({
       id: `money-${txn.id}`,
       type: 'MONEY_SERVICE' as const,
-      typeLabel: txn.transactionType.replace('_', ' '),
-      reference: txn.transactionNo,
-      party: `${txn.providerName} · ${txn.customerMobile}`,
-      amount: txn.serviceAmount,
+      typeLabel: String(txn.transactionType || 'MONEY_SERVICE').replace(/_/g, ' '),
+      reference: txn.transactionNo || txn.id,
+      party: `${txn.providerName || 'Provider'}${txn.customerMobile ? ` · ${txn.customerMobile}` : ''}`,
+      amount: Number(txn.serviceAmount || 0),
       status: txn.status,
       timestamp: txn.createdAt || txn.postedAt,
     }));

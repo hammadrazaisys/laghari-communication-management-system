@@ -320,6 +320,22 @@ export const moneyServiceEngine = {
         }
       }
 
+      if (auth.role === 'SALES') {
+        const checkIds = [data.cashAccountId, data.digitalAccountId].filter(Boolean) as string[];
+        for (const accId of checkIds) {
+          const acc = await tx.paymentAccount.findUnique({
+            where: { id: accId },
+            select: { id: true, name: true, branchId: true, status: true, assignedUserIds: true },
+          });
+          if (!acc || acc.status !== 'ACTIVE' || acc.branchId !== branchId) {
+            throw new AppError(404, 'Selected payment account is invalid, inactive, or outside this branch.', 'ACCOUNT_NOT_FOUND');
+          }
+          if (!acc.assignedUserIds.includes(auth.userId)) {
+            throw new AppError(403, `You are not authorized to use account ${acc.name}.`, 'UNAUTHORIZED_ACCOUNT');
+          }
+        }
+      }
+
       if (data.serviceType === 'SEND_MONEY') {
         if (!data.cashAccountId || !data.digitalAccountId) {
           throw new AppError(400, 'Both cashAccountId and digitalAccountId are required for SEND_MONEY.', 'MISSING_ACCOUNTS');
@@ -561,6 +577,71 @@ export const moneyServiceEngine = {
 
       return reversal;
     });
+  },
+
+  async getTransactionById(auth: AuthContext, id: string) {
+    const txn = await prisma.moneyServiceTransaction.findUnique({
+      where: { id },
+      include: { reversal: true },
+    });
+    if (!txn) {
+      throw new AppError(404, 'Money service transaction not found.', 'TXN_NOT_FOUND');
+    }
+    if (auth.role !== 'SUPER_ADMIN') {
+      if (!auth.assignedBranchId || txn.branchId !== auth.assignedBranchId) {
+        throw new AppError(403, 'Cross-branch transaction access is forbidden.', 'CROSS_BRANCH_FORBIDDEN');
+      }
+    }
+
+    const accountIds = [txn.cashAccountId, txn.digitalAccountId].filter(Boolean) as string[];
+    const [branch, shift, user, accounts, ledgerEntries] = await Promise.all([
+      prisma.branch.findUnique({
+        where: { id: txn.branchId },
+        select: { id: true, name: true, code: true },
+      }),
+      txn.shiftId
+        ? prisma.shift.findUnique({
+            where: { id: txn.shiftId },
+            select: { id: true, shiftNo: true, counterName: true, status: true },
+          })
+        : Promise.resolve(null),
+      prisma.user.findUnique({
+        where: { id: txn.userId },
+        select: { id: true, fullName: true, role: true },
+      }),
+      accountIds.length
+        ? prisma.paymentAccount.findMany({
+            where: { id: { in: accountIds } },
+            select: { id: true, name: true, accountNumber: true, type: true },
+          })
+        : Promise.resolve([]),
+      prisma.accountLedgerEntry.findMany({
+        where: {
+          sourceId: { in: [txn.txnNo, `REV-${txn.txnNo}`] },
+          sourceModule: { in: ['MONEY_SERVICE', 'MONEY_SERVICE_REVERSAL'] },
+        },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      }),
+    ]);
+
+    const accMap = new Map(accounts.map((a) => [a.id, a]));
+    const cashAcc = txn.cashAccountId ? accMap.get(txn.cashAccountId) : null;
+    const digitalAcc = txn.digitalAccountId ? accMap.get(txn.digitalAccountId) : null;
+
+    return {
+      ...txn,
+      branchName: branch?.name ?? null,
+      branchCode: branch?.code ?? null,
+      shiftNo: shift?.shiftNo ?? null,
+      counterName: shift?.counterName ?? null,
+      userName: user?.fullName ?? null,
+      userRole: user?.role ?? null,
+      cashAccountName: cashAcc?.name ?? null,
+      cashAccountNumber: cashAcc?.accountNumber ?? null,
+      digitalAccountName: digitalAcc?.name ?? null,
+      digitalAccountNumber: digitalAcc?.accountNumber ?? null,
+      ledgerEntries,
+    };
   },
 
   async listTransactions(auth: AuthContext, branchId?: string) {

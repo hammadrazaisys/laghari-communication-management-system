@@ -119,22 +119,36 @@ export const SalesMoneyScreen: React.FC<SalesMoneyScreenProps> = ({
         }
         if (txnRes?.transactions) {
           setTransactions(
-            txnRes.transactions.map((t: any) => ({
-              id: t.id,
-              referenceNo: t.txnNo || t.id,
-              type: t.serviceType,
-              direction: t.direction,
-              providerName: t.providerName,
-              principalAmount: Number(t.principalAmount || 0),
-              serviceFee: Number(t.serviceCharge || 0),
-              commission: Number(t.commission || 0),
-              netAmount: Number(t.principalAmount || 0) + Number(t.serviceCharge || 0),
-              branchId: t.branchId,
-              shiftId: t.shiftId || undefined,
-              userId: t.userId,
-              status: t.status || 'POSTED',
-              createdAt: t.createdAt || new Date().toISOString(),
-            })) as any
+            txnRes.transactions.map((t: any) => {
+              const principal = Number(t.principalAmount ?? t.serviceAmount ?? 0);
+              const fee = Number(t.serviceCharge ?? t.feeAmount ?? 0);
+              const serviceType = String(t.serviceType || t.transactionType || 'OTHER_SERVICE');
+              const createdAt = t.createdAt || new Date().toISOString();
+              const formattedTime = new Date(createdAt).toLocaleString('en-PK', {
+                day: '2-digit',
+                month: 'short',
+                hour: '2-digit',
+                minute: '2-digit',
+              });
+              return {
+                id: t.id,
+                transactionNo: t.txnNo || t.transactionNo || t.id,
+                transactionType: serviceType,
+                direction: t.direction || 'OUTBOUND',
+                providerName: t.providerName || 'Provider',
+                serviceAmount: principal,
+                feeAmount: fee,
+                commission: Number(t.commission || 0),
+                officialReference: t.providerRef || t.officialReference || t.txnNo || '—',
+                customerMobile: t.recipientPhone || t.senderPhone || t.customerMobile || '',
+                branchId: t.branchId,
+                shiftId: t.shiftId || undefined,
+                userId: t.userId,
+                status: t.status || 'POSTED',
+                postedAt: formattedTime,
+                createdAt,
+              };
+            }) as any
           );
         }
       })
@@ -159,10 +173,10 @@ export const SalesMoneyScreen: React.FC<SalesMoneyScreenProps> = ({
     if (!searchQuery.trim()) return true;
     const q = searchQuery.toLowerCase();
     return (
-      t.transactionNo.toLowerCase().includes(q) ||
-      t.officialReference.toLowerCase().includes(q) ||
-      t.customerMobile.includes(q) ||
-      t.providerName.toLowerCase().includes(q)
+      String(t.transactionNo || '').toLowerCase().includes(q) ||
+      String(t.officialReference || '').toLowerCase().includes(q) ||
+      String(t.customerMobile || '').includes(q) ||
+      String(t.providerName || '').toLowerCase().includes(q)
     );
   });
 
@@ -460,17 +474,17 @@ export const SalesMoneyScreen: React.FC<SalesMoneyScreenProps> = ({
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       <span className="text-xs font-semibold text-slate-900 truncate">
-                        {txn.transactionType.replace('_', ' ')}
+                        {String(txn.transactionType || 'SERVICE').replace(/_/g, ' ')}
                       </span>
                       <span className="text-[10px] text-slate-400">·</span>
                       <span className="text-[10px] font-semibold text-slate-500 truncate">
-                        {txn.providerName}
+                        {txn.providerName || 'Provider'}
                       </span>
                     </div>
                     <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-slate-400 font-mono">
-                      <span>REF: {txn.officialReference}</span>
+                      <span>REF: {txn.officialReference || '—'}</span>
                       <span>·</span>
-                      <span>{txn.postedAt}</span>
+                      <span>{txn.postedAt || ''}</span>
                     </div>
                   </div>
                 </div>
@@ -478,10 +492,10 @@ export const SalesMoneyScreen: React.FC<SalesMoneyScreenProps> = ({
                 <div className="text-right shrink-0 flex items-center gap-2">
                   <div>
                     <span className="text-xs font-semibold text-slate-900 block">
-                      Rs {txn.serviceAmount.toLocaleString()}
+                      Rs {Number(txn.serviceAmount || 0).toLocaleString()}
                     </span>
                     <span className="text-[10px] font-semibold text-emerald-600 block">
-                      Fee Rs {txn.feeAmount.toLocaleString()}
+                      Fee Rs {Number(txn.feeAmount || 0).toLocaleString()}
                     </span>
                   </div>
                   <ChevronRight className="h-4 w-4 text-slate-300" />

@@ -84,6 +84,15 @@ export const moneyServiceController = {
     }
   },
 
+  async getTransaction(req: Request, res: Response, next: NextFunction) {
+    try {
+      const transaction = await moneyServiceEngine.getTransactionById(req.auth!, String(req.params.id));
+      res.json({ success: true, transaction });
+    } catch (err) {
+      next(err);
+    }
+  },
+
   async listTransactions(req: Request, res: Response, next: NextFunction) {
     try {
       const branchId = typeof req.query.branchId === 'string' ? req.query.branchId : undefined;
