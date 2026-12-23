@@ -8,7 +8,9 @@ export const phase7QuerySchema = Joi.object({
   branchId: Joi.string().trim().min(1).optional(),
   shiftId: Joi.string().trim().min(1).optional(),
   categoryId: Joi.string().trim().min(1).optional(),
-  status: Joi.string().valid('ACTIVE', 'INACTIVE', 'POSTED', 'REVERSED', 'PENDING', 'ACCEPTED', 'APPROVED', 'REJECTED').optional(),
+  status: Joi.string()
+    .valid('ACTIVE', 'CLOSED', 'INACTIVE', 'POSTED', 'REVERSED', 'PENDING', 'ACCEPTED', 'APPROVED', 'REJECTED')
+    .optional(),
   search: Joi.string().trim().max(100).optional(),
 });
 
@@ -54,28 +56,44 @@ export const createHandoverSchema = Joi.object({
   branchId: Joi.string().trim().min(1).required(),
   shiftId: Joi.string().trim().min(1).required(),
   fromAccountId: Joi.string().trim().min(1).required(),
+  toUserId: Joi.string().trim().min(1).required(),
   toAccountId: Joi.string().trim().min(1).required(),
   amount: Joi.number().positive().required(),
-  notes: Joi.string().trim().max(255).optional(),
-  idempotencyKey: Joi.string().trim().max(100).optional(),
+  denominations: Joi.object().optional(),
+  notes: Joi.string().trim().max(255).optional().allow(''),
+  idempotencyKey: Joi.string().trim().min(4).max(120).optional(),
 });
 
 export const decideHandoverSchema = Joi.object({
   branchId: Joi.string().trim().min(1).required(),
   action: Joi.string().valid('ACCEPT', 'REJECT').required(),
-  rejectionReason: Joi.string().trim().max(255).optional(),
+  rejectionReason: Joi.when('action', {
+    is: 'REJECT',
+    then: Joi.string().trim().min(3).max(255).required(),
+    otherwise: Joi.string().trim().max(255).optional().allow(''),
+  }),
+});
+
+export const reverseHandoverSchema = Joi.object({
+  branchId: Joi.string().trim().min(1).required(),
+  reason: Joi.string().trim().min(3).max(255).required(),
 });
 
 export const submitSettlementSchema = Joi.object({
   branchId: Joi.string().trim().min(1).required(),
   shiftId: Joi.string().trim().min(1).required(),
   submittedAmount: Joi.number().min(0).required(),
-  notes: Joi.string().trim().max(255).optional(),
+  notes: Joi.string().trim().max(255).optional().allow(''),
+  idempotencyKey: Joi.string().trim().min(4).max(120).optional(),
 });
 
 export const decideSettlementSchema = Joi.object({
   branchId: Joi.string().trim().min(1).required(),
   action: Joi.string().valid('APPROVE', 'REJECT').required(),
   acceptedAmount: Joi.number().min(0).optional(),
-  rejectionReason: Joi.string().trim().max(255).optional(),
+  rejectionReason: Joi.when('action', {
+    is: 'REJECT',
+    then: Joi.string().trim().min(3).max(255).required(),
+    otherwise: Joi.string().trim().max(255).optional().allow(''),
+  }),
 });

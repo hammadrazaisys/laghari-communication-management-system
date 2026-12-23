@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
 import {
@@ -8,8 +8,7 @@ import {
   PaymentAccountType,
   PhysicalCashCustodyTier,
 } from '../../services/account/paymentAccountMockService';
-import { accountLedgerMockService, AccountLedgerEntry } from '../../services/account/accountLedgerMockService';
-import { userMockService, ManagedUserRecord } from '../../services/user/userMockService';
+import { apiRequest } from '../../services/api/apiClient';
 import { StatusBadge } from '../../components/ui/status-badge';
 import { CurrencyText } from '../../components/ui/currency-text';
 import {
@@ -34,6 +33,7 @@ import {
   Shield,
   Layers,
   Check,
+  RefreshCw,
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
 import { useToast } from '../../components/ui/toast';
@@ -152,31 +152,140 @@ export const PaymentAccountsScreen: React.FC = () => {
     return accounts.find((a) => a.id === selectedAccountId);
   }, [accounts, selectedAccountId]);
 
-  const accountLedgerEntries = useMemo(() => {
-    if (!selectedAccountId) return [];
-    const entries = accountLedgerMockService.getEntriesForAccount(selectedAccountId);
-    // Statement order: Opening Balance first, then chronological Money In / Out
-    return [...entries].sort((a, b) => {
-      if (a.type === 'OPENING_BALANCE' && b.type !== 'OPENING_BALANCE') return -1;
-      if (b.type === 'OPENING_BALANCE' && a.type !== 'OPENING_BALANCE') return 1;
-      return new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime();
-    });
-  }, [selectedAccountId, viewMode, activeDetailTab, accounts]);
+  interface LiveLedgerRow {
+    id: string;
+    type: string;
+    reference: string;
+    description: string;
+    timestamp: string;
+    moneyIn: number;
+    moneyOut: number;
+    runningBalance: number;
+    actorUserName: string;
+    branchName: string;
+    reversalOfId?: string | null;
+  }
+
+  interface LiveLedgerMeta {
+    openingBalance: number;
+    accountOpeningBalance: number;
+    hasMissingOpeningLedgerEntry: boolean;
+    reconciledWithAccountOpening: number;
+    totalMoneyIn: number;
+    totalMoneyOut: number;
+    reconciledBalance: number;
+    currentBalance: number;
+    matchesCachedBalance: boolean;
+    discrepancyAmount: number;
+  }
+
+  const [accountLedgerEntries, setAccountLedgerEntries] = useState<LiveLedgerRow[]>([]);
+  const [ledgerMeta, setLedgerMeta] = useState<LiveLedgerMeta | null>(null);
+  const [ledgerLoading, setLedgerLoading] = useState(false);
+  const [ledgerError, setLedgerError] = useState<string | null>(null);
+
+  // Live branch staff from PostgreSQL GET /api/v1/users (replaces legacy userMockService)
+  const [branchStaff, setBranchStaff] = useState<
+    Array<{ id: string; fullName: string; username: string; role: string; status: string }>
+  >([]);
+  const [staffLoading, setStaffLoading] = useState(false);
+  const [staffError, setStaffError] = useState<string | null>(null);
+
+  const loadAccountLedger = useCallback(async (accountId: string) => {
+    setLedgerLoading(true);
+    setLedgerError(null);
+    try {
+      const res = await accountApiService.getAccountLedger(accountId);
+      const rawEntries = Array.isArray(res?.entries) ? res.entries : [];
+      // Backend computes running balances chronologically (createdAt ASC, id ASC).
+      // Display newest-first (reverse chronological) for ledger inspection.
+      const mapped: LiveLedgerRow[] = rawEntries
+        .map((e: any) => ({
+          id: e.id,
+          type: String(e.entryType || e.type || 'MOVEMENT'),
+          reference: e.referenceNo || e.sourceId || e.id,
+          description: e.description || '',
+          timestamp: e.createdAt || e.timestamp,
+          moneyIn: Number(e.credit ?? e.moneyIn ?? 0),
+          moneyOut: Number(e.debit ?? e.moneyOut ?? 0),
+          runningBalance: Number(e.runningBalance ?? 0),
+          actorUserName: e.actorUserName || e.actorUserId || 'System',
+          branchName: e.branchName || res.account?.branchName || e.branchId || '',
+          reversalOfId: e.reversalOfId ?? null,
+        }))
+        .reverse();
+
+      setAccountLedgerEntries(mapped);
+      const openingFromEntries = rawEntries
+        .filter((e: any) => e.entryType === 'OPENING_BALANCE')
+        .reduce((s: number, e: any) => s + Number(e.credit || 0) - Number(e.debit || 0), 0);
+      const moneyInFromEntries = rawEntries
+        .filter((e: any) => e.entryType !== 'OPENING_BALANCE')
+        .reduce((s: number, e: any) => s + Number(e.credit || 0), 0);
+      const moneyOutFromEntries = rawEntries
+        .reduce((s: number, e: any) => s + Number(e.debit || 0), 0);
+      const reconciled = Number(
+        res.reconciledBalance ?? openingFromEntries + moneyInFromEntries - moneyOutFromEntries
+      );
+      const currentBal = Number(res.currentBalance ?? res.account?.currentBalance ?? 0);
+      const discrepancy = Number(
+        res.discrepancyAmount ?? Math.round((currentBal - reconciled) * 100) / 100
+      );
+
+      const openingVal = Number(res.openingBalance ?? openingFromEntries);
+      const acctOpenVal = Number(res.accountOpeningBalance ?? 0);
+      const missingOpen = Boolean(
+        res.hasMissingOpeningLedgerEntry ?? (openingVal === 0 && acctOpenVal > 0)
+      );
+      const reconWithAcctOpen = Number(
+        res.reconciledWithAccountOpening ?? acctOpenVal + moneyInFromEntries - moneyOutFromEntries
+      );
+
+      setLedgerMeta({
+        openingBalance: openingVal,
+        accountOpeningBalance: acctOpenVal,
+        hasMissingOpeningLedgerEntry: missingOpen,
+        reconciledWithAccountOpening: reconWithAcctOpen,
+        totalMoneyIn: Number(res.totalMoneyIn ?? moneyInFromEntries),
+        totalMoneyOut: Number(res.totalMoneyOut ?? moneyOutFromEntries),
+        reconciledBalance: reconciled,
+        currentBalance: currentBal,
+        matchesCachedBalance: res.matchesCachedBalance ?? discrepancy === 0,
+        discrepancyAmount: discrepancy,
+      });
+    } catch (err: any) {
+      setAccountLedgerEntries([]);
+      setLedgerMeta(null);
+      setLedgerError(err?.message || 'Failed to load account ledger from server.');
+    } finally {
+      setLedgerLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (viewMode !== 'detail' || !selectedAccountId) return;
+    loadAccountLedger(selectedAccountId);
+  }, [viewMode, selectedAccountId, activeDetailTab, loadAccountLedger]);
 
   const accountSummary = useMemo(() => {
     if (!selectedAccount) {
       return { openingBalance: 0, moneyIn: 0, moneyOut: 0, currentBalance: 0 };
     }
-    const recon = accountLedgerMockService.reconcileAccount(selectedAccount.id);
-    const openingBalance =
-      recon.openingBalance > 0 ? recon.openingBalance : selectedAccount.openingBalance;
+    if (ledgerMeta) {
+      return {
+        openingBalance: ledgerMeta.openingBalance,
+        moneyIn: ledgerMeta.totalMoneyIn,
+        moneyOut: ledgerMeta.totalMoneyOut,
+        currentBalance: ledgerMeta.currentBalance,
+      };
+    }
     return {
-      openingBalance,
-      moneyIn: recon.totalMoneyIn,
-      moneyOut: recon.totalMoneyOut,
+      openingBalance: selectedAccount.openingBalance,
+      moneyIn: 0,
+      moneyOut: 0,
       currentBalance: selectedAccount.currentBalance,
     };
-  }, [selectedAccount, accountLedgerEntries]);
+  }, [selectedAccount, ledgerMeta]);
 
   const formatAccountTypeLabel = (type: PaymentAccountType) => {
     switch (type) {
@@ -197,38 +306,58 @@ export const PaymentAccountsScreen: React.FC = () => {
     }
   };
 
-  const formatLedgerEntryType = (type: AccountLedgerEntry['type']) => {
+  const formatLedgerEntryType = (type: string) => {
     switch (type) {
       case 'OPENING_BALANCE':
         return 'Opening Balance';
+      case 'SALE_COLLECTION':
       case 'POS_SALE':
-        return 'POS Sale';
+        return 'Sale Collection';
+      case 'SALE_REFUND':
+        return 'Sale Refund';
+      case 'CASH_HANDOVER':
+        return 'Cash Handover';
       case 'CUSTOMER_PAYMENT':
         return 'Customer Collection';
+      case 'CASH_IN':
+        return 'Cash In';
+      case 'CASH_OUT':
+        return 'Cash Out';
       case 'MONEY_SERVICE':
         return 'Money Service';
+      case 'MONEY_SERVICE_REVERSAL':
+        return 'Money Service Reversal';
       case 'EASY_LOAD':
         return 'Easy Load';
       case 'PURCHASE_PAYMENT':
         return 'Purchase Payment';
       case 'PURCHASE_REFUND':
-        return 'Product Return Refund';
+      case 'SUPPLIER_REFUND':
+        return 'Supplier Refund';
       case 'SUPPLIER_PAYMENT':
         return 'Supplier Payment';
       case 'EXPENSE':
         return 'Operating Expense';
+      case 'EXPENSE_REVERSAL':
+        return 'Expense Reversal';
+      case 'TRANSFER_IN':
+      case 'CASH_TRANSFER_IN':
+        return 'Transfer In';
+      case 'TRANSFER_OUT':
+      case 'CASH_TRANSFER_OUT':
+        return 'Transfer Out';
       case 'INTERNAL_TRANSFER':
         return 'Account Transfer';
-      case 'CASH_TRANSFER_OUT':
-        return 'Cash Transfer Out';
-      case 'CASH_TRANSFER_IN':
-        return 'Cash Transfer In';
       case 'BRANCH_ALLOCATION_TRANSFER':
         return 'Branch Allocation Transfer';
       case 'SETTLEMENT':
         return 'Cash Settlement';
       case 'ADJUSTMENT':
         return 'Adjustment';
+      case 'ADJUSTMENT_IN':
+        return 'Adjustment In';
+      case 'ADJUSTMENT_OUT':
+        return 'Adjustment Out';
       case 'REVERSAL':
         return 'Reversal / Void';
       default:
@@ -236,11 +365,35 @@ export const PaymentAccountsScreen: React.FC = () => {
     }
   };
 
-  // Branch staff for user assignment tab
-  const branchStaff = useMemo(() => {
-    if (!selectedAccount) return [];
-    return userMockService.getUsers(session?.user.role || 'ADMIN', selectedAccount.branchId);
-  }, [selectedAccount, session]);
+  // Load live PostgreSQL branch staff for Staff assignment tab
+  const loadBranchStaff = useCallback(async (branchId: string) => {
+    setStaffLoading(true);
+    setStaffError(null);
+    try {
+      const qs = branchId && branchId !== 'ALL' ? `?branchId=${encodeURIComponent(branchId)}` : '';
+      const res = await apiRequest<{ success: boolean; users: any[] }>(`/users${qs}`);
+      const list = (res?.users || [])
+        .filter((u: any) => u.status === 'ACTIVE')
+        .map((u: any) => ({
+          id: u.id,
+          fullName: u.fullName || u.username || u.id,
+          username: u.username || '',
+          role: u.role || 'SALES',
+          status: u.status || 'ACTIVE',
+        }));
+      setBranchStaff(list);
+    } catch (err: any) {
+      setBranchStaff([]);
+      setStaffError(err?.message || 'Unable to load branch staff from server.');
+    } finally {
+      setStaffLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (viewMode !== 'detail' || !selectedAccount?.branchId) return;
+    loadBranchStaff(selectedAccount.branchId);
+  }, [viewMode, selectedAccount?.branchId, loadBranchStaff]);
 
   const getAccountIcon = (type: PaymentAccountType) => {
     switch (type) {
@@ -539,6 +692,16 @@ export const PaymentAccountsScreen: React.FC = () => {
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
+                onClick={() => loadAccountLedger(selectedAccount.id)}
+                disabled={ledgerLoading}
+                className="h-9 px-2.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 active:scale-95 text-slate-700 font-semibold text-xs flex items-center gap-1 shadow-2xs cursor-pointer disabled:opacity-50"
+                aria-label="Refresh account ledger"
+              >
+                <RefreshCw className={cn('h-3.5 w-3.5', ledgerLoading && 'animate-spin')} />
+              </button>
+
+              <button
+                type="button"
                 onClick={() => handleOpenEdit(selectedAccount)}
                 className="h-9 px-3 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 active:scale-95 text-slate-700 font-semibold text-xs flex items-center gap-1.5 shadow-2xs cursor-pointer"
               >
@@ -632,6 +795,45 @@ export const PaymentAccountsScreen: React.FC = () => {
                   <CurrencyText amount={accountSummary.currentBalance} size="sm" className="font-semibold text-orange-700" />
                 </div>
               </div>
+
+              {ledgerError && (
+                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px] flex items-center justify-between gap-2">
+                  <span>{ledgerError}</span>
+                  <button
+                    type="button"
+                    onClick={() => loadAccountLedger(selectedAccount.id)}
+                    className="font-semibold underline cursor-pointer shrink-0"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+
+              {ledgerMeta && !ledgerMeta.matchesCachedBalance && (
+                <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 text-[11px] flex items-start gap-2">
+                  <AlertCircle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+                  {ledgerMeta.hasMissingOpeningLedgerEntry ? (
+                    <span>
+                      Missing <strong>OPENING_BALANCE</strong> ledger entry: Account header opening
+                      balance is <strong>Rs {ledgerMeta.accountOpeningBalance.toLocaleString()}</strong>{' '}
+                      (header opening + inflows − outflows ={' '}
+                      <strong>Rs {ledgerMeta.reconciledWithAccountOpening.toLocaleString()}</strong>,
+                      cached balance <strong>Rs {ledgerMeta.currentBalance.toLocaleString()}</strong>),
+                      while posted ledger entries alone sum to{' '}
+                      <strong>Rs {ledgerMeta.reconciledBalance.toLocaleString()}</strong>. No
+                      automatic ledger entry has been fabricated.
+                    </span>
+                  ) : (
+                    <span>
+                      Reconciliation discrepancy detected: Ledger balance{' '}
+                      <strong>Rs {ledgerMeta.reconciledBalance.toLocaleString()}</strong> vs cached
+                      account balance{' '}
+                      <strong>Rs {ledgerMeta.currentBalance.toLocaleString()}</strong> (diff:{' '}
+                      <strong>Rs {ledgerMeta.discrepancyAmount.toLocaleString()}</strong>).
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
@@ -707,8 +909,16 @@ export const PaymentAccountsScreen: React.FC = () => {
                     {selectedAccount.openingDate || selectedAccount.createdAt.slice(0, 10)}
                   </span>
                 </div>
+                {ledgerMeta?.hasMissingOpeningLedgerEntry && (
+                  <div className="flex justify-between py-1 border-b border-slate-100">
+                    <span className="text-amber-700">Header Opening Balance (no ledger row):</span>
+                    <span className="font-semibold text-amber-800 tabular-nums">
+                      Rs {ledgerMeta.accountOpeningBalance.toLocaleString()}
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between py-1 border-b border-slate-100">
-                  <span className="text-slate-400">Opening Balance:</span>
+                  <span className="text-slate-400">Opening Balance (Ledger):</span>
                   <span className="font-semibold text-slate-800 tabular-nums">
                     Rs {accountSummary.openingBalance.toLocaleString()}
                   </span>
@@ -745,7 +955,23 @@ export const PaymentAccountsScreen: React.FC = () => {
           {/* TAB 2: TRANSACTION HISTORY */}
           {activeDetailTab === 'ledger' && (
             <div className="space-y-2.5">
-              {accountLedgerEntries.length === 0 ? (
+              {ledgerLoading ? (
+                <div className="p-8 rounded-xl bg-white border border-slate-200/90 shadow-2xs text-center text-xs text-slate-400">
+                  Loading canonical PostgreSQL ledger entries...
+                </div>
+              ) : ledgerError ? (
+                <div className="p-6 rounded-xl bg-rose-50 border border-rose-200 text-center text-xs text-rose-800 space-y-2">
+                  <p className="font-semibold">Unable to load transaction history</p>
+                  <p>{ledgerError}</p>
+                  <button
+                    type="button"
+                    onClick={() => loadAccountLedger(selectedAccount.id)}
+                    className="font-semibold underline cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : accountLedgerEntries.length === 0 ? (
                 <div className="p-8 rounded-xl bg-white border border-slate-200/90 shadow-2xs text-center text-xs text-slate-500">
                   <FileText className="h-6 w-6 text-slate-300 mx-auto mb-1.5" />
                   <p className="font-semibold text-slate-700">No transaction history recorded</p>
@@ -758,12 +984,18 @@ export const PaymentAccountsScreen: React.FC = () => {
                     className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-1.5 text-xs"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 flex-wrap">
+                      <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                         <span className="font-semibold text-slate-900">{formatLedgerEntryType(entry.type)}</span>
                         <span className="font-mono text-[10.5px] text-slate-500">{entry.reference}</span>
                       </div>
-                      <span className="text-[10.5px] text-slate-500 shrink-0">
-                        {new Date(entry.timestamp).toLocaleDateString()}
+                      <span className="text-[10.5px] text-slate-500 shrink-0 tabular-nums">
+                        {new Date(entry.timestamp).toLocaleString('en-PK', {
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
                       </span>
                     </div>
 
@@ -799,12 +1031,12 @@ export const PaymentAccountsScreen: React.FC = () => {
                     </div>
 
                     <div className="flex items-center justify-between text-[10px] text-slate-400">
-                      <span>{entry.userName ? `Created / Processed By: ${entry.userName}` : ''}</span>
-                      <span>{entry.branchId}</span>
+                      <span>{entry.actorUserName ? `By: ${entry.actorUserName}` : ''}</span>
+                      <span>{entry.branchName}</span>
                     </div>
 
-                    {entry.notes && (
-                      <p className="text-[10.5px] text-slate-500 pt-0.5">{entry.notes}</p>
+                    {entry.description && (
+                      <p className="text-[10.5px] text-slate-500 pt-0.5">{entry.description}</p>
                     )}
                   </div>
                 ))
@@ -826,40 +1058,64 @@ export const PaymentAccountsScreen: React.FC = () => {
               </p>
 
               <div className="space-y-2 pt-1">
-                {branchStaff.map((staff) => {
-                  const isAssigned = selectedAccount.assignedUserIds.includes(staff.id);
-                  return (
-                    <div
-                      key={staff.id}
-                      onClick={() => handleToggleUserAssignment(staff.id)}
-                      className={cn(
-                        'p-3 rounded-xl border flex items-center justify-between cursor-pointer transition-colors select-none text-xs',
-                        isAssigned
-                          ? 'border-orange-500 bg-orange-50/70 text-orange-950 font-semibold'
-                          : 'border-slate-200 bg-slate-50 text-slate-600'
-                      )}
+                {staffLoading ? (
+                  <div className="p-4 text-center text-xs text-slate-400">
+                    Loading branch staff from PostgreSQL...
+                  </div>
+                ) : staffError ? (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-1">
+                    <p className="font-semibold">Unable to load branch staff</p>
+                    <p>{staffError}</p>
+                    <button
+                      type="button"
+                      onClick={() => loadBranchStaff(selectedAccount.branchId)}
+                      className="underline font-semibold cursor-pointer"
                     >
-                      <div className="flex items-center gap-2.5">
-                        <div className="h-8 w-8 rounded-lg bg-orange-500 text-white font-semibold flex items-center justify-center text-xs">
-                          {staff.fullName.substring(0, 2).toUpperCase()}
-                        </div>
-                        <div>
-                          <p className="leading-tight">{staff.fullName}</p>
-                          <span className="text-[10px] text-slate-400 font-normal">@{staff.username}</span>
-                        </div>
-                      </div>
-
+                      Retry
+                    </button>
+                  </div>
+                ) : branchStaff.length === 0 ? (
+                  <div className="p-4 text-center text-xs text-slate-400">
+                    No active staff users found for this branch.
+                  </div>
+                ) : (
+                  branchStaff.map((staff) => {
+                    const isAssigned = selectedAccount.assignedUserIds.includes(staff.id);
+                    return (
                       <div
+                        key={staff.id}
+                        onClick={() => handleToggleUserAssignment(staff.id)}
                         className={cn(
-                          'h-5 w-5 rounded-md flex items-center justify-center shrink-0 transition-colors',
-                          isAssigned ? 'bg-orange-500 text-white' : 'border border-slate-300 bg-white'
+                          'p-3 rounded-xl border flex items-center justify-between cursor-pointer transition-colors select-none text-xs',
+                          isAssigned
+                            ? 'border-orange-500 bg-orange-50/70 text-orange-950 font-semibold'
+                            : 'border-slate-200 bg-slate-50 text-slate-600'
                         )}
                       >
-                        {isAssigned && <Check className="h-3.5 w-3.5" />}
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="h-8 w-8 rounded-lg bg-orange-500 text-white font-semibold flex items-center justify-center text-xs shrink-0">
+                            {staff.fullName.substring(0, 2).toUpperCase()}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="leading-tight truncate">{staff.fullName}</p>
+                            <span className="text-[10px] text-slate-400 font-normal block truncate">
+                              @{staff.username} · {staff.role}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div
+                          className={cn(
+                            'h-5 w-5 rounded-md flex items-center justify-center shrink-0 transition-colors',
+                            isAssigned ? 'bg-orange-500 text-white' : 'border border-slate-300 bg-white'
+                          )}
+                        >
+                          {isAssigned && <Check className="h-3.5 w-3.5" />}
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })
+                )}
               </div>
             </div>
           )}

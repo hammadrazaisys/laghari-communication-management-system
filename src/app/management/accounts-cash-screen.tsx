@@ -1,11 +1,11 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useBranch } from '../../store/branchContext';
 import { PaymentAccountsScreen } from './payment-accounts-screen';
 import { AccountTransferScreen } from './account-transfer-screen';
-import { accountReportService } from '../../services/reports/accountReportService';
 import { reportDateRangeService } from '../../services/reports/reportDateRangeService';
 import { accountApiService } from '../../services/account/accountApiService';
-import { shiftApiService } from '../../services/shift/shiftApiService';
+import { shiftApiService, CashHandoverRecord } from '../../services/shift/shiftApiService';
+import { apiRequest } from '../../services/api/apiClient';
 import { generalLedgerReportService } from '../../services/reports/generalLedgerReportService';
 import { InterBranchCashTransferPanel } from '../../components/accounts/inter-branch-cash-transfer-modal';
 import { SettlementsOperationsPanel } from '../../components/accounts/settlements-operations-panel';
@@ -53,18 +53,28 @@ export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
   const [custodyLevel, setCustodyLevel] = useState<'tiers' | 'users'>('tiers');
   const [ledgerRange] = useState(() => reportDateRangeService.getDateRange('THIS_MONTH'));
   const [liveAccounts, setLiveAccounts] = useState<any[]>([]);
+  const [liveHandovers, setLiveHandovers] = useState<CashHandoverRecord[]>([]);
   const [liveSettlements, setLiveSettlements] = useState<any[]>([]);
+  const [liveUsers, setLiveUsers] = useState<any[]>([]);
+  const [liveLedgerEntries, setLiveLedgerEntries] = useState<any[]>([]);
 
-  useEffect(() => {
+  const loadLiveOverview = useCallback(() => {
     let active = true;
+    const scope = currentBranchId && currentBranchId !== 'ALL' ? currentBranchId : undefined;
     Promise.all([
       accountApiService.listAccounts(currentBranchId),
-      shiftApiService.listSettlements({ branchId: currentBranchId }),
+      shiftApiService.listHandovers({ branchId: scope }),
+      shiftApiService.listSettlements({ branchId: scope }),
+      apiRequest<{ success: boolean; users: any[] }>(
+        `/users${scope ? `?branchId=${encodeURIComponent(scope)}` : ''}`
+      ).catch(() => ({ success: false, users: [] })),
     ])
-      .then(([accRes, setRes]) => {
+      .then(([accRes, hoRes, setRes, usrRes]) => {
         if (!active) return;
         setLiveAccounts(accRes?.accounts || []);
+        setLiveHandovers(hoRes?.handovers || []);
         setLiveSettlements(setRes?.settlements || []);
+        setLiveUsers(usrRes?.users || []);
       })
       .catch(() => {
         // Never substitute mock/localStorage financial data on API failure
@@ -72,7 +82,52 @@ export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
     return () => {
       active = false;
     };
-  }, [currentBranchId, activeTab]);
+  }, [currentBranchId]);
+
+  useEffect(() => {
+    return loadLiveOverview();
+  }, [loadLiveOverview, activeTab]);
+
+  useEffect(() => {
+    if (activeTab !== 'ledger' && activeTab !== 'custody') return;
+    const activeAccounts = liveAccounts.filter((a) => a.status === 'ACTIVE');
+    if (activeAccounts.length === 0) {
+      setLiveLedgerEntries([]);
+      return;
+    }
+    let active = true;
+    const userMap = new Map(liveUsers.map((u: any) => [u.id, u.fullName]));
+    Promise.all(
+      activeAccounts.map((acc) =>
+        accountApiService
+          .getAccountLedger(acc.id)
+          .then((res) =>
+            (res?.entries || []).map((e: any) => ({
+              id: e.id,
+              accountId: acc.id,
+              accountName: acc.name,
+              type: e.entryType,
+              reference: e.referenceNo,
+              userName: userMap.get(e.actorUserId) || e.actorUserId || 'System',
+              timestamp: e.createdAt,
+              moneyIn: Number(e.credit || 0),
+              moneyOut: Number(e.debit || 0),
+              balanceAfter: Number(e.runningBalance ?? 0),
+            }))
+          )
+          .catch(() => [])
+      )
+    ).then((nested) => {
+      if (!active) return;
+      const flat = nested
+        .flat()
+        .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+      setLiveLedgerEntries(flat);
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeTab, liveAccounts, liveUsers]);
 
   useEffect(() => {
     if (initialTab === 'cash-transfers') {
@@ -83,20 +138,109 @@ export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
     }
   }, [initialTab]);
 
-  const custodyBreakdown = useMemo(
-    () => accountReportService.getPhysicalCashCustodyBreakdown(currentBranchId),
-    [currentBranchId, activeTab]
-  );
+  // Canonical live physical cash custody breakdown (summed once per active PHYSICAL_CASH account)
+  const custodyBreakdown = useMemo(() => {
+    const activeCash = liveAccounts.filter(
+      (a) => a.status === 'ACTIVE' && a.type === 'PHYSICAL_CASH'
+    );
+    let managementSafeCash = 0;
+    let superAdminCustodyCash = 0;
+    let adminCustodyCash = 0;
+    let salesCustodyCash = 0;
 
-  const userCashRows = useMemo(
-    () => generalLedgerReportService.getUserCashOverview(currentBranchId),
-    [currentBranchId, activeTab]
-  );
+    for (const acc of activeCash) {
+      const bal = Number(acc.currentBalance || 0);
+      if (acc.isManagementVault || acc.custodyTier === 'MANAGEMENT_SAFE') {
+        managementSafeCash += bal;
+      } else if (acc.custodyTier === 'SUPER_ADMIN_CUSTODY') {
+        superAdminCustodyCash += bal;
+      } else if (acc.custodyTier === 'ADMIN_CUSTODY') {
+        adminCustodyCash += bal;
+      } else {
+        salesCustodyCash += bal;
+      }
+    }
 
-  const ledgerEntries = useMemo(
-    () => accountReportService.getAccountLedgerEntries(currentBranchId, ledgerRange),
-    [currentBranchId, ledgerRange, activeTab]
-  );
+    const totalPhysicalCash =
+      managementSafeCash + superAdminCustodyCash + adminCustodyCash + salesCustodyCash;
+
+    const pendingHandoverCash = liveHandovers
+      .filter((h) => h.status === 'PENDING')
+      .reduce((s, h) => s + Number(h.amount || 0), 0);
+
+    return {
+      totalPhysicalCash,
+      managementSafeCash,
+      superAdminCustodyCash,
+      adminCustodyCash,
+      salesCustodyCash,
+      cashInTransit: pendingHandoverCash,
+      cashInTransitOutbound: pendingHandoverCash,
+      cashInTransitInbound: pendingHandoverCash,
+    };
+  }, [liveAccounts, liveHandovers]);
+
+  // Canonical live By-User custody rows (avoids hiding unassigned accounts or double-counting totals)
+  const userCashRows = useMemo(() => {
+    const activeCash = liveAccounts.filter(
+      (a) => a.status === 'ACTIVE' && a.type === 'PHYSICAL_CASH'
+    );
+    const userMap = new Map(liveUsers.map((u: any) => [u.id, u]));
+    const pendingByAccount: Record<string, number> = {};
+    for (const h of liveHandovers) {
+      if (h.status === 'PENDING') {
+        pendingByAccount[h.fromAccountId] =
+          (pendingByAccount[h.fromAccountId] || 0) + Number(h.amount || 0);
+      }
+    }
+
+    const rows: Array<{
+      accountId: string;
+      userId: string;
+      userName: string;
+      role: string;
+      branchName: string;
+      accountName: string;
+      currentCashHeld: number;
+      pendingSettlement: number;
+    }> = [];
+
+    for (const acc of activeCash) {
+      const assignedIds: string[] = Array.isArray(acc.assignedUserIds) ? acc.assignedUserIds : [];
+      const pendingForAcc = pendingByAccount[acc.id] || 0;
+      const branchLabel = acc.branch?.name || acc.branchId || 'Branch';
+
+      if (assignedIds.length === 0) {
+        rows.push({
+          accountId: acc.id,
+          userId: 'unassigned',
+          userName: acc.isManagementVault ? 'Management Safe (Shared)' : 'Unassigned Custody',
+          role: acc.custodyTier || 'PHYSICAL_CASH',
+          branchName: branchLabel,
+          accountName: `${acc.name} (${acc.accountNumber})`,
+          currentCashHeld: Number(acc.currentBalance || 0),
+          pendingSettlement: pendingForAcc,
+        });
+      } else {
+        for (const uid of assignedIds) {
+          const u = userMap.get(uid);
+          rows.push({
+            accountId: acc.id,
+            userId: uid,
+            userName: u?.fullName || uid,
+            role: u?.role || acc.custodyTier || 'CUSTODIAN',
+            branchName: u?.assignedBranch?.name || branchLabel,
+            accountName: `${acc.name} (${acc.accountNumber})`,
+            currentCashHeld: Number(acc.currentBalance || 0),
+            pendingSettlement: pendingForAcc,
+          });
+        }
+      }
+    }
+    return rows;
+  }, [liveAccounts, liveHandovers, liveUsers]);
+
+  const ledgerEntries = liveLedgerEntries;
 
   const overviewStats = useMemo(() => {
     const accounts = liveAccounts.filter((a) => a.status === 'ACTIVE');
@@ -113,15 +257,13 @@ export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
     const loadFaceValue = accounts
       .filter((a) => a.type === 'LOAD_WALLET')
       .reduce((s, a) => s + Number(a.currentBalance || 0), 0);
+    const pendingHandovers = liveHandovers.filter((h) => h.status === 'PENDING');
+    const pendingHandoverAmt = pendingHandovers.reduce((s, h) => s + Number(h.amount || 0), 0);
     const pendingSettlements = liveSettlements.filter(
-      (s) =>
-        s.status === 'PENDING' ||
-        s.status === 'SUBMITTED' ||
-        s.status === 'PENDING_APPROVAL' ||
-        s.status === 'PARTIALLY_ACCEPTED'
+      (s) => s.status === 'PENDING'
     );
-    const pendingSetAmt = pendingSettlements.reduce(
-      (s, it) => s + Number(it.remainingCash ?? it.remainingAmount ?? it.submittedAmount ?? it.handoverAmount ?? 0),
+    const pendingClosedAmt = pendingSettlements.reduce(
+      (s, it) => s + Number(it.submittedAmount ?? 0),
       0
     );
     const bs = generalLedgerReportService.getBalanceSheet(currentBranchId);
@@ -130,8 +272,10 @@ export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
       digitalBalance,
       loadFaceValue,
       loadCostBasis: bs.assets.easyLoadCostBasis,
+      pendingHandoverCount: pendingHandovers.length,
+      pendingHandoverAmt,
       pendingSettlementCount: pendingSettlements.length,
-      pendingSetAmt,
+      pendingSettlementAmt: pendingClosedAmt,
       totalAssets: bs.assets.totalAssets,
       totalLiabilities: bs.liabilities.totalLiabilities,
       customerReceivables: bs.assets.customerReceivables,
@@ -139,7 +283,7 @@ export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
       loadVendorPayables: bs.liabilities.loadVendorPayables,
       netEquity: bs.equity.totalEquity,
     };
-  }, [currentBranchId, custodyBreakdown, activeTab]);
+  }, [currentBranchId, custodyBreakdown, liveAccounts, liveHandovers, liveSettlements]);
 
   const tabs: Array<{ id: AccountsCashTab; label: string; icon: React.ReactNode }> = [
     { id: 'overview', label: 'Overview', icon: <LayoutGrid className="h-3.5 w-3.5" /> },
@@ -228,13 +372,31 @@ export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
               className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs text-left hover:border-orange-300 transition-colors cursor-pointer flex items-center justify-between gap-2"
             >
               <div>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[11px] font-medium text-slate-500">Pending Settlements</span>
-                  <Badge variant={overviewStats.pendingSettlementCount > 0 ? 'warning' : 'outline'} className="text-[9.5px]">
-                    {overviewStats.pendingSettlementCount}
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-[11px] font-medium text-slate-500">
+                    Pending Handovers &amp; Settlements
+                  </span>
+                  <Badge
+                    variant={
+                      overviewStats.pendingHandoverCount + overviewStats.pendingSettlementCount > 0
+                        ? 'warning'
+                        : 'outline'
+                    }
+                    className="text-[9.5px]"
+                  >
+                    {overviewStats.pendingHandoverCount + overviewStats.pendingSettlementCount}
                   </Badge>
                 </div>
-                <CurrencyText amount={overviewStats.pendingSetAmt} size="md" className="text-slate-900 mt-0.5 block" />
+                <CurrencyText
+                  amount={overviewStats.pendingHandoverAmt}
+                  size="md"
+                  className="text-slate-900 mt-0.5 block"
+                />
+                <span className="text-[10.5px] text-slate-500 block mt-0.5">
+                  Handovers: {overviewStats.pendingHandoverCount} (Rs{' '}
+                  {overviewStats.pendingHandoverAmt.toLocaleString()}) · Shift Reconciliation:{' '}
+                  {overviewStats.pendingSettlementCount}
+                </span>
               </div>
               <ChevronRight className="h-4 w-4 text-slate-400 shrink-0" />
             </button>
@@ -349,12 +511,10 @@ export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
 
             <div className="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200/80 flex items-center justify-between text-xs tabular-nums">
               <span className="font-medium text-amber-900">
-                {currentBranchId === 'ALL' ? 'Company Cash In Transit' : 'Branch In Transit'}
+                Pending Handover Reservations
               </span>
               <span className="font-semibold text-amber-950">
-                {currentBranchId === 'ALL'
-                  ? `Rs ${custodyBreakdown.cashInTransit.toLocaleString()}`
-                  : `Out Rs ${custodyBreakdown.cashInTransitOutbound.toLocaleString()} · In Rs ${custodyBreakdown.cashInTransitInbound.toLocaleString()}`}
+                Rs {custodyBreakdown.cashInTransit.toLocaleString()}
               </span>
             </div>
 
@@ -454,7 +614,7 @@ export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
       )}
 
       {/* SECTION 5: SETTLEMENTS */}
-      {activeTab === 'settlements' && <SettlementsOperationsPanel />}
+      {activeTab === 'settlements' && <SettlementsOperationsPanel onDataChanged={loadLiveOverview} />}
 
       {/* PRESERVED LEGACY LEDGER SUB-VIEW */}
       {activeTab === 'ledger' && (

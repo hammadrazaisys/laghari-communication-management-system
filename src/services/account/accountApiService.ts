@@ -8,7 +8,21 @@ export const accountApiService = {
   getAccount: (id: string) =>
     apiRequest<{ success: boolean; account: any }>(`/accounts/${id}`),
   getAccountLedger: (id: string) =>
-    apiRequest<{ success: boolean; entries: any[]; currentBalance: number }>(`/accounts/${id}/ledger`),
+    apiRequest<{
+      success: boolean;
+      account?: any;
+      openingBalance?: number;
+      accountOpeningBalance?: number;
+      hasMissingOpeningLedgerEntry?: boolean;
+      reconciledWithAccountOpening?: number;
+      totalMoneyIn?: number;
+      totalMoneyOut?: number;
+      reconciledBalance?: number;
+      currentBalance?: number;
+      matchesCachedBalance?: boolean;
+      discrepancyAmount?: number;
+      entries: any[];
+    }>(`/accounts/${id}/ledger`),
   createAccount: (data: any) =>
     apiRequest<{ success: boolean; account: any }>('/accounts', { method: 'POST', body: data }),
   updateAccount: (id: string, data: any) =>

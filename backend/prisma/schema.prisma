@@ -1113,21 +1113,36 @@ model ShiftClosingSnapshot {
 }
 
 model CashHandover {
-  id                String    @id @default(cuid())
-  handoverNo        String    @unique
-  branchId          String
-  shiftId           String
-  fromUserId        String
-  fromAccountId     String
-  toAccountId       String
-  amount            Float
-  status            String    @default("PENDING") // PENDING | ACCEPTED | REJECTED
-  acceptedById      String?
-  acceptedAt        DateTime?
-  rejectionReason   String?
-  notes             String?
-  idempotencyKey    String?   @unique
-  createdAt         DateTime  @default(now())
+  id                  String    @id @default(cuid())
+  handoverNo          String    @unique
+  branchId            String
+  shiftId             String
+  fromUserId          String
+  fromAccountId       String
+  toUserId            String?
+  toAccountId         String
+  amount              Float
+  denominations       Json?
+  status              String    @default("PENDING") // PENDING | ACCEPTED | REJECTED | REVERSED
+  acceptedById        String?
+  acceptedAt          DateTime?
+  rejectedById        String?
+  rejectedAt          DateTime?
+  rejectionReason     String?
+  reversedById        String?
+  reversedAt          DateTime?
+  reversalReason      String?
+  debitLedgerEntryId  String?
+  creditLedgerEntryId String?
+  notes               String?
+  idempotencyKey      String?   @unique
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @default(now()) @updatedAt
+
+  @@index([branchId, status])
+  @@index([shiftId])
+  @@index([fromUserId])
+  @@index([toUserId])
 }
 
 model AccountSettlement {
@@ -1145,9 +1160,15 @@ model AccountSettlement {
   status          String    @default("PENDING") // PENDING | APPROVED | REJECTED
   approvedById    String?
   approvedAt      DateTime?
+  rejectedById    String?
+  rejectedAt      DateTime?
   rejectionReason String?
   notes           String?
+  idempotencyKey  String?   @unique
   createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @default(now()) @updatedAt
+
+  @@index([branchId, status])
 }
 
 // ==========================================

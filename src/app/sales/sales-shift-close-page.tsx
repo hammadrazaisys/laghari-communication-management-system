@@ -108,7 +108,7 @@ export const SalesShiftClosePage: React.FC<SalesShiftClosePageProps> = ({
         shiftId: activeShift.id,
         branchId: activeShift.branchId || session?.assignedBranch || '',
         actualCash: actCash,
-        varianceReason: varianceReasonInput || undefined,
+        varianceReason: varianceReasonInput.trim() || closeNotesInput.trim() || undefined,
       });
       if (onSuccess) onSuccess();
       else onBack();

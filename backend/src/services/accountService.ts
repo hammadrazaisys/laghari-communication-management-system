@@ -57,6 +57,10 @@ export const accountService = {
       if (existing) return existing;
     }
 
+    if (typeof tx.$queryRaw === 'function') {
+      await tx.$queryRaw`SELECT id FROM "PaymentAccount" WHERE id = ${params.accountId} FOR UPDATE`;
+    }
+
     const account = await tx.paymentAccount.findUnique({ where: { id: params.accountId } });
     if (!account || account.status !== 'ACTIVE') {
       throw new AppError(404, 'Active payment account not found.', 'ACCOUNT_NOT_FOUND');
@@ -217,6 +221,28 @@ export const accountService = {
     if (!existing) throw new AppError(404, 'Payment account not found.', 'NOT_FOUND');
     resolveOperationalBranch(auth, existing.branchId, true);
 
+    if (Array.isArray(data.assignedUserIds) && data.assignedUserIds.length > 0) {
+      const uniqueIds = Array.from(new Set(data.assignedUserIds as string[]));
+      const validUsers = await prisma.user.findMany({
+        where: {
+          id: { in: uniqueIds },
+          status: 'ACTIVE',
+          OR: [{ assignedBranchId: existing.branchId }, { role: 'SUPER_ADMIN' }],
+        },
+        select: { id: true },
+      });
+      const validSet = new Set(validUsers.map((u) => u.id));
+      const invalidIds = uniqueIds.filter((uid) => !validSet.has(uid));
+      if (invalidIds.length > 0) {
+        throw new AppError(
+          400,
+          'One or more assigned users are invalid, inactive, or belong to another branch.',
+          'INVALID_ASSIGNED_USER'
+        );
+      }
+      data.assignedUserIds = uniqueIds;
+    }
+
     const updated = await prisma.paymentAccount.update({ where: { id }, data });
     await recordAuditLog({
       actorUserId: auth.userId,
@@ -233,21 +259,74 @@ export const accountService = {
     const account = await this.getAccountById(accountId);
     resolveOperationalBranch(auth, account.branchId, false);
 
-    const entries = await prisma.accountLedgerEntry.findMany({
-      where: { accountId },
-      orderBy: { createdAt: 'asc' },
-    });
+    const [entries, branch] = await Promise.all([
+      prisma.accountLedgerEntry.findMany({
+        where: { accountId },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      }),
+      prisma.branch.findUnique({
+        where: { id: account.branchId },
+        select: { id: true, name: true, code: true },
+      }),
+    ]);
+
+    const actorIds = Array.from(new Set(entries.map((e) => e.actorUserId).filter(Boolean)));
+    const actors = actorIds.length
+      ? await prisma.user.findMany({
+          where: { id: { in: actorIds } },
+          select: { id: true, fullName: true, role: true },
+        })
+      : [];
+    const actorMap = new Map(actors.map((u) => [u.id, u]));
 
     let runningBalance = 0;
+    let openingBalance = 0;
+    let totalMoneyIn = 0;
+    let totalMoneyOut = 0;
+
     const withRunning = entries.map((e) => {
-      runningBalance = roundMoney(runningBalance + e.credit - e.debit);
-      return { ...e, runningBalance };
+      const credit = roundMoney(e.credit);
+      const debit = roundMoney(e.debit);
+      runningBalance = roundMoney(runningBalance + credit - debit);
+      if (e.entryType === 'OPENING_BALANCE') {
+        openingBalance = roundMoney(openingBalance + credit - debit);
+      } else {
+        totalMoneyIn = roundMoney(totalMoneyIn + credit);
+        totalMoneyOut = roundMoney(totalMoneyOut + debit);
+      }
+      const actor = actorMap.get(e.actorUserId);
+      return {
+        ...e,
+        runningBalance,
+        actorUserName: actor?.fullName ?? null,
+        actorUserRole: actor?.role ?? null,
+        branchName: branch?.name ?? null,
+        branchCode: branch?.code ?? null,
+      };
     });
 
+    const cachedBalance = roundMoney(account.currentBalance);
+    const accountOpeningBalance = roundMoney(account.openingBalance);
+    const discrepancyAmount = roundMoney(cachedBalance - runningBalance);
+    const hasMissingOpeningLedgerEntry = openingBalance === 0 && accountOpeningBalance > 0;
+    const reconciledWithAccountOpening = roundMoney(accountOpeningBalance + totalMoneyIn - totalMoneyOut);
+
     return {
-      account,
+      account: {
+        ...account,
+        branchName: branch?.name ?? null,
+        branchCode: branch?.code ?? null,
+      },
+      openingBalance,
+      accountOpeningBalance,
+      hasMissingOpeningLedgerEntry,
+      reconciledWithAccountOpening,
+      totalMoneyIn,
+      totalMoneyOut,
       reconciledBalance: runningBalance,
-      matchesCachedBalance: runningBalance === roundMoney(account.currentBalance),
+      currentBalance: cachedBalance,
+      matchesCachedBalance: discrepancyAmount === 0,
+      discrepancyAmount,
       entries: withRunning,
     };
   },

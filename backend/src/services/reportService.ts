@@ -90,10 +90,11 @@ export const reportService = {
       ...(createdAt ? { createdAt } : {}),
     };
 
-    const [sales, accounts, pendingSettlements] = await Promise.all([
+    const [sales, accounts, pendingSettlements, pendingHandovers] = await Promise.all([
       prisma.sale.findMany({ where: whereBase }),
       prisma.paymentAccount.findMany({ where: { ...(branchId ? { branchId } : {}), status: 'ACTIVE' } }),
       prisma.accountSettlement.count({ where: { ...(branchId ? { branchId } : {}), status: 'PENDING' } }),
+      prisma.cashHandover.count({ where: { ...(branchId ? { branchId } : {}), status: 'PENDING' } }),
     ]);
 
     const totalSales = roundMoney(sales.reduce((s, x) => s + x.grandTotal, 0));
@@ -121,6 +122,7 @@ export const reportService = {
       cashBalance,
       digitalBalance,
       pendingSettlements,
+      pendingHandovers,
       ...pnl,
     };
   },
