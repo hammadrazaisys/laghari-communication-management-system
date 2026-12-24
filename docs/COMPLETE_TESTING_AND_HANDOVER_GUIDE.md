@@ -2,8 +2,6 @@
 
 > **Document Purpose:** Permanent, single-source operational reference for resuming this project after a break, running end-to-end QA from 0% to 100%, troubleshooting issues safely, verifying accounting integrity, testing the Android APK, and preparing for production deployment.
 >
-> **Zero-secret login reference:** For temporary QA usernames, role permissions, login steps, and pre-production account cleanup, see [QA_TEST_USERS_AND_LOGIN.md](./QA_TEST_USERS_AND_LOGIN.md) (passwords stay strictly in local Git-ignored `.env.qa.local`).
->
 > **Last Verified State:** `2026-12-24` · Git commit `812be25` (`origin/main`) · `17/17` Prisma migrations applied · Automated/build checks **PASS** · Physical Android device QA & full manual UI write-cycle QA **PENDING**.
 >
 > **Security Rule:** This guide contains **zero** passwords, tokens, API keys, or private connection strings. Never commit `.env` or `backend/.env` values into documentation or screenshots.
@@ -346,7 +344,6 @@ Drop the temporary restore database after verification when no longer needed.
 - Login accepts either **username** or **email** (trimmed, lowercased) + password.
 - No fake/hardcoded login accounts exist in the UI. Verify/list existing usernames via the Users screen (as `SUPER_ADMIN` / `ADMIN`) or read-only DB query (never query/print `passwordHash`!).
 - Current verified active role counts in `leghari_communication_db`: `1` `SUPER_ADMIN`, `1` `ADMIN`, `2` `SALES` (total `4` active users).
-- For temporary QA usernames, portal access matrix, login steps, and cleanup policy (passwords stored **only** in local Git-ignored `.env.qa.local`), see [QA_TEST_USERS_AND_LOGIN.md](./QA_TEST_USERS_AND_LOGIN.md).
 
 ### 4.6 Password Hashing & Authentication Behavior
 - Passwords hashed with `bcryptjs` (`12` salt rounds).
