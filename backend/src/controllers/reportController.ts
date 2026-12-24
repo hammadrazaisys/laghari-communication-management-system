@@ -1,7 +1,16 @@
 import { NextFunction, Request, Response } from 'express';
 import { reportService } from '../services/reportService.js';
+import { reportCenterService } from '../services/reportCenterService.js';
 
 export const reportController = {
+  async getCenter(req: Request, res: Response, next: NextFunction) {
+    try {
+      const data = await reportCenterService.getCenterData(req.auth!, req.query as any);
+      res.json({ success: true, ...data });
+    } catch (err) {
+      next(err);
+    }
+  },
   async getDashboard(req: Request, res: Response, next: NextFunction) {
     try {
       const data = await reportService.getDashboard(req.auth!, req.query as any);

@@ -47,6 +47,11 @@ function mapApiTxnToDetail(t: any): MoneyServiceTransaction {
     hour: '2-digit',
     minute: '2-digit',
   });
+  const latestReq = t.reversalRequest || null;
+  const derivedReversalStatus =
+    t.status === 'REVERSED' || t.reversal
+      ? 'REVERSED'
+      : t.reversalStatus || latestReq?.status || 'NONE';
 
   return {
     id: t.id,
@@ -72,15 +77,19 @@ function mapApiTxnToDetail(t: any): MoneyServiceTransaction {
     branchId: t.branchId,
     branchName: t.branchName || t.branchId,
     shiftId: t.shiftNo || t.shiftId || '—',
+    rawShiftId: t.shiftId || null,
     counterName: t.counterName || 'Counter',
     userId: t.userId,
     userName: t.userName || t.userId || 'Staff',
     userRole: t.userRole || 'SALES',
     postedAt: formattedDate,
     status: t.status || 'POSTED',
-    reversalStatus: t.reversal ? t.reversal.status : 'NONE',
-    reversalReason: t.reversal?.reason,
+    reversalStatus: derivedReversalStatus,
+    reversalReason: t.reversal?.reason || latestReq?.reason || t.reversalReason || undefined,
+    reversalRequestId: latestReq?.id,
+    reversalRequest: latestReq,
     reversalTransactionId: t.reversal?.id,
+    reversedBy: t.reversedByName || t.reversal?.approvedById || undefined,
     reversedAt: t.reversal?.approvedAt
       ? new Date(t.reversal.approvedAt).toLocaleString('en-PK')
       : undefined,
@@ -107,8 +116,9 @@ export const MoneyServiceDetailModal: React.FC<MoneyServiceDetailModalProps> = (
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isNotFound, setIsNotFound] = useState(false);
 
-  const [showReversalForm, setShowReversalForm] = useState(false);
+  const [reversalMode, setReversalMode] = useState<'NONE' | 'REQUEST' | 'DIRECT'>('NONE');
   const [reasonDescription, setReasonDescription] = useState('');
+  const [requestIdempotencyKey, setRequestIdempotencyKey] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
@@ -154,7 +164,15 @@ export const MoneyServiceDetailModal: React.FC<MoneyServiceDetailModalProps> = (
 
   if (!isOpen) return null;
 
-  const transaction = initialTransaction || fetchedTransaction;
+  const transaction = fetchedTransaction || initialTransaction;
+  const reversalReqMeta = (transaction as any)?.reversalRequest || null;
+  const canOpenRequestReversal =
+    Boolean(transaction) &&
+    transaction!.status === 'POSTED' &&
+    transaction!.reversalStatus !== 'REQUESTED' &&
+    transaction!.reversalStatus !== 'REVERSED' &&
+    canRequestReversal;
+  const canOpenDirectReverse = canOpenRequestReversal && canReverse;
 
   const branchLabel = transaction
     ? branches.find((b) => b.id === transaction.branchId)?.name || transaction.branchName || transaction.branchId
@@ -231,11 +249,18 @@ export const MoneyServiceDetailModal: React.FC<MoneyServiceDetailModalProps> = (
     );
   }
 
-  const handleOpenReversal = () => {
-    setShowReversalForm(true);
+  const handleOpenReversal = (mode: 'REQUEST' | 'DIRECT') => {
+    setReversalMode(mode);
     setReasonDescription('');
     setErrorMsg(null);
     setSuccessNotice(null);
+    if (mode === 'REQUEST') {
+      const rand =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      setRequestIdempotencyKey(`msrevreq-${transaction.id}-${rand}`);
+    }
   };
 
   const handleSubmitReversal = async (e: React.FormEvent) => {
@@ -249,16 +274,37 @@ export const MoneyServiceDetailModal: React.FC<MoneyServiceDetailModalProps> = (
     setSubmitting(true);
     setErrorMsg(null);
     try {
-      await moneyServicesApiService.reverseTransaction({
-        transactionId: transaction.id,
-        branchId: transaction.branchId,
-        reason,
-      });
-      setSuccessNotice('Transaction reversed atomically with paired ledger entries.');
-      setShowReversalForm(false);
+      if (reversalMode === 'REQUEST') {
+        await moneyServicesApiService.createReversalRequest({
+          transactionId: transaction.id,
+          shiftId: (transaction as any)?.rawShiftId || null,
+          reason,
+          idempotencyKey: requestIdempotencyKey || undefined,
+        });
+        setSuccessNotice(
+          'Reversal request submitted. An independent Admin / Super Admin must review and approve it.'
+        );
+      } else {
+        await moneyServicesApiService.reverseTransaction({
+          transactionId: transaction.id,
+          branchId: transaction.branchId,
+          reason,
+        });
+        setSuccessNotice('Transaction reversed atomically with paired ledger entries.');
+      }
+      setReversalMode('NONE');
       await loadTransaction(transaction.id);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to reverse transaction.');
+      const status = err?.status ?? err?.statusCode;
+      setErrorMsg(
+        err?.message ||
+          (reversalMode === 'REQUEST'
+            ? 'Failed to submit reversal request.'
+            : 'Failed to reverse transaction.')
+      );
+      if (status === 409) {
+        await loadTransaction(transaction.id);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -274,19 +320,26 @@ export const MoneyServiceDetailModal: React.FC<MoneyServiceDetailModalProps> = (
       testId="money-service-detail-page"
       footer={
         <>
-          {transaction.status === 'POSTED' &&
-          transaction.reversalStatus === 'NONE' &&
-          canRequestReversal &&
-          canReverse &&
-          !showReversalForm ? (
+          {canOpenRequestReversal && reversalMode === 'NONE' ? (
             <Button
               type="button"
               variant="outline"
-              onClick={handleOpenReversal}
+              onClick={() => handleOpenReversal('REQUEST')}
+              className="flex-1 h-10 text-xs font-semibold border-amber-300 text-amber-800 hover:bg-amber-50 flex items-center justify-center gap-1.5"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Request Reversal</span>
+            </Button>
+          ) : null}
+          {canOpenDirectReverse && reversalMode === 'NONE' ? (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => handleOpenReversal('DIRECT')}
               className="flex-1 h-10 text-xs font-semibold border-rose-200 text-rose-700 hover:bg-rose-50 flex items-center justify-center gap-1.5"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              <span>Reverse Transaction</span>
+              <span>Direct Reverse</span>
             </Button>
           ) : null}
           <Button
@@ -308,7 +361,14 @@ export const MoneyServiceDetailModal: React.FC<MoneyServiceDetailModalProps> = (
             </div>
           )}
 
-          {/* Reversal Status Banner if requested/reversed */}
+          {errorMsg && reversalMode === 'NONE' && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 flex items-center gap-2 text-xs text-rose-800">
+              <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {/* Reversal Status Banner if requested/rejected/reversed */}
           {transaction.reversalStatus === 'REQUESTED' && (
             <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs space-y-1">
               <div className="flex items-center gap-1.5 font-semibold text-amber-900">
@@ -318,6 +378,37 @@ export const MoneyServiceDetailModal: React.FC<MoneyServiceDetailModalProps> = (
               <p className="text-[11px] text-amber-800 leading-snug">
                 {transaction.reversalReason || 'Transaction flagged for reversal by counter staff.'}
               </p>
+              {reversalReqMeta && (
+                <p className="text-[10px] text-amber-700">
+                  Requested by <strong>{reversalReqMeta.requestedByName || reversalReqMeta.requestedById}</strong>
+                  {reversalReqMeta.createdAt
+                    ? ` · ${new Date(reversalReqMeta.createdAt).toLocaleString('en-PK')}`
+                    : ''}
+                  . Duplicate requests are blocked until reviewed.
+                </p>
+              )}
+            </div>
+          )}
+
+          {transaction.reversalStatus === 'REJECTED' && (
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-300 text-xs space-y-1">
+              <div className="flex items-center gap-1.5 font-semibold text-slate-900">
+                <AlertCircle className="h-4 w-4 text-slate-600" />
+                <span>Previous Reversal Request Rejected</span>
+              </div>
+              {reversalReqMeta?.resolutionNotes && (
+                <p className="text-[11px] text-slate-700 leading-snug">
+                  Reviewer notes: {reversalReqMeta.resolutionNotes}
+                </p>
+              )}
+              {reversalReqMeta && (
+                <p className="text-[10px] text-slate-500">
+                  Reviewed by <strong>{reversalReqMeta.reviewedByName || reversalReqMeta.reviewedById || 'Management'}</strong>
+                  {reversalReqMeta.reviewedAt
+                    ? ` · ${new Date(reversalReqMeta.reviewedAt).toLocaleString('en-PK')}`
+                    : ''}
+                </p>
+              )}
             </div>
           )}
 
@@ -330,8 +421,11 @@ export const MoneyServiceDetailModal: React.FC<MoneyServiceDetailModalProps> = (
               <p className="text-[11px] text-rose-700">
                 Linked Reversal: <strong>{transaction.reversalTransactionId}</strong>
               </p>
+              {transaction.reversalReason && (
+                <p className="text-[11px] text-rose-700">Reason: {transaction.reversalReason}</p>
+              )}
               <p className="text-[10px] text-rose-600">
-                Approved by {transaction.reversedBy} at {transaction.reversedAt}
+                Approved by {transaction.reversedBy || 'Management'} at {transaction.reversedAt}
               </p>
             </div>
           )}
@@ -474,22 +568,58 @@ export const MoneyServiceDetailModal: React.FC<MoneyServiceDetailModalProps> = (
             )}
           </div>
 
-          {/* REVERSAL REQUEST FORM (In-line Drawer) */}
-          {showReversalForm && (
-            <form onSubmit={handleSubmitReversal} className="p-4 rounded-xl bg-amber-50/80 border border-amber-300 space-y-3">
+          {/* REVERSAL FORM (Request Reversal Queue or Direct Reverse for Management) */}
+          {reversalMode !== 'NONE' && (
+            <form
+              onSubmit={handleSubmitReversal}
+              className={cn(
+                'p-4 rounded-xl border space-y-3',
+                reversalMode === 'REQUEST'
+                  ? 'bg-amber-50/80 border-amber-300'
+                  : 'bg-rose-50/80 border-rose-300'
+              )}
+            >
               <div className="flex items-center justify-between">
-                <h4 className="text-xs font-semibold text-amber-900 flex items-center gap-1.5">
+                <h4
+                  className={cn(
+                    'text-xs font-semibold flex items-center gap-1.5',
+                    reversalMode === 'REQUEST' ? 'text-amber-900' : 'text-rose-900'
+                  )}
+                >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  <span>Request Transaction Reversal</span>
+                  <span>
+                    {reversalMode === 'REQUEST'
+                      ? 'Request Transaction Reversal'
+                      : 'Direct Reverse Transaction'}
+                  </span>
                 </h4>
                 <button
                   type="button"
-                  onClick={() => setShowReversalForm(false)}
-                  className="text-amber-700 hover:text-amber-900 text-xs"
+                  onClick={() => {
+                    setReversalMode('NONE');
+                    setErrorMsg(null);
+                  }}
+                  className={cn(
+                    'text-xs cursor-pointer',
+                    reversalMode === 'REQUEST'
+                      ? 'text-amber-700 hover:text-amber-900'
+                      : 'text-rose-700 hover:text-rose-900'
+                  )}
                 >
                   Cancel
                 </button>
               </div>
+
+              <p
+                className={cn(
+                  'text-[11px] leading-snug',
+                  reversalMode === 'REQUEST' ? 'text-amber-800' : 'text-rose-800'
+                )}
+              >
+                {reversalMode === 'REQUEST'
+                  ? 'Submits a pending reversal request in PostgreSQL. No funds move until an independent Admin or Super Admin approves it.'
+                  : 'Immediately posts paired reversal ledger entries atomically.'}
+              </p>
 
               {errorMsg && (
                 <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs">
@@ -498,7 +628,12 @@ export const MoneyServiceDetailModal: React.FC<MoneyServiceDetailModalProps> = (
               )}
 
               <div>
-                <label className="text-[11px] font-semibold text-amber-900 block mb-1">
+                <label
+                  className={cn(
+                    'text-[11px] font-semibold block mb-1',
+                    reversalMode === 'REQUEST' ? 'text-amber-900' : 'text-rose-900'
+                  )}
+                >
                   Detailed Explanation <span className="text-red-500">*</span>
                 </label>
                 <textarea
@@ -508,17 +643,35 @@ export const MoneyServiceDetailModal: React.FC<MoneyServiceDetailModalProps> = (
                   placeholder="Provide specific reason for reversal..."
                   value={reasonDescription}
                   onChange={(e) => setReasonDescription(e.target.value)}
-                  className="w-full p-2.5 rounded-lg border border-amber-300 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-amber-500"
+                  className={cn(
+                    'w-full p-2.5 rounded-lg border bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none',
+                    reversalMode === 'REQUEST'
+                      ? 'border-amber-300 focus:border-amber-500'
+                      : 'border-rose-300 focus:border-rose-500'
+                  )}
                 />
               </div>
 
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full h-10 rounded-xl bg-amber-600 hover:bg-amber-700 active:scale-98 text-white font-semibold text-xs shadow-xs transition-all cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50"
+                className={cn(
+                  'w-full h-10 rounded-xl active:scale-98 text-white font-semibold text-xs shadow-xs transition-all cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50',
+                  reversalMode === 'REQUEST'
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-rose-600 hover:bg-rose-700'
+                )}
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                <span>{submitting ? 'Reversing...' : 'Confirm Reversal'}</span>
+                <span>
+                  {submitting
+                    ? reversalMode === 'REQUEST'
+                      ? 'Submitting Request...'
+                      : 'Reversing...'
+                    : reversalMode === 'REQUEST'
+                      ? 'Submit Reversal Request'
+                      : 'Confirm Direct Reversal'}
+                </span>
               </button>
             </form>
           )}

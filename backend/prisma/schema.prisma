@@ -483,6 +483,7 @@ model PaymentAccount {
   accountHolder        String?
   branchId             String
   branch               Branch                   @relation(fields: [branchId], references: [id])
+  masterAccountId      String?
   openingBalance       Float                    @default(0)
   currentBalance       Float                    @default(0)
   status               RecordStatus             @default(ACTIVE)
@@ -498,6 +499,8 @@ model PaymentAccount {
   ledgerEntries AccountLedgerEntry[]
   transfersFrom AccountTransfer[]    @relation("TransferFromAccount")
   transfersTo   AccountTransfer[]    @relation("TransferToAccount")
+
+  @@index([masterAccountId])
 }
 
 model AccountLedgerEntry {
@@ -534,6 +537,31 @@ model AccountTransfer {
   idempotencyKey String?        @unique
   actorUserId    String
   createdAt      DateTime       @default(now())
+}
+
+model SharedAccountAllocationTransfer {
+  id                  String   @id @default(cuid())
+  reference           String   @unique
+  masterAccountId     String
+  fromAccountId       String
+  toAccountId         String
+  fromBranchId        String
+  toBranchId          String
+  amount              Float
+  notes               String?
+  status              String   @default("COMPLETED") // COMPLETED | REVERSED
+  idempotencyKey      String?  @unique
+  actorUserId         String
+  debitLedgerEntryId  String?
+  creditLedgerEntryId String?
+  reversedById        String?
+  reversalReason      String?
+  reversedAt          DateTime?
+  createdAt           DateTime @default(now())
+
+  @@index([masterAccountId, createdAt])
+  @@index([fromBranchId])
+  @@index([toBranchId])
 }
 
 // ==========================================
@@ -636,14 +664,37 @@ model Sale {
   totalCogs         Float                 @default(0)
   grossProfit       Float                 @default(0)
   paymentStatus     PurchasePaymentStatus @default(UNPAID)
+  status            String                @default("POSTED") // POSTED | REVERSED
   notes             String?
   idempotencyKey    String?               @unique
   soldById          String
   createdAt         DateTime              @default(now())
 
-  lines    SaleLine[]
-  payments SalePayment[]
-  returns  SaleReturn[]
+  lines        SaleLine[]
+  payments     SalePayment[]
+  returns      SaleReturn[]
+  voidRequests SaleVoidRequest[]
+}
+
+model SaleVoidRequest {
+  id              String    @id @default(cuid())
+  saleId          String
+  sale            Sale      @relation(fields: [saleId], references: [id])
+  branchId        String
+  shiftId         String?
+  requestedById   String
+  reason          String
+  status          String    @default("REQUESTED") // REQUESTED | APPROVED | REJECTED
+  reviewedById    String?
+  resolutionNotes String?
+  refundAccountId String?
+  idempotencyKey  String?   @unique
+  reviewedAt      DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([saleId, status])
+  @@index([branchId, status])
 }
 
 model SaleLine {
@@ -859,13 +910,34 @@ model MoneyServiceTransaction {
   recipientPhone   String?
   providerRef      String?
   idempotencyKey   String?               @unique
-  status           String                @default("POSTED") // POSTED | REVERSED
-  notes            String?
-  createdAt        DateTime              @default(now())
-  reversal         MoneyServiceReversal?
+  status        String                  @default("POSTED") // POSTED | REVERSED
+  notes         String?
+  createdAt     DateTime                @default(now())
+  reversal        MoneyServiceReversal?
+  reversalRequests MoneyServiceReversalRequest[]
 
   @@index([branchId, createdAt])
   @@index([providerRef])
+}
+
+model MoneyServiceReversalRequest {
+  id              String                  @id @default(cuid())
+  transactionId   String
+  transaction     MoneyServiceTransaction @relation(fields: [transactionId], references: [id])
+  branchId        String
+  shiftId         String?
+  requestedById   String
+  reason          String
+  status          String                  @default("REQUESTED") // REQUESTED | APPROVED | REJECTED
+  reviewedById    String?
+  resolutionNotes String?
+  idempotencyKey  String?                 @unique
+  reviewedAt      DateTime?
+  createdAt       DateTime                @default(now())
+  updatedAt       DateTime                @updatedAt
+
+  @@index([transactionId, status])
+  @@index([branchId, status])
 }
 
 model MoneyServiceReversal {
@@ -912,21 +984,67 @@ model EasyLoadVendor {
   ledgerEntries   EasyLoadVendorLedgerEntry[]
 }
 
+enum EasyLoadPackageMovementType {
+  OPENING
+  PURCHASE_IN
+  SALE_OUT
+  RETURN_OUT
+  ADJUSTMENT
+}
+
 model EasyLoadPackage {
-  id               String                   @id @default(cuid())
-  code             String                   @unique
+  id               String                         @id @default(cuid())
+  code             String                         @unique
   name             String
   networkId        String
-  network          EasyLoadNetwork          @relation(fields: [networkId], references: [id])
-  packageType      String                   @default("HYBRID") // DATA | CALL | SMS | HYBRID
+  network          EasyLoadNetwork                @relation(fields: [networkId], references: [id])
+  packageType      String                         @default("HYBRID") // DATA | CALL | SMS | HYBRID
   faceValue        Float
   defaultCost      Float
   defaultSalePrice Float
   validityDays     Int?
-  status           RecordStatus             @default(ACTIVE)
-  createdAt        DateTime                 @default(now())
-  updatedAt        DateTime                 @updatedAt
+  status           RecordStatus                   @default(ACTIVE)
+  createdAt        DateTime                       @default(now())
+  updatedAt        DateTime                       @updatedAt
   purchases        EasyLoadVendorPurchase[]
+  stocks           EasyLoadPackageStock[]
+  movements        EasyLoadPackageStockMovement[]
+  sales            EasyLoadTransaction[]
+}
+
+model EasyLoadPackageStock {
+  id        String          @id @default(cuid())
+  branchId  String
+  packageId String
+  package   EasyLoadPackage @relation(fields: [packageId], references: [id])
+  quantity  Int             @default(0)
+  updatedAt DateTime        @updatedAt
+
+  @@unique([branchId, packageId])
+  @@index([branchId])
+}
+
+model EasyLoadPackageStockMovement {
+  id             String                      @id @default(cuid())
+  branchId       String
+  packageId      String
+  package        EasyLoadPackage             @relation(fields: [packageId], references: [id])
+  movementType   EasyLoadPackageMovementType
+  quantityDelta  Int
+  quantityBefore Int
+  quantityAfter  Int
+  unitCost       Float                       @default(0)
+  totalCost      Float                       @default(0)
+  referenceNo    String
+  sourceModule   String
+  sourceId       String
+  notes          String?
+  idempotencyKey String?                     @unique
+  actorUserId    String
+  createdAt      DateTime                    @default(now())
+
+  @@index([branchId, packageId, createdAt])
+  @@index([referenceNo])
 }
 
 model EasyLoadVendorPurchase {
@@ -937,7 +1055,7 @@ model EasyLoadVendorPurchase {
   vendor           EasyLoadVendor              @relation(fields: [vendorId], references: [id])
   networkId        String
   network          EasyLoadNetwork             @relation(fields: [networkId], references: [id])
-  walletAccountId  String
+  walletAccountId  String?
   packageId        String?
   package          EasyLoadPackage?            @relation(fields: [packageId], references: [id])
   packageQuantity  Int?
@@ -949,6 +1067,7 @@ model EasyLoadVendorPurchase {
   paymentStatus    String                      @default("PAID") // PAID | PARTIAL | CREDIT
   reference        String?
   notes            String?
+  idempotencyKey   String?                     @unique
   actorUserId      String
   createdAt        DateTime                    @default(now())
   ledgerEntries    EasyLoadVendorLedgerEntry[]
@@ -978,25 +1097,54 @@ model EasyLoadVendorLedgerEntry {
 }
 
 model EasyLoadTransaction {
-  id              String          @id @default(cuid())
-  txnNo           String          @unique
-  branchId        String
-  shiftId         String?
-  userId          String
-  networkId       String
-  network         EasyLoadNetwork @relation(fields: [networkId], references: [id])
-  walletAccountId String
-  cashAccountId   String?
-  customerPhone   String
-  loadAmount      Float
-  customerPaid    Float
-  commission      Float           @default(0)
-  providerRef     String?
-  idempotencyKey  String?         @unique
-  status          String          @default("POSTED")
-  createdAt       DateTime        @default(now())
+  id                String                    @id @default(cuid())
+  txnNo             String                    @unique
+  branchId          String
+  shiftId           String?
+  userId            String
+  networkId         String
+  network           EasyLoadNetwork           @relation(fields: [networkId], references: [id])
+  saleType          String                    @default("LOAD") // LOAD | PACKAGE
+  stockMode         String?                   // UNIT_STOCK | PROVIDER_LOAD
+  packageId         String?
+  package           EasyLoadPackage?          @relation(fields: [packageId], references: [id])
+  packageQuantity   Int?
+  walletAccountId   String?
+  cashAccountId     String?
+  customerPhone     String
+  loadAmount        Float
+  customerPaid      Float
+  unitCostSnapshot  Float?
+  costBasisSnapshot Float?
+  grossMargin       Float?
+  commission        Float                     @default(0)
+  providerRef       String?
+  idempotencyKey    String?                   @unique
+  status            String                    @default("POSTED")
+  createdAt         DateTime                  @default(now())
+  reversalRequests  EasyLoadReversalRequest[]
 
   @@index([branchId, createdAt])
+  @@index([packageId])
+}
+
+model EasyLoadReversalRequest {
+  id              String              @id @default(cuid())
+  transactionId   String
+  transaction     EasyLoadTransaction @relation(fields: [transactionId], references: [id])
+  branchId        String
+  shiftId         String?
+  requestedById   String
+  reason          String
+  status          String              @default("REQUESTED") // REQUESTED | APPROVED | REJECTED
+  reviewedById    String?
+  resolutionNotes String?
+  reviewedAt      DateTime?
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  @@index([transactionId, status])
+  @@index([branchId, status])
 }
 
 model AIReceiptExtraction {

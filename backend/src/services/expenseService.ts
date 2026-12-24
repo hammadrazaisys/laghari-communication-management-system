@@ -8,8 +8,8 @@ function roundMoney(v: number): number {
 }
 
 export const expenseService = {
-  async listCategories(auth: AuthContext, branchId?: string) {
-    const where: any = { status: 'ACTIVE' };
+  async listCategories(auth: AuthContext, branchId?: string, includeInactive = false) {
+    const where: any = includeInactive ? {} : { status: 'ACTIVE' };
     if (auth.role !== 'SUPER_ADMIN') {
       where.OR = [{ branchId: auth.assignedBranchId }, { branchId: null }];
     } else if (branchId && branchId !== 'ALL') {
@@ -30,11 +30,56 @@ export const expenseService = {
     return prisma.expenseCategory.create({
       data: {
         name,
-        description: data.description?.trim(),
+        description: data.description?.trim() || null,
         branchId,
         createdById: auth.userId,
       },
     });
+  },
+
+  async updateCategory(
+    auth: AuthContext,
+    id: string,
+    data: { name?: string; description?: string | null; status?: 'ACTIVE' | 'INACTIVE' }
+  ) {
+    if (auth.role === 'SALES') {
+      throw new AppError(403, 'Sales users cannot configure expense categories.', 'FORBIDDEN');
+    }
+    const existing = await prisma.expenseCategory.findUnique({ where: { id } });
+    if (!existing) {
+      throw new AppError(404, 'Expense category not found.', 'CATEGORY_NOT_FOUND');
+    }
+    if (auth.role !== 'SUPER_ADMIN' && existing.branchId && existing.branchId !== auth.assignedBranchId) {
+      throw new AppError(403, 'Cross-branch category modification denied.', 'FORBIDDEN');
+    }
+    const nextName = data.name !== undefined ? data.name.trim() : existing.name;
+    if (nextName !== existing.name) {
+      const dup = await prisma.expenseCategory.findFirst({
+        where: { name: nextName, branchId: existing.branchId, id: { not: id } },
+      });
+      if (dup) {
+        throw new AppError(409, `Expense category "${nextName}" already exists.`, 'DUPLICATE_CATEGORY');
+      }
+    }
+    const updated = await prisma.expenseCategory.update({
+      where: { id },
+      data: {
+        ...(data.name !== undefined ? { name: nextName } : {}),
+        ...(data.description !== undefined ? { description: data.description?.trim() || null } : {}),
+        ...(data.status !== undefined ? { status: data.status } : {}),
+      },
+    });
+    await prisma.auditLog.create({
+      data: {
+        actorUserId: auth.userId,
+        branchId: existing.branchId ?? auth.assignedBranchId ?? null,
+        action: 'EXPENSE_CATEGORY_UPDATED',
+        entityType: 'EXPENSE_CATEGORY',
+        entityId: id,
+        details: { name: updated.name, status: updated.status },
+      },
+    });
+    return updated;
   },
 
   async postExpense(
@@ -192,11 +237,56 @@ export const expenseService = {
     } else if (branchId && branchId !== 'ALL') {
       where.branchId = branchId;
     }
-    return prisma.expense.findMany({
+    const rows = await prisma.expense.findMany({
       where,
       include: { category: true, reversal: true },
       orderBy: { createdAt: 'desc' },
-      take: 100,
+      take: 200,
+    });
+
+    const userIds = Array.from(new Set(rows.map((r) => r.userId).filter(Boolean)));
+    const accountIds = Array.from(new Set(rows.map((r) => r.paymentAccountId).filter(Boolean)));
+    const branchIds = Array.from(new Set(rows.map((r) => r.branchId).filter(Boolean)));
+    const shiftIds = Array.from(new Set(rows.map((r) => r.shiftId).filter((x): x is string => Boolean(x))));
+
+    const [users, accounts, branches, shifts] = await Promise.all([
+      userIds.length
+        ? prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, fullName: true, role: true } })
+        : [],
+      accountIds.length
+        ? prisma.paymentAccount.findMany({
+            where: { id: { in: accountIds } },
+            select: { id: true, name: true, accountNumber: true, type: true },
+          })
+        : [],
+      branchIds.length
+        ? prisma.branch.findMany({ where: { id: { in: branchIds } }, select: { id: true, name: true, code: true } })
+        : [],
+      shiftIds.length
+        ? prisma.shift.findMany({ where: { id: { in: shiftIds } }, select: { id: true, shiftNo: true } })
+        : [],
+    ]);
+
+    const userMap = new Map(users.map((u) => [u.id, u]));
+    const accMap = new Map(accounts.map((a) => [a.id, a]));
+    const branchMap = new Map(branches.map((b) => [b.id, b]));
+    const shiftMap = new Map(shifts.map((s) => [s.id, s]));
+
+    return rows.map((r) => {
+      const u = userMap.get(r.userId);
+      const a = accMap.get(r.paymentAccountId);
+      const b = branchMap.get(r.branchId);
+      const s = r.shiftId ? shiftMap.get(r.shiftId) : undefined;
+      return {
+        ...r,
+        userName: u?.fullName || 'Unknown User',
+        userRole: u?.role || '',
+        paymentAccountName: a?.name || 'Unknown Account',
+        paymentAccountNumber: a?.accountNumber || '',
+        branchName: b?.name || 'Unknown Branch',
+        branchCode: b?.code || '',
+        shiftNo: s?.shiftNo || null,
+      };
     });
   },
 };

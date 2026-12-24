@@ -1,5 +1,67 @@
 import { apiRequest } from '../api/apiClient';
 
+export interface EasyLoadReversalRequestDto {
+  id: string;
+  transactionId?: string;
+  status: 'REQUESTED' | 'APPROVED' | 'REJECTED';
+  reason: string;
+  shiftId?: string | null;
+  shiftNo?: string | null;
+  requestedById: string;
+  requestedByName?: string | null;
+  reviewedById?: string | null;
+  reviewedByName?: string | null;
+  resolutionNotes?: string | null;
+  createdAt: string;
+  reviewedAt?: string | null;
+}
+
+export interface EasyLoadTransactionDto {
+  id: string;
+  txnNo: string;
+  branchId: string;
+  branchName?: string | null;
+  branchCode?: string | null;
+  shiftId?: string | null;
+  shiftNo?: string | null;
+  counterName?: string | null;
+  userId: string;
+  userName?: string | null;
+  userRole?: string | null;
+  networkId: string;
+  network?: { id: string; code: string; name: string; commissionRate?: number } | null;
+  saleType?: 'LOAD' | 'PACKAGE';
+  stockMode?: 'UNIT_STOCK' | 'PROVIDER_LOAD' | null;
+  packageId?: string | null;
+  packageName?: string | null;
+  packageCode?: string | null;
+  packageQuantity?: number | null;
+  walletAccountId?: string | null;
+  walletAccountName?: string | null;
+  walletAccountNumber?: string | null;
+  cashAccountId?: string | null;
+  cashAccountName?: string | null;
+  cashAccountNumber?: string | null;
+  customerPhone: string;
+  loadAmount: number;
+  customerPaid: number;
+  unitCostSnapshot?: number | null;
+  costBasisSnapshot?: number | null;
+  grossMargin?: number | null;
+  commission: number;
+  providerCommission?: number;
+  surchargeAmount?: number;
+  serviceFee?: number;
+  totalIncome?: number;
+  providerRef?: string | null;
+  idempotencyKey?: string | null;
+  status: string;
+  reversalStatus?: 'NONE' | 'REVERSAL_REQUESTED' | 'REVERSED' | 'REJECTED';
+  reversalReason?: string | null;
+  reversalRequest?: EasyLoadReversalRequestDto | null;
+  createdAt: string;
+}
+
 export const moneyServicesApiService = {
   // Providers & Fee Rules
   listProviders: () =>
@@ -36,6 +98,25 @@ export const moneyServicesApiService = {
     apiRequest<{ success: boolean; transaction: any }>('/money-services/transactions', { method: 'POST', body: data }),
   reverseTransaction: (data: { transactionId: string; branchId: string; reason: string }) =>
     apiRequest<{ success: boolean; reversal: any }>('/money-services/reversals', { method: 'POST', body: data }),
+  listReversalRequests: (params?: { branchId?: string; status?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.branchId) qs.set('branchId', params.branchId);
+    if (params?.status) qs.set('status', params.status);
+    const str = qs.toString();
+    return apiRequest<{ success: boolean; requests: any[] }>(`/money-services/reversal-requests${str ? `?${str}` : ''}`);
+  },
+  createReversalRequest: (data: { transactionId: string; shiftId?: string | null; reason: string; idempotencyKey?: string }) =>
+    apiRequest<{ success: boolean; request: any }>('/money-services/reversal-requests', { method: 'POST', body: data }),
+  approveReversalRequest: (id: string, data?: { resolutionNotes?: string }) =>
+    apiRequest<{ success: boolean; request: any }>(`/money-services/reversal-requests/${encodeURIComponent(id)}/approve`, {
+      method: 'POST',
+      body: data || {},
+    }),
+  rejectReversalRequest: (id: string, data?: { resolutionNotes?: string }) =>
+    apiRequest<{ success: boolean; request: any }>(`/money-services/reversal-requests/${encodeURIComponent(id)}/reject`, {
+      method: 'POST',
+      body: data || {},
+    }),
 
   // Easy Load
   listEasyLoadNetworks: () =>
@@ -49,12 +130,36 @@ export const moneyServicesApiService = {
     if (params?.branchId) qs.set('branchId', params.branchId);
     if (params?.networkId) qs.set('networkId', params.networkId);
     const str = qs.toString();
-    return apiRequest<{ success: boolean; transactions: any[] }>(`/money-services/easyload/transactions${str ? `?${str}` : ''}`);
+    return apiRequest<{ success: boolean; transactions: EasyLoadTransactionDto[] }>(`/money-services/easyload/transactions${str ? `?${str}` : ''}`);
   },
   postEasyLoad: (data: any) =>
     apiRequest<{ success: boolean; transaction: any }>('/money-services/easyload/transactions', { method: 'POST', body: data }),
   reverseEasyLoad: (data: { transactionId: string; branchId: string; reason: string }) =>
     apiRequest<{ success: boolean; transaction: any }>('/money-services/easyload/reversals', { method: 'POST', body: data }),
+  listEasyLoadReversalRequests: (params?: { branchId?: string; status?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.branchId) qs.set('branchId', params.branchId);
+    if (params?.status) qs.set('status', params.status);
+    const str = qs.toString();
+    return apiRequest<{ success: boolean; requests: EasyLoadReversalRequestDto[] }>(
+      `/money-services/easyload/reversal-requests${str ? `?${str}` : ''}`
+    );
+  },
+  requestEasyLoadReversal: (data: { transactionId: string; shiftId?: string | null; reason: string }) =>
+    apiRequest<{ success: boolean; request: EasyLoadReversalRequestDto }>('/money-services/easyload/reversal-requests', {
+      method: 'POST',
+      body: data,
+    }),
+  approveEasyLoadReversalRequest: (requestId: string, data?: { resolutionNotes?: string }) =>
+    apiRequest<{ success: boolean; request: EasyLoadReversalRequestDto; transaction: any }>(
+      `/money-services/easyload/reversal-requests/${encodeURIComponent(requestId)}/approve`,
+      { method: 'POST', body: data || {} }
+    ),
+  rejectEasyLoadReversalRequest: (requestId: string, data?: { resolutionNotes?: string }) =>
+    apiRequest<{ success: boolean; request: EasyLoadReversalRequestDto }>(
+      `/money-services/easyload/reversal-requests/${encodeURIComponent(requestId)}/reject`,
+      { method: 'POST', body: data || {} }
+    ),
   listEasyLoadVendors: (branchId?: string) =>
     apiRequest<{ success: boolean; vendors: any[] }>(`/money-services/easyload/vendors${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`),
   createEasyLoadVendor: (data: any) =>
@@ -67,10 +172,32 @@ export const moneyServicesApiService = {
     ),
   postEasyLoadVendorPayment: (vendorId: string, data: any) =>
     apiRequest<{ success: boolean; entry: any }>(`/money-services/easyload/vendors/${vendorId}/payments`, { method: 'POST', body: data }),
-  postEasyLoadVendorReturn: (vendorId: string, data: { branchId: string; amount: number; reason: string; reference?: string }) =>
+  postEasyLoadVendorReturn: (
+    vendorId: string,
+    data: {
+      branchId: string;
+      walletAccountId: string;
+      networkId?: string | null;
+      faceValue?: number;
+      creditAmount?: number;
+      amount?: number;
+      reason: string;
+      reference?: string;
+      idempotencyKey?: string;
+    }
+  ) =>
     apiRequest<{ success: boolean; entry: any }>(`/money-services/easyload/vendors/${vendorId}/returns`, { method: 'POST', body: data }),
-  listEasyLoadPackages: (networkId?: string) =>
-    apiRequest<{ success: boolean; packages: any[] }>(`/money-services/easyload/packages${networkId ? `?networkId=${encodeURIComponent(networkId)}` : ''}`),
+  listEasyLoadPackages: (params?: string | { networkId?: string; branchId?: string }) => {
+    const qs = new URLSearchParams();
+    if (typeof params === 'string') {
+      if (params) qs.set('networkId', params);
+    } else if (params) {
+      if (params.networkId) qs.set('networkId', params.networkId);
+      if (params.branchId) qs.set('branchId', params.branchId);
+    }
+    const str = qs.toString();
+    return apiRequest<{ success: boolean; packages: any[] }>(`/money-services/easyload/packages${str ? `?${str}` : ''}`);
+  },
   createEasyLoadPackage: (data: any) =>
     apiRequest<{ success: boolean; package: any }>('/money-services/easyload/packages', { method: 'POST', body: data }),
   updateEasyLoadPackage: (id: string, data: any) =>

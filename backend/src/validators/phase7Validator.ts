@@ -8,6 +8,7 @@ export const phase7QuerySchema = Joi.object({
   branchId: Joi.string().trim().min(1).optional(),
   shiftId: Joi.string().trim().min(1).optional(),
   categoryId: Joi.string().trim().min(1).optional(),
+  includeInactive: Joi.boolean().optional(),
   status: Joi.string()
     .valid('ACTIVE', 'CLOSED', 'INACTIVE', 'POSTED', 'REVERSED', 'PENDING', 'ACCEPTED', 'APPROVED', 'REJECTED')
     .optional(),
@@ -16,9 +17,15 @@ export const phase7QuerySchema = Joi.object({
 
 export const createExpenseCategorySchema = Joi.object({
   name: Joi.string().trim().min(2).max(80).required(),
-  description: Joi.string().trim().max(255).optional(),
+  description: Joi.string().trim().max(255).optional().allow(''),
   branchId: Joi.string().trim().min(1).optional(),
 });
+
+export const updateExpenseCategorySchema = Joi.object({
+  name: Joi.string().trim().min(2).max(80).optional(),
+  description: Joi.string().trim().max(255).optional().allow('', null),
+  status: Joi.string().valid('ACTIVE', 'INACTIVE').optional(),
+}).min(1);
 
 export const createExpenseSchema = Joi.object({
   branchId: Joi.string().trim().min(1).required(),

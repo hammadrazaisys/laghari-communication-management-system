@@ -14,7 +14,7 @@
  * Tax Management is OUT OF SCOPE (Tax = 0). No duplicate KPIs or bloated tables.
  */
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   TrendingUp,
   ShoppingCart,
@@ -25,26 +25,14 @@ import {
   Wallet,
   ArrowLeft,
   ChevronRight,
+  AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
 import { reportApiService } from '../../services/reports/reportApiService';
 import { DateRangeFilter, ReportCategory } from '../../types/reports';
 import { reportDateRangeService } from '../../services/reports/reportDateRangeService';
-import { salesReportService } from '../../services/reports/salesReportService';
-import { financialReportService } from '../../services/reports/financialReportService';
-import { generalLedgerReportService } from '../../services/reports/generalLedgerReportService';
-import { inventoryReportService } from '../../services/reports/inventoryReportService';
-import { supplierReportService } from '../../services/reports/supplierReportService';
-import { moneyServiceReportService } from '../../services/reports/moneyServiceReportService';
-import { moneyServiceMockService } from '../../services/moneyService/moneyServiceMockService';
-import { easyLoadReportService } from '../../services/reports/easyLoadReportService';
-import { accountReportService } from '../../services/reports/accountReportService';
-import { dailyReconciliationService } from '../../services/reports/dailyReconciliationService';
-import { shiftReportService } from '../../services/reports/shiftReportService';
-import { branchComparisonService } from '../../services/reports/branchComparisonService';
-import { salesReturnMockService } from '../../services/sales/salesReturnMockService';
-import { userMockService } from '../../services/user/userMockService';
 import { salesApiService } from '../../services/sales/salesApiService';
 import { purchaseApiService } from '../../services/purchases/purchaseApiService';
 import { accountApiService } from '../../services/account/accountApiService';
@@ -156,24 +144,40 @@ export const ReportingCenterScreen: React.FC<ReportingCenterScreenProps> = ({
     initialCategory === 'SHIFTS_SETTLEMENTS' ? 'settlements' : 'cash-position'
   );
 
-  const [apiReportSummary, setApiReportSummary] = useState<any | null>(null);
+  const [centerData, setCenterData] = useState<any | null>(null);
+  const [isLoadingCenter, setIsLoadingCenter] = useState(false);
+  const [centerError, setCenterError] = useState<string | null>(null);
+
+  const loadCenter = useCallback(() => {
+    if (!session?.token) return;
+    const scope = isSuperAdmin ? currentBranchId : session?.assignedBranch || '';
+    setIsLoadingCenter(true);
+    setCenterError(null);
+    reportApiService
+      .getCenter({
+        branchId: scope,
+        userId: selectedUserId,
+        from: dateRange.startDate,
+        to: dateRange.endDate,
+      })
+      .then((res) => {
+        if (res?.success) {
+          setCenterData(res);
+        } else {
+          setCenterError('Unable to load reporting data from PostgreSQL.');
+        }
+      })
+      .catch((err: unknown) => {
+        setCenterError(err instanceof Error ? err.message : 'Unable to load reporting data.');
+      })
+      .finally(() => {
+        setIsLoadingCenter(false);
+      });
+  }, [currentBranchId, isSuperAdmin, session?.token, session?.assignedBranch, dateRange.startDate, dateRange.endDate, selectedUserId]);
 
   useEffect(() => {
-    const scope = isSuperAdmin ? currentBranchId : session?.assignedBranch || '';
-    Promise.all([
-      reportApiService.getProfitAndLoss({ branchId: scope }),
-      reportApiService.getSalesReport({ branchId: scope }),
-      reportApiService.getInventoryReport({ branchId: scope }),
-      reportApiService.getReceivablesAndPayables({ branchId: scope }),
-      reportApiService.getCashFlowReport({ branchId: scope }),
-    ])
-      .then(([pnl, sales, inv, rp, cf]) => {
-        setApiReportSummary({ pnl, sales, inv, rp, cf });
-      })
-      .catch(() => {
-        setApiReportSummary(null);
-      });
-  }, [currentBranchId, isSuperAdmin, session, dateRange]);
+    loadCenter();
+  }, [loadCenter]);
 
   useEffect(() => {
     setActiveFamily(normalizeInitialCategory(initialCategory));
@@ -199,13 +203,10 @@ export const ReportingCenterScreen: React.FC<ReportingCenterScreenProps> = ({
     Boolean(session?.permissions.includes('VIEW_MARGIN')) ||
     Boolean(session?.permissions.includes('VIEW_PROFIT_REPORTS'));
 
-  const usersList = useMemo(() => {
-    const raw = userMockService.getUsers(
-      session?.user.role || 'ADMIN',
-      currentBranchId === 'ALL' ? undefined : currentBranchId
-    );
-    return raw.map((u) => ({ id: u.id, name: `${u.fullName} (${u.role})` }));
-  }, [session?.user.role, currentBranchId]);
+  const usersList: Array<{ id: string; name: string }> = useMemo(
+    () => (centerData?.usersList || []) as Array<{ id: string; name: string }>,
+    [centerData?.usersList]
+  );
 
   const [customersList, setCustomersList] = useState<any[]>([]);
   const [suppliersList, setSuppliersList] = useState<any[]>([]);
@@ -246,153 +247,177 @@ export const ReportingCenterScreen: React.FC<ReportingCenterScreenProps> = ({
     if (typeof window !== 'undefined') window.location.hash = hash;
   };
 
-  // Canonical Read-Only Queries
-  const incomeStatement = financialReportService.getIncomeStatement(currentBranchId, dateRange, selectedUserId);
-  const detailedIncome = generalLedgerReportService.getDetailedIncomeLines(currentBranchId, dateRange, selectedUserId);
-  const detailedExpenses = generalLedgerReportService.getDetailedExpenseLines(currentBranchId, dateRange, selectedUserId);
-  const trialBalance = generalLedgerReportService.getTrialBalance(currentBranchId, dateRange);
-  const balanceSheet = generalLedgerReportService.getBalanceSheet(currentBranchId, dateRange.endDate);
-  const branchComparisons = isSuperAdmin ? branchComparisonService.getBranchComparisonRows(dateRange) : [];
+  // Canonical Live PostgreSQL Queries (zero mock/localStorage reads)
+  const emptyIncomeStatement = {
+    branchId: currentBranchId,
+    dateRangeLabel: dateRange.label,
+    grossRetailSales: 0,
+    salesReturns: 0,
+    netRetailSales: 0,
+    retailCOGS: 0,
+    retailGrossProfit: 0,
+    moneyServiceFeeIncome: 0,
+    easyLoadServiceFeeIncome: 0,
+    providerCommissionIncome: 0,
+    totalServiceIncome: 0,
+    operatingExpenses: 0,
+    totalIncome: 0,
+    operatingProfit: 0,
+    netProfit: 0,
+  };
+  const fin = centerData?.financial;
+  const incomeStatement = fin?.incomeStatement || emptyIncomeStatement;
+  const detailedIncome = fin?.detailedIncome || [];
+  const detailedExpenses = fin?.detailedExpenses || [];
+  const trialBalance = fin?.trialBalance || {
+    branchId: currentBranchId,
+    dateRangeLabel: dateRange.label,
+    rows: [],
+    totalDebitTurnover: 0,
+    totalCreditTurnover: 0,
+    totalClosingDebit: 0,
+    totalClosingCredit: 0,
+    difference: 0,
+    isBalanced: true,
+    unbalancedEntriesCount: 0,
+  };
+  const balanceSheet = fin?.balanceSheet || {
+    branchId: currentBranchId,
+    asOfDate: dateRange.endDate,
+    assets: {
+      physicalCash: 0, cashInTransit: 0, bankOnline: 0, digitalWallets: 0,
+      easyLoadCostBasis: 0, easyLoadOperationalFaceValue: 0, inventoryCostValue: 0,
+      customerReceivables: 0, supplierAdvances: 0, loadVendorAdvances: 0,
+      commissionReceivable: 0, items: [], totalAssets: 0,
+    },
+    liabilities: {
+      supplierPayables: 0, loadVendorPayables: 0, customerAdvances: 0,
+      items: [], totalLiabilities: 0,
+    },
+    equity: {
+      openingCapitalAndSeedBaseline: 0, currentPeriodOperatingProfit: 0,
+      inventoryAndVarianceAdjustments: 0, netRetainedEarnings: 0,
+      items: [], totalEquity: 0,
+    },
+    totalLiabilitiesAndEquity: 0,
+    difference: 0,
+    isBalanced: true,
+  };
+  const branchComparisons = isSuperAdmin ? (fin?.branchComparisons || []) : [];
 
-  const retailSummary = salesReportService.getRetailSummary(currentBranchId, dateRange, selectedUserId);
-  const productSales = salesReportService.getProductSalesRows(currentBranchId, dateRange, selectedUserId);
-  const invoices = salesReportService
-    .getFilteredInvoices(currentBranchId, dateRange, selectedUserId)
-    .filter(
-      (inv) =>
-        (selectedCustomerId === 'ALL' ||
-          (selectedCustomerId === 'WALK_IN' ? !inv.customerId : inv.customerId === selectedCustomerId)) &&
-        (selectedStatus === 'ALL' || inv.status === selectedStatus)
-    );
-  const customerOutstanding = salesReportService
-    .getCustomerOutstandingRows(currentBranchId)
-    .filter((c) => selectedCustomerId === 'ALL' || c.customerId === selectedCustomerId);
-  const customerCollections = salesReportService
-    .getCustomerCollectionRows(currentBranchId, dateRange, selectedUserId)
-    .filter((c) => selectedCustomerId === 'ALL' || c.customerId === selectedCustomerId);
-  const customerVoids = salesReportService
-    .getCustomerVoidReportRows(
-      currentBranchId,
-      dateRange,
-      selectedUserId,
-      selectedCustomerId,
-      selectedStatus
-    );
-
-  const inventoryVal = inventoryReportService.getValuationSummary(currentBranchId);
-  const stockReconRows = inventoryReportService.getStockReconciliationRows(currentBranchId, dateRange);
-  const stockMovements = inventoryReportService.getStockMovementRows(currentBranchId, dateRange);
-  const fifoLayers = inventoryReportService.getFifoValuationRows(currentBranchId);
-  const imeiRows = inventoryReportService.getImeiStockRows(currentBranchId);
-  const damageLossRows = inventoryReportService.getDamageLossRows(currentBranchId, dateRange);
-
-  const purchasesSummary = supplierReportService.getPurchasesSummary(currentBranchId, dateRange, selectedUserId);
-  const purchaseVouchers = supplierReportService
-    .getPurchaseVoucherRows(currentBranchId, dateRange, selectedUserId)
-    .filter(
-      (p) =>
-        (selectedSupplierId === 'ALL' || p.supplierId === selectedSupplierId) &&
-        (selectedStatus === 'ALL' || p.status === selectedStatus)
-    );
-  const supplierOutstanding = supplierReportService
-    .getSupplierOutstandingRows(currentBranchId)
-    .filter((s) => selectedSupplierId === 'ALL' || s.supplierId === selectedSupplierId);
-  const supplierPayments = supplierReportService
-    .getSupplierPaymentRows(currentBranchId, dateRange, selectedUserId)
-    .filter((p) => selectedSupplierId === 'ALL' || p.supplierId === selectedSupplierId);
-  const purchaseReturns = supplierReportService
-    .getPurchaseReturnReportRows(currentBranchId, dateRange, selectedUserId)
-    .filter((r) => selectedSupplierId === 'ALL' || r.supplierId === selectedSupplierId);
-
-  const salesReturns = salesReturnMockService.getAllReturns(currentBranchId).filter(
-    (r) => reportDateRangeService.isWithinRange(r.createdAt, dateRange)
+  const sc = centerData?.salesCustomers;
+  const retailSummary = sc?.retailSummary || {
+    grossSales: 0, discountsTotal: 0, netSalesBeforeTax: 0, salesReturnsTotal: 0,
+    taxCollected: 0, grandTotal: 0, totalCOGS: 0, grossRetailProfit: 0,
+    invoicesCount: 0, itemsSoldCount: 0, grossCollections: 0, netCollections: 0,
+  };
+  const productSales = sc?.productSales || [];
+  const invoices = (sc?.invoices || []).filter(
+    (inv: any) =>
+      (selectedCustomerId === 'ALL' ||
+        (selectedCustomerId === 'WALK_IN' ? !inv.customerId : inv.customerId === selectedCustomerId)) &&
+      (selectedStatus === 'ALL' || inv.status === selectedStatus)
   );
-  const stockReturnsRows = useMemo(
-    () => [
-      ...salesReturns.map((r) => ({
-        id: `SR-${r.id}`,
-        refNo: r.voidRef || r.returnNo,
-        type: 'CUSTOMER_RETURN' as const,
-        party: r.customerName,
-        quantity: r.items.reduce((s, i) => s + i.quantity, 0),
-        costValue: r.totalCOGSReversal,
-        actor: r.voidedByName || r.userName,
-        date: r.createdAt,
-      })),
-      ...purchaseReturns.map((p) => ({
-        id: `PR-${p.returnId}`,
-        refNo: p.returnNo,
-        type: 'PURCHASE_RETURN' as const,
-        party: p.supplierName,
-        quantity: 1,
-        costValue: p.totalReturnValue,
-        actor: p.userName,
-        date: p.createdAt,
-      })),
-    ],
-    [salesReturns, purchaseReturns]
+  const customerOutstanding = (sc?.receivables || []).filter(
+    (c: any) => selectedCustomerId === 'ALL' || c.customerId === selectedCustomerId
+  );
+  const customerCollections = (sc?.collections || []).filter(
+    (c: any) => selectedCustomerId === 'ALL' || c.customerId === selectedCustomerId
+  );
+  const customerVoids = (sc?.voids || []).filter(
+    (v: any) => selectedStatus === 'ALL' || v.status === selectedStatus
   );
 
-  const msSummary = moneyServiceReportService.getSummary(currentBranchId, dateRange, selectedUserId);
-  const msProviders = moneyServiceReportService
-    .getProviderRows(currentBranchId, dateRange, selectedUserId)
-    .filter(
-      (p) =>
-        selectedProviderFilter === 'ALL' ||
-        p.providerName.toLowerCase().includes(selectedProviderFilter.toLowerCase())
-    );
-  const msTransactions = moneyServiceMockService
-    .getTransactions(currentBranchId)
-    .filter(
-      (t) =>
-        (!selectedUserId || t.userId.toLowerCase() === selectedUserId.toLowerCase()) &&
-        (selectedProviderFilter === 'ALL' ||
-          t.providerName.toLowerCase().includes(selectedProviderFilter.toLowerCase())) &&
-        (selectedStatus === 'ALL' || t.status === selectedStatus) &&
-        reportDateRangeService.isWithinRange(t.postedAt || t.createdAt, dateRange)
-    );
+  const invData = centerData?.inventoryStock;
+  const inventoryVal = invData?.valuation || {
+    totalSkus: 0, totalUnits: 0, totalCostValuation: 0, lowStockCount: 0, outOfStockCount: 0,
+  };
+  const stockReconRows = invData?.reconciliationRows || [];
+  const stockMovements = invData?.movements || [];
+  const fifoLayers = invData?.fifoLayers || [];
+  const imeiRows = invData?.imeiRows || [];
+  const damageLossRows = invData?.damageLossRows || [];
+  const stockReturnsRows = invData?.stockReturnsRows || [];
 
-  const elSummary = easyLoadReportService.getSummary(currentBranchId, dateRange, selectedUserId);
-  const elProviders = easyLoadReportService
-    .getNetworkRows(currentBranchId, dateRange, selectedUserId)
-    .filter(
-      (n) =>
-        selectedProviderFilter === 'ALL' ||
-        n.providerId === selectedProviderFilter ||
-        n.providerName.toLowerCase() === selectedProviderFilter.toLowerCase()
-    );
-  const elLoadBalances = easyLoadReportService
-    .getLoadBalanceRows(currentBranchId)
-    .filter((b) => selectedProviderFilter === 'ALL' || b.providerId === selectedProviderFilter);
-  const elPurchases = easyLoadReportService
-    .getPurchaseRows(currentBranchId, dateRange, selectedUserId)
-    .filter((p) => selectedProviderFilter === 'ALL' || p.providerId === selectedProviderFilter);
-  const elPackages = easyLoadReportService
-    .getPackageRows(currentBranchId, dateRange, selectedUserId)
-    .filter((p) => selectedProviderFilter === 'ALL' || p.providerId === selectedProviderFilter);
-  const elTransactions = easyLoadReportService
-    .getTransactionRows(currentBranchId, dateRange, selectedUserId)
-    .filter((t) => selectedProviderFilter === 'ALL' || t.providerId === selectedProviderFilter);
-  const elVendors = easyLoadReportService.getVendorPayableRows(currentBranchId);
-  const elReturns = easyLoadReportService.getVendorReturnRows(currentBranchId, dateRange, selectedUserId);
-
-  const custodyBreakdown = accountReportService.getPhysicalCashCustodyBreakdown(currentBranchId);
-  const reconciliation = dailyReconciliationService.getReconciliation(currentBranchId, dateRange);
-  const accountItems = accountReportService
-    .getAccountReconciliationItems(currentBranchId, dateRange)
-    .filter((a) => selectedAccountId === 'ALL' || a.accountId === selectedAccountId);
-  const accountLedger = accountReportService.getAccountLedgerEntries(
-    currentBranchId,
-    dateRange,
-    selectedAccountId === 'ALL' ? undefined : selectedAccountId,
-    selectedUserId
+  const psData = centerData?.purchasesSuppliers;
+  const purchasesSummary = psData?.summary || {
+    totalPurchasesValue: 0, totalSupplierPayments: 0, returnsValue: 0,
+  };
+  const purchaseVouchers = (psData?.vouchers || []).filter(
+    (p: any) =>
+      (selectedSupplierId === 'ALL' || p.supplierId === selectedSupplierId) &&
+      (selectedStatus === 'ALL' || p.status === selectedStatus)
   );
-  const transfers = accountReportService.getTransfers(currentBranchId, dateRange, selectedUserId);
-  const cashTransfers = accountReportService.getInterBranchCashTransfers(currentBranchId, dateRange);
-  const settlements = shiftReportService
-    .getFilteredSettlements(currentBranchId, dateRange)
-    .filter((s) => selectedStatus === 'ALL' || s.status === selectedStatus);
-  const userCashRows = generalLedgerReportService.getUserCashOverview(currentBranchId, dateRange, selectedUserId);
+  const supplierOutstanding = (psData?.suppliers || []).filter(
+    (s: any) => selectedSupplierId === 'ALL' || s.supplierId === selectedSupplierId
+  );
+  const supplierPayments = (psData?.payments || []).filter(
+    (p: any) => selectedSupplierId === 'ALL' || p.supplierId === selectedSupplierId
+  );
+  const purchaseReturns = (psData?.returns || []).filter(
+    (r: any) => selectedSupplierId === 'ALL' || r.supplierId === selectedSupplierId
+  );
+
+  const msData = centerData?.moneyServices;
+  const msSummary = msData?.summary || {
+    principalVolume: 0, feeIncome: 0, postedCount: 0, outstandingReceivables: 0,
+  };
+  const msProviders = (msData?.providers || []).filter(
+    (p: any) =>
+      selectedProviderFilter === 'ALL' ||
+      String(p.providerName || '').toLowerCase().includes(selectedProviderFilter.toLowerCase())
+  );
+  const msTransactions = (msData?.transactions || []).filter(
+    (t: any) =>
+      (selectedProviderFilter === 'ALL' ||
+        String(t.providerName || '').toLowerCase().includes(selectedProviderFilter.toLowerCase())) &&
+      (selectedStatus === 'ALL' || t.status === selectedStatus)
+  );
+
+  const elData = centerData?.easyLoad;
+  const elSummary = elData?.summary || {
+    faceValue: 0, totalIncome: 0, marginProfit: 0, providerCommission: 0, totalVendorPayables: 0,
+  };
+  const elProviders = (elData?.providers || []).filter(
+    (n: any) =>
+      selectedProviderFilter === 'ALL' ||
+      n.providerId === selectedProviderFilter ||
+      String(n.providerName || '').toLowerCase() === selectedProviderFilter.toLowerCase()
+  );
+  const elLoadBalances = elData?.loadBalances || [];
+  const elPurchases = (elData?.purchases || []).filter(
+    (p: any) => selectedProviderFilter === 'ALL' || p.providerId === selectedProviderFilter
+  );
+  const elPackages = (elData?.packages || []).filter(
+    (p: any) => selectedProviderFilter === 'ALL' || p.providerId === selectedProviderFilter
+  );
+  const elTransactions = (elData?.transactions || []).filter(
+    (t: any) => selectedProviderFilter === 'ALL' || t.providerId === selectedProviderFilter
+  );
+  const elVendors = elData?.vendorRows || [];
+  const elReturns = elData?.vendorReturns || [];
+
+  const csData = centerData?.cashSettlements;
+  const custodyBreakdown = csData?.custodyBreakdown || {
+    totalPhysicalCash: 0, managementSafeCash: 0, superAdminCustodyCash: 0,
+    adminCustodyCash: 0, salesCustodyCash: 0, cashInTransit: 0,
+  };
+  const reconciliation = csData?.reconciliation || {
+    dateRangeLabel: dateRange.label,
+    cashReconciliation: { expectedClosingCash: 0, cashVariance: 0 },
+  };
+  const accountItems = (csData?.accountItems || []).filter(
+    (a: any) => selectedAccountId === 'ALL' || a.accountId === selectedAccountId
+  );
+  const accountLedger = (csData?.ledgerEntries || []).filter(
+    (e: any) => selectedAccountId === 'ALL' || e.accountId === selectedAccountId
+  );
+  const transfers = csData?.transfers || [];
+  const cashTransfers = csData?.cashTransfers || [];
+  const settlements = (csData?.settlements || []).filter(
+    (s: any) => selectedStatus === 'ALL' || s.status === selectedStatus
+  );
+  const userCashRows = csData?.userCashRows || [];
 
   const q = searchQuery.trim().toLowerCase();
   const filterSearch = <T,>(rows: T[]): T[] => {
@@ -412,9 +437,9 @@ export const ReportingCenterScreen: React.FC<ReportingCenterScreenProps> = ({
         if (financialTab === 'trial') return filterSearch<Record<string, unknown>>(trialBalance.rows as unknown as Record<string, unknown>[]);
         if (financialTab === 'bs') {
           return [
-            ...balanceSheet.assets.items.map((i) => ({ section: 'Asset', ...i })),
-            ...balanceSheet.liabilities.items.map((i) => ({ section: 'Liability', ...i })),
-            ...balanceSheet.equity.items.map((i) => ({ section: 'Equity', ...i })),
+            ...balanceSheet.assets.items.map((i: any) => ({ section: 'Asset', ...i })),
+            ...balanceSheet.liabilities.items.map((i: any) => ({ section: 'Liability', ...i })),
+            ...balanceSheet.equity.items.map((i: any) => ({ section: 'Equity', ...i })),
           ];
         }
         if (financialTab === 'detailed-income') return detailedIncome as unknown as Record<string, unknown>[];
@@ -538,12 +563,37 @@ export const ReportingCenterScreen: React.FC<ReportingCenterScreenProps> = ({
             </h2>
             <p className="text-[11px] text-slate-500 truncate">
               {activeFamily === 'HOME'
-                ? '7 canonical read-only reporting families'
+                ? '7 canonical PostgreSQL reporting families'
                 : `${branchName} · ${dateRange.label}`}
             </p>
           </div>
         </div>
+        <button
+          type="button"
+          onClick={loadCenter}
+          disabled={isLoadingCenter}
+          className="h-8 w-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 flex items-center justify-center cursor-pointer disabled:opacity-50 shrink-0"
+          aria-label="Refresh reports"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${isLoadingCenter ? 'animate-spin' : ''}`} />
+        </button>
       </div>
+
+      {centerError && (
+        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-2">
+          <span className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{centerError}</span>
+          </span>
+          <button
+            type="button"
+            onClick={loadCenter}
+            className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-semibold text-[11px] cursor-pointer shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Filters are rendered strictly inside opened Report Families, NEVER on Reporting Home */}
       {activeFamily !== 'HOME' && (

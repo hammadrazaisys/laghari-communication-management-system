@@ -123,4 +123,42 @@ export const salesController = {
       next(err);
     }
   },
+
+  async listVoidRequests(req: Request, res: Response, next: NextFunction) {
+    try {
+      const branchId = typeof req.query.branchId === 'string' ? req.query.branchId : undefined;
+      const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+      const requests = await salesService.listVoidRequests(req.auth!, { branchId, status });
+      res.json({ success: true, requests });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async createVoidRequest(req: Request, res: Response, next: NextFunction) {
+    try {
+      const request = await salesService.createVoidRequest(req.auth!, req.body);
+      res.status(201).json({ success: true, request });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async approveVoidRequest(req: Request, res: Response, next: NextFunction) {
+    try {
+      const request = await salesService.approveVoidRequest(req.auth!, String(req.params.id), req.body || {});
+      res.json({ success: true, request });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async rejectVoidRequest(req: Request, res: Response, next: NextFunction) {
+    try {
+      const request = await salesService.rejectVoidRequest(req.auth!, String(req.params.id), req.body || {});
+      res.json({ success: true, request });
+    } catch (err) {
+      next(err);
+    }
+  },
 };

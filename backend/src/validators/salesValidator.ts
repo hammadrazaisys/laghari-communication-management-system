@@ -7,7 +7,20 @@ export const idParamSchema = Joi.object({
 export const salesQuerySchema = Joi.object({
   branchId: Joi.string().trim().min(1).optional(),
   search: Joi.string().trim().max(100).optional(),
-  status: Joi.string().valid('ACTIVE', 'INACTIVE', 'UNPAID', 'PARTIALLY_PAID', 'PAID').optional(),
+  status: Joi.string().valid('ACTIVE', 'INACTIVE', 'UNPAID', 'PARTIALLY_PAID', 'PAID', 'REQUESTED', 'APPROVED', 'REJECTED', 'POSTED', 'REVERSED').optional(),
+});
+
+export const createSaleVoidRequestSchema = Joi.object({
+  saleId: Joi.string().trim().min(1).required(),
+  shiftId: Joi.string().trim().min(1).allow(null, '').optional(),
+  reason: Joi.string().trim().min(3).max(255).required(),
+  refundAccountId: Joi.string().trim().min(1).allow(null, '').optional(),
+  idempotencyKey: Joi.string().trim().min(4).max(120).optional(),
+});
+
+export const reviewSaleVoidRequestSchema = Joi.object({
+  resolutionNotes: Joi.string().trim().max(255).allow('', null).optional(),
+  refundAccountId: Joi.string().trim().min(1).allow(null, '').optional(),
 });
 
 export const createCustomerSchema = Joi.object({

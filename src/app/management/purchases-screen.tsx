@@ -190,7 +190,7 @@ export const PurchasesScreen: React.FC<{
 
     if (!matchesSearch) return false;
 
-    const balance = supplierLedgerMockService.getSupplierBalance(s.id, currentBranchId);
+    const balance = supplierBalances[s.id] ?? 0;
 
     if (supplierFilterChip === 'ACTIVE' && s.status !== 'ACTIVE') return false;
     if (supplierFilterChip === 'INACTIVE' && s.status !== 'INACTIVE') return false;

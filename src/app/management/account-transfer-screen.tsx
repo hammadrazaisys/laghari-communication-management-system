@@ -1,14 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
-import {
-  paymentAccountMockService,
-  PaymentAccount,
-} from '../../services/account/paymentAccountMockService';
-import {
-  accountTransferMockService,
-  AccountTransferRecord,
-} from '../../services/account/accountTransferMockService';
+import type { PaymentAccount } from '../../services/account/paymentAccountMockService';
+import type { AccountTransferRecord } from '../../services/account/accountTransferMockService';
 import { StatusBadge } from '../../components/ui/status-badge';
 import { CurrencyText } from '../../components/ui/currency-text';
 import { BranchGateBanner } from '../../components/ui/branch-gate-banner';
@@ -35,8 +29,9 @@ export const AccountTransferScreen: React.FC = () => {
   const isSuperAdmin = session?.user.role === 'SUPER_ADMIN';
 
   const [activeTab, setActiveTab] = useState<'new' | 'shared' | 'history'>('new');
-  const sharedMasters = paymentAccountMockService.getSharedAccountMasters();
-  const [selectedMasterId, setSelectedMasterId] = useState(sharedMasters[0]?.accountId || '');
+  const [sharedMasters, setSharedMasters] = useState<any[]>([]);
+  const [sharedHistory, setSharedHistory] = useState<any[]>([]);
+  const [selectedMasterId, setSelectedMasterId] = useState('');
   const [fromSliceId, setFromSliceId] = useState('');
   const [toSliceId, setToSliceId] = useState('');
   const [accounts, setAccounts] = useState<PaymentAccount[]>([]);
@@ -53,9 +48,13 @@ export const AccountTransferScreen: React.FC = () => {
 
   const refreshFromApi = async (scope: string) => {
     try {
-      const [accRes, trfRes] = await Promise.all([
+      const [accRes, trfRes, mastersRes, sharedHistRes] = await Promise.all([
         accountApiService.listAccounts(scope),
         accountApiService.listTransfers(scope),
+        accountApiService.listSharedMasters().catch(() => ({ masters: [] })),
+        isSuperAdmin
+          ? accountApiService.listSharedAllocationTransfers().catch(() => ({ transfers: [] }))
+          : Promise.resolve({ transfers: [] }),
       ]);
       if (accRes?.accounts) {
         setAccounts(accRes.accounts.map((a) => mapApiPaymentAccount(a)));
@@ -63,6 +62,14 @@ export const AccountTransferScreen: React.FC = () => {
       if (trfRes?.transfers) {
         setTransfers(trfRes.transfers.map((t) => mapApiTransfer(t)));
       }
+      const nextMasters = mastersRes?.masters || [];
+      setSharedMasters(nextMasters);
+      setSelectedMasterId((prev) =>
+        prev && nextMasters.some((m: any) => m.masterAccountId === prev)
+          ? prev
+          : nextMasters[0]?.masterAccountId || ''
+      );
+      setSharedHistory(sharedHistRes?.transfers || []);
     } catch {
       // Never substitute fake accounts/transfers on API failure
     }
@@ -392,25 +399,42 @@ export const AccountTransferScreen: React.FC = () => {
             </p>
           ) : (
             <form
-              onSubmit={(e) => {
+              onSubmit={async (e) => {
                 e.preventDefault();
                 setFormError(null);
                 setTransferSuccess(null);
-                const res = accountTransferMockService.executeSharedBranchAllocationTransfer({
-                  masterAccountId: selectedMasterId,
-                  fromSliceAccountId: fromSliceId,
-                  toSliceAccountId: toSliceId,
-                  amount: numAmount,
-                  reference: referenceInput,
-                  notes: notesInput,
-                  userId: session?.user.id || '',
-                  userName: session?.user.fullName,
-                });
-                if (!res.success) {
-                  setFormError(res.error || 'Shared allocation transfer failed.');
-                } else {
-                  setTransferSuccess(res.transfer || null);
+                try {
+                  const res = await accountApiService.executeSharedAllocationTransfer({
+                    masterAccountId: selectedMasterId,
+                    fromAccountId: fromSliceId,
+                    toAccountId: toSliceId,
+                    amount: numAmount,
+                    reference: referenceInput || undefined,
+                    notes: notesInput || undefined,
+                    idempotencyKey: `shal-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                  });
+                  const t = res.transfer;
+                  setTransferSuccess({
+                    id: t.id,
+                    reference: t.reference,
+                    fromAccountId: t.fromAccountId,
+                    fromAccountName: t.fromAccountId,
+                    toAccountId: t.toAccountId,
+                    toAccountName: t.toAccountId,
+                    amount: Number(t.amount || numAmount),
+                    notes: t.notes || '',
+                    status: t.status || 'COMPLETED',
+                    branchId: t.fromBranchId,
+                    branchName: 'Shared Allocation',
+                    userId: session?.user.id || '',
+                    userName: session?.user.fullName || 'Super Admin',
+                    timestamp: t.createdAt || new Date().toISOString(),
+                  });
                   setAmountInput('');
+                  setNotesInput('');
+                  await refreshFromApi(isSuperAdmin ? currentBranchId : session?.assignedBranch || '');
+                } catch (err: any) {
+                  setFormError(err?.message || 'Shared allocation transfer failed.');
                 }
               }}
               className="space-y-3"
@@ -433,16 +457,17 @@ export const AccountTransferScreen: React.FC = () => {
                   }}
                   className="w-full h-10 px-3 rounded-lg border border-slate-300 text-xs"
                 >
-                  {sharedMasters.map((m) => (
-                    <option key={m.accountId} value={m.accountId}>
+                  {sharedMasters.map((m: any) => (
+                    <option key={m.masterAccountId} value={m.masterAccountId}>
                       {m.accountName} ({m.provider} · Company Bal: Rs{' '}
-                      {paymentAccountMockService.getCompanyOperationalBalanceForMaster(m.accountId).toLocaleString()})
+                      {Number(m.companyTotalBalance || 0).toLocaleString()})
                     </option>
                   ))}
                 </select>
               </div>
               {(() => {
-                const slices = paymentAccountMockService.getBranchAllocationsForMaster(selectedMasterId);
+                const selectedMaster = sharedMasters.find((m: any) => m.masterAccountId === selectedMasterId);
+                const slices = selectedMaster?.slices || [];
                 return (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
@@ -456,9 +481,9 @@ export const AccountTransferScreen: React.FC = () => {
                         required
                       >
                         <option value="">Select source...</option>
-                        {slices.map((s) => (
+                        {slices.map((s: any) => (
                           <option key={s.accountId} value={s.accountId}>
-                            {s.branchName} (Rs {s.currentOperationalBalance.toLocaleString()})
+                            {s.branchName} (Rs {Number(s.currentBalance || 0).toLocaleString()})
                           </option>
                         ))}
                       </select>
@@ -475,10 +500,10 @@ export const AccountTransferScreen: React.FC = () => {
                       >
                         <option value="">Select destination...</option>
                         {slices
-                          .filter((s) => s.accountId !== fromSliceId)
-                          .map((s) => (
+                          .filter((s: any) => s.accountId !== fromSliceId)
+                          .map((s: any) => (
                             <option key={s.accountId} value={s.accountId}>
-                              {s.branchName} (Rs {s.currentOperationalBalance.toLocaleString()})
+                              {s.branchName} (Rs {Number(s.currentBalance || 0).toLocaleString()})
                             </option>
                           ))}
                       </select>
@@ -505,6 +530,22 @@ export const AccountTransferScreen: React.FC = () => {
               >
                 Reallocate Shared Branch Balance
               </button>
+              {sharedHistory.length > 0 && (
+                <div className="pt-3 border-t border-slate-200 space-y-2">
+                  <h4 className="text-[11px] font-semibold text-slate-700">Recent Shared Allocations ({sharedHistory.length})</h4>
+                  {sharedHistory.slice(0, 10).map((sh: any) => (
+                    <div key={sh.id} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between text-[11px]">
+                      <div className="min-w-0">
+                        <span className="font-mono font-semibold text-slate-900">{sh.reference}</span>
+                        <span className="block text-slate-500 truncate">
+                          {sh.fromBranchName} → {sh.toBranchName} · {sh.status}
+                        </span>
+                      </div>
+                      <span className="font-semibold text-slate-900 shrink-0">Rs {Number(sh.amount).toLocaleString()}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </form>
           )}
         </div>

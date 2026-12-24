@@ -770,4 +770,350 @@ export const salesService = {
       orderBy: { createdAt: 'desc' },
     });
   },
+
+  async listVoidRequests(auth: AuthContext, query: { branchId?: string; status?: string }) {
+    const scopeBranch = resolveOperationalBranch(auth, query.branchId, false);
+    const rows = await prisma.saleVoidRequest.findMany({
+      where: {
+        ...(scopeBranch === 'ALL' ? {} : { branchId: scopeBranch }),
+        ...(query.status ? { status: query.status } : {}),
+      },
+      include: {
+        sale: {
+          select: {
+            id: true,
+            invoiceNo: true,
+            grandTotal: true,
+            paidAmount: true,
+            outstandingAmount: true,
+            customerName: true,
+            status: true,
+            paymentStatus: true,
+            branchId: true,
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 200,
+    });
+
+    const userIds = Array.from(
+      new Set(rows.flatMap((r) => [r.requestedById, r.reviewedById]).filter((x): x is string => Boolean(x)))
+    );
+    const brIds = Array.from(new Set(rows.map((r) => r.branchId).filter(Boolean)));
+    const [users, branches] = await Promise.all([
+      userIds.length
+        ? prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, fullName: true, role: true } })
+        : [],
+      brIds.length
+        ? prisma.branch.findMany({ where: { id: { in: brIds } }, select: { id: true, name: true, code: true } })
+        : [],
+    ]);
+    const uMap = new Map(users.map((u) => [u.id, u]));
+    const bMap = new Map(branches.map((b) => [b.id, b]));
+
+    return rows.map((r) => ({
+      ...r,
+      invoiceNo: r.sale?.invoiceNo || r.saleId,
+      grandTotal: r.sale?.grandTotal ?? 0,
+      paidAmount: r.sale?.paidAmount ?? 0,
+      customerName: r.sale?.customerName || 'Walk-in Customer',
+      saleStatus: r.sale?.status || 'POSTED',
+      requestedByName: uMap.get(r.requestedById)?.fullName || r.requestedById,
+      requestedByRole: uMap.get(r.requestedById)?.role || '',
+      reviewedByName: r.reviewedById ? uMap.get(r.reviewedById)?.fullName || r.reviewedById : null,
+      branchName: bMap.get(r.branchId)?.name || r.branchId,
+    }));
+  },
+
+  async createVoidRequest(
+    auth: AuthContext,
+    data: {
+      saleId: string;
+      shiftId?: string | null;
+      reason: string;
+      refundAccountId?: string | null;
+      idempotencyKey?: string;
+    }
+  ) {
+    if (data.idempotencyKey) {
+      const existing = await prisma.saleVoidRequest.findUnique({ where: { idempotencyKey: data.idempotencyKey } });
+      if (existing) return existing;
+    }
+
+    const sale = await prisma.sale.findUnique({
+      where: { id: data.saleId },
+      include: { returns: true },
+    });
+    if (!sale) throw new AppError(404, 'Sales invoice not found.', 'SALE_NOT_FOUND');
+
+    resolveOperationalBranch(auth, sale.branchId, true);
+
+    if (sale.status === 'REVERSED') {
+      throw new AppError(409, 'Sales invoice is already voided/reversed.', 'ALREADY_REVERSED');
+    }
+    if (sale.returns.length > 0) {
+      throw new AppError(
+        409,
+        'This invoice already has partial sales returns. Use Sales Return for remaining items instead of a full void.',
+        'PARTIAL_RETURNS_EXIST'
+      );
+    }
+
+    try {
+      const created = await prisma.saleVoidRequest.create({
+        data: {
+          saleId: sale.id,
+          branchId: sale.branchId,
+          shiftId: data.shiftId || null,
+          requestedById: auth.userId,
+          reason: data.reason.trim(),
+          refundAccountId: data.refundAccountId || null,
+          idempotencyKey: data.idempotencyKey || null,
+          status: 'REQUESTED',
+        },
+      });
+      await prisma.auditLog.create({
+        data: {
+          actorUserId: auth.userId,
+          branchId: sale.branchId,
+          action: 'SALE_VOID_REQUESTED',
+          entityType: 'SALE_VOID_REQUEST',
+          entityId: created.id,
+          details: { saleId: sale.id, invoiceNo: sale.invoiceNo, reason: created.reason },
+        },
+      });
+      return created;
+    } catch (err: any) {
+      if (err?.code === 'P2002') {
+        throw new AppError(409, 'A pending void request already exists for this invoice.', 'DUPLICATE_PENDING_REQUEST');
+      }
+      throw err;
+    }
+  },
+
+  async approveVoidRequest(
+    auth: AuthContext,
+    requestId: string,
+    data: { resolutionNotes?: string | null; refundAccountId?: string | null }
+  ) {
+    if (auth.role === 'SALES') {
+      throw new AppError(403, 'Sales users cannot approve invoice void requests.', 'FORBIDDEN');
+    }
+
+    return prisma.$transaction(async (tx) => {
+      const reqRow = await tx.saleVoidRequest.findUnique({ where: { id: requestId } });
+      if (!reqRow) throw new AppError(404, 'Invoice void request not found.', 'NOT_FOUND');
+
+      resolveOperationalBranch(auth, reqRow.branchId, true);
+
+      if (reqRow.requestedById === auth.userId) {
+        throw new AppError(
+          403,
+          'Separation of duties violation: the requester cannot approve their own invoice void request.',
+          'SELF_APPROVAL_FORBIDDEN'
+        );
+      }
+
+      const claim = await tx.saleVoidRequest.updateMany({
+        where: { id: requestId, status: 'REQUESTED' },
+        data: {
+          status: 'APPROVED',
+          reviewedById: auth.userId,
+          reviewedAt: new Date(),
+          resolutionNotes: data.resolutionNotes?.trim() || null,
+          ...(data.refundAccountId ? { refundAccountId: data.refundAccountId } : {}),
+        },
+      });
+      if (claim.count === 0) {
+        throw new AppError(409, 'Void request has already been processed.', 'ALREADY_PROCESSED');
+      }
+
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT id FROM "Sale" WHERE id = ${reqRow.saleId} FOR UPDATE`;
+      }
+
+      const sale = await tx.sale.findUnique({
+        where: { id: reqRow.saleId },
+        include: { lines: true, payments: true, returns: true },
+      });
+      if (!sale) throw new AppError(404, 'Sales invoice not found.', 'SALE_NOT_FOUND');
+      if (sale.status === 'REVERSED') {
+        throw new AppError(409, 'Sales invoice is already voided/reversed.', 'ALREADY_REVERSED');
+      }
+      if (sale.returns.length > 0) {
+        throw new AppError(
+          409,
+          'Cannot fully void an invoice with existing partial sales returns.',
+          'PARTIAL_RETURNS_EXIST'
+        );
+      }
+
+      const voidRef = `VOID-${sale.invoiceNo}`;
+
+      // 1. Restore stock, FIFO layers, serialized devices, and post StockMovement
+      for (const line of sale.lines) {
+        const unitCost = line.quantity > 0 ? roundMoney(line.cogsTotal / line.quantity) : 0;
+        if (line.deviceIds && line.deviceIds.length > 0) {
+          await tx.inventoryDevice.updateMany({
+            where: { id: { in: line.deviceIds } },
+            data: { stockStatus: 'AVAILABLE' },
+          });
+        }
+        await tx.fifoCostLayer.create({
+          data: {
+            branchId: sale.branchId,
+            productId: line.productId,
+            initialQty: line.quantity,
+            remainingQty: line.quantity,
+            unitCost,
+            sourceType: 'SALE_VOID_IN',
+            sourceReference: voidRef,
+          },
+        });
+        await tx.branchStock.upsert({
+          where: { branchId_productId: { branchId: sale.branchId, productId: line.productId } },
+          create: { branchId: sale.branchId, productId: line.productId, quantity: line.quantity },
+          update: { quantity: { increment: line.quantity } },
+        });
+        await tx.stockMovement.create({
+          data: {
+            branchId: sale.branchId,
+            productId: line.productId,
+            movementType: 'SALES_RETURN_IN',
+            quantity: line.quantity,
+            unitCost,
+            totalCost: line.cogsTotal,
+            sourceReference: voidRef,
+            reason: `Approved void: ${reqRow.reason}`,
+            actorUserId: auth.userId,
+          },
+        });
+      }
+
+      // 2. Reverse payment collections idempotently & atomically
+      const overrideRefundAccountId = data.refundAccountId || reqRow.refundAccountId || null;
+      for (const payment of sale.payments) {
+        if (payment.appliedAmount <= 0) continue;
+        const targetAccountId = overrideRefundAccountId || payment.paymentAccountId;
+        await accountService.postLedgerMovementTx(tx, {
+          accountId: targetAccountId,
+          branchId: sale.branchId,
+          entryType: 'SALE_REFUND',
+          sourceModule: 'SALE_VOID',
+          sourceId: requestId,
+          referenceNo: voidRef,
+          description: `Invoice Void Refund ${sale.invoiceNo} (${payment.paymentMethod})`,
+          direction: 'OUT',
+          amount: payment.appliedAmount,
+          actorUserId: auth.userId,
+          idempotencyKey: `salevoid-pay:${payment.id}`,
+        });
+      }
+
+      // 3. Reverse registered customer ledger postings
+      if (sale.customerId) {
+        await tx.customerLedgerEntry.create({
+          data: {
+            customerId: sale.customerId,
+            branchId: sale.branchId,
+            entryType: 'RETURN_CREDIT',
+            referenceNo: voidRef,
+            description: `Void credit for invoice ${sale.invoiceNo}`,
+            debit: 0,
+            credit: sale.grandTotal,
+            actorUserId: auth.userId,
+          },
+        });
+        if (sale.paidAmount > 0) {
+          await tx.customerLedgerEntry.create({
+            data: {
+              customerId: sale.customerId,
+              branchId: sale.branchId,
+              entryType: 'REFUND_PAID',
+              referenceNo: voidRef,
+              description: `Void refund reversal for invoice ${sale.invoiceNo}`,
+              debit: sale.paidAmount,
+              credit: 0,
+              actorUserId: auth.userId,
+            },
+          });
+        }
+      }
+
+      await tx.sale.update({
+        where: { id: sale.id },
+        data: { status: 'REVERSED' },
+      });
+
+      const updatedReq = await tx.saleVoidRequest.findUniqueOrThrow({ where: { id: requestId } });
+      await tx.auditLog.create({
+        data: {
+          actorUserId: auth.userId,
+          branchId: sale.branchId,
+          action: 'SALE_VOID_APPROVED',
+          entityType: 'SALE_VOID_REQUEST',
+          entityId: requestId,
+          details: {
+            saleId: sale.id,
+            invoiceNo: sale.invoiceNo,
+            requestedById: reqRow.requestedById,
+            grandTotal: sale.grandTotal,
+            paidAmount: sale.paidAmount,
+          },
+        },
+      });
+      return updatedReq;
+    });
+  },
+
+  async rejectVoidRequest(
+    auth: AuthContext,
+    requestId: string,
+    data: { resolutionNotes?: string | null }
+  ) {
+    if (auth.role === 'SALES') {
+      throw new AppError(403, 'Sales users cannot reject invoice void requests.', 'FORBIDDEN');
+    }
+    return prisma.$transaction(async (tx) => {
+      const reqRow = await tx.saleVoidRequest.findUnique({ where: { id: requestId } });
+      if (!reqRow) throw new AppError(404, 'Invoice void request not found.', 'NOT_FOUND');
+
+      resolveOperationalBranch(auth, reqRow.branchId, true);
+
+      if (reqRow.requestedById === auth.userId) {
+        throw new AppError(
+          403,
+          'Separation of duties violation: the requester cannot reject their own invoice void request.',
+          'SELF_APPROVAL_FORBIDDEN'
+        );
+      }
+
+      const claim = await tx.saleVoidRequest.updateMany({
+        where: { id: requestId, status: 'REQUESTED' },
+        data: {
+          status: 'REJECTED',
+          reviewedById: auth.userId,
+          reviewedAt: new Date(),
+          resolutionNotes: data.resolutionNotes?.trim() || null,
+        },
+      });
+      if (claim.count === 0) {
+        throw new AppError(409, 'Void request has already been processed.', 'ALREADY_PROCESSED');
+      }
+
+      const updatedReq = await tx.saleVoidRequest.findUniqueOrThrow({ where: { id: requestId } });
+      await tx.auditLog.create({
+        data: {
+          actorUserId: auth.userId,
+          branchId: reqRow.branchId,
+          action: 'SALE_VOID_REJECTED',
+          entityType: 'SALE_VOID_REQUEST',
+          entityId: requestId,
+          details: { saleId: reqRow.saleId, resolutionNotes: updatedReq.resolutionNotes },
+        },
+      });
+      return updatedReq;
+    });
+  },
 };

@@ -23,19 +23,15 @@ import { cn } from '../../utils/cn';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
 import { SalesInvoice, Customer } from '../../types/sales';
-import { salesMockService, getCanonicalInvoicePaymentMethod } from '../../services/sales/salesMockService';
-import { salesReturnMockService } from '../../services/sales/salesReturnMockService';
-import { salesReversalMockService } from '../../services/sales/salesReversalMockService';
-import { customerMockService } from '../../services/customer/customerMockService';
-import { customerLedgerMockService } from '../../services/customer/customerLedgerMockService';
-import { moneyServiceMockService } from '../../services/moneyService/moneyServiceMockService';
+import { getCanonicalInvoicePaymentMethod } from '../../services/sales/salesMockService';
+import type { EasyLoadTransaction } from '../../services/easyLoad/easyLoadMockService';
 import { MoneyServiceTransaction } from '../../types/moneyService';
-import { easyLoadMockService, EasyLoadTransaction } from '../../services/easyLoad/easyLoadMockService';
 import { ReceiptModal } from '../../components/sales/receipt-modal';
 import { CurrencyText } from '../../components/ui/currency-text';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { salesApiService } from '../../services/sales/salesApiService';
+import { moneyServicesApiService } from '../../services/moneyService/moneyServicesApiService';
 import { mapApiSalesInvoice } from '../../services/api/domainMappers';
 
 export const SalesHistoryScreen: React.FC = () => {
@@ -46,16 +42,10 @@ export const SalesHistoryScreen: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeTab, setActiveTab] = useState<'All' | 'Sales' | 'Money' | 'Easy Load'>('All');
 
-  // Datasets
-  const [invoices, setInvoices] = useState<SalesInvoice[]>(() =>
-    salesMockService.getAllInvoices(branchId)
-  );
-  const [moneyTransactions, setMoneyTransactions] = useState<MoneyServiceTransaction[]>(() =>
-    moneyServiceMockService.getTransactions(branchId)
-  );
-  const [loadTransactions, setLoadTransactions] = useState<EasyLoadTransaction[]>(() =>
-    easyLoadMockService.getTransactions(branchId)
-  );
+  // Datasets (live PostgreSQL APIs only)
+  const [invoices, setInvoices] = useState<SalesInvoice[]>([]);
+  const [moneyTransactions, setMoneyTransactions] = useState<MoneyServiceTransaction[]>([]);
+  const [loadTransactions, setLoadTransactions] = useState<EasyLoadTransaction[]>([]);
 
   // Print preview & tiny prompts (detail screens route cleanly to full pages)
   const [invoiceForReceipt, setInvoiceForReceipt] = useState<SalesInvoice | null>(null);
@@ -69,46 +59,96 @@ export const SalesHistoryScreen: React.FC = () => {
   const [selectedLoadTxn, setSelectedLoadTxn] = useState<EasyLoadTransaction | null>(null);
 
   // Customer Picker for Sales Collect Payment Workflow Page (Pay Specific Invoice OR Pay Total Customer Balance)
-  const [customers, setCustomers] = useState<Customer[]>(() => customerMockService.getCustomers());
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [customerBalances, setCustomerBalances] = useState<Record<string, number>>({});
   const [customerPickerOpen, setCustomerPickerOpen] = useState(false);
   const [custQuery, setCustQuery] = useState('');
 
   const refreshData = () => {
-    setInvoices(salesMockService.getAllInvoices(branchId));
-    setMoneyTransactions(moneyServiceMockService.getTransactions(branchId));
-    setLoadTransactions(easyLoadMockService.getTransactions(branchId));
-    setCustomers(customerMockService.getCustomers());
-  };
-
-  useEffect(() => {
     Promise.all([
       salesApiService.listSales(branchId),
       salesApiService.listCustomers(branchId),
+      moneyServicesApiService.listTransactions(branchId),
+      moneyServicesApiService.listEasyLoadTransactions({ branchId }),
     ])
-      .then(([salesRes, custRes]) => {
+      .then(async ([salesRes, custRes, msRes, elRes]) => {
         if (salesRes?.sales) {
           setInvoices(salesRes.sales.map((s) => mapApiSalesInvoice(s)));
         }
-        if (custRes?.customers) {
-          setCustomers(
-            custRes.customers.map((c: any) => ({
-              id: c.id,
-              customerCode: c.customerCode || c.id,
-              name: c.name,
-              mobile: c.mobile || '',
-              customerType: c.customerType || 'RETAIL',
-              openingBalance: Number(c.openingBalance || 0),
-              status: c.status || 'ACTIVE',
-              branchId: c.branchId || undefined,
-              createdAt: c.createdAt || new Date().toISOString(),
-              createdBy: c.createdById || 'System',
-            }))
+        const mappedCustomers: Customer[] = (custRes?.customers || []).map((c: any) => ({
+          id: c.id,
+          customerCode: c.customerCode || c.id,
+          name: c.name,
+          mobile: c.mobile || '',
+          customerType: c.customerType || 'RETAIL',
+          openingBalance: Number(c.openingBalance || 0),
+          status: c.status || 'ACTIVE',
+          branchId: c.branchId || undefined,
+          createdAt: c.createdAt || new Date().toISOString(),
+          createdBy: c.createdById || 'System',
+        }));
+        setCustomers(mappedCustomers);
+        if (mappedCustomers.length > 0) {
+          const entries = await Promise.all(
+            mappedCustomers.map((c) =>
+              salesApiService
+                .getCustomerLedger(c.id, branchId)
+                .then((lr) => [c.id, Number(lr?.closingBalance ?? 0)] as const)
+                .catch(() => [c.id, 0] as const)
+            )
+          );
+          setCustomerBalances(Object.fromEntries(entries));
+        }
+        if (msRes?.transactions) {
+          setMoneyTransactions(
+            msRes.transactions.map((t: any) => ({
+              id: t.id,
+              transactionNo: t.txnNo || t.id,
+              transactionType: String(t.serviceType || 'OTHER_SERVICE'),
+              direction: t.direction || 'OUTBOUND',
+              providerName: t.providerName || 'Provider',
+              serviceAmount: Number(t.principalAmount ?? 0),
+              feeAmount: Number(t.serviceCharge ?? 0),
+              customerMobile: t.recipientPhone || t.senderPhone || '',
+              officialReference: t.providerRef || 'Not provided',
+              status: t.status || 'POSTED',
+              branchId: t.branchId,
+              createdAt: t.createdAt || new Date().toISOString(),
+              postedAt: t.createdAt || new Date().toISOString(),
+            })) as any
+          );
+        }
+        if (elRes?.transactions) {
+          setLoadTransactions(
+            elRes.transactions.map((e: any) => ({
+              id: e.id,
+              transactionNo: e.txnNo || e.id,
+              providerName: e.network?.name || e.network?.code || 'Easy Load',
+              customerMobile: e.customerPhone || '',
+              faceValue: Number(e.loadAmount ?? 0),
+              customerCharged: Number(e.customerPaid ?? 0),
+              serviceFee: e.stockMode === 'UNIT_STOCK' ? 0 : Number(e.serviceFee ?? 0),
+              grossMargin: e.grossMargin != null ? Number(e.grossMargin) : undefined,
+              stockMode: e.stockMode || 'PROVIDER_LOAD',
+              saleType: e.saleType || 'LOAD',
+              packageName: e.packageName || undefined,
+              officialReference: e.providerRef || 'Not provided',
+              status: e.status === 'POSTED' ? 'SUCCESS' : e.status || 'POSTED',
+              branchId: e.branchId,
+              userName: e.userName || 'Staff',
+              createdAt: e.createdAt || new Date().toISOString(),
+              postedAt: e.createdAt || new Date().toISOString(),
+            })) as any
           );
         }
       })
       .catch(() => {
-        // Never substitute fake sales/customer data on API failure
+        // Never substitute fake history data on API failure
       });
+  };
+
+  useEffect(() => {
+    refreshData();
   }, [branchId]);
 
   const tabs: Array<'All' | 'Sales' | 'Money' | 'Easy Load'> = [
@@ -155,35 +195,25 @@ export const SalesHistoryScreen: React.FC = () => {
     );
   });
 
-  // Reversal request submission (requires supervisor approval; zero immediate mutation)
-  const handleConfirmReversal = () => {
+  // Reversal request submission (persisted PostgreSQL approval queue; zero immediate mutation)
+  const handleConfirmReversal = async () => {
     if (!invoiceForReversal) return;
-    if (!session?.user) {
-      setReversalError('Authenticated user session is required.');
+    if (reversalReason.trim().length < 3) {
+      setReversalError('Reversal reason explanation is required (at least 3 characters).');
       return;
     }
-    if (!reversalReason.trim()) {
-      setReversalError('Reversal reason explanation is required.');
-      return;
-    }
-
     try {
-      salesReversalMockService.requestReversal(
-        invoiceForReversal.id,
-        reversalReason.trim(),
-        {
-          id: session.user.id,
-          fullName: session.user.fullName,
-          role: session.user.role,
-          branchId: session.user.role === 'SUPER_ADMIN' ? 'ALL' : currentBranchId,
-        }
-      );
+      await salesApiService.createVoidRequest({
+        saleId: invoiceForReversal.id,
+        reason: reversalReason.trim(),
+        idempotencyKey: `vr-${invoiceForReversal.id}-${Date.now()}`,
+      });
       setInvoiceForReversal(null);
       setReversalReason('');
       setReversalError(null);
       refreshData();
     } catch (err: any) {
-      setReversalError(err.message || 'Failed to submit reversal request.');
+      setReversalError(err?.message || 'Failed to submit invoice void request.');
     }
   };
 
@@ -257,7 +287,7 @@ export const SalesHistoryScreen: React.FC = () => {
                   c.mobile.includes(custQuery)
               )
               .map((c) => {
-                const bal = customerLedgerMockService.getCustomerBalance(c.id, branchId);
+                const bal = customerBalances[c.id] ?? 0;
                 return (
                   <div
                     key={c.id}
@@ -727,7 +757,14 @@ export const SalesHistoryScreen: React.FC = () => {
               </div>
 
               {(() => {
-                const plan = salesReversalMockService.computeReversalPlan(invoiceForReversal);
+                const remVal = Math.max(0, Number(invoiceForReversal.grandTotal || 0));
+                const outRed = Math.max(0, Number(invoiceForReversal.outstanding ?? 0));
+                const refDue = Math.max(0, Number(invoiceForReversal.amountPaid ?? 0));
+                const plan = {
+                  remainingReversibleValue: remVal,
+                  outstandingReduction: outRed,
+                  refundDue: refDue,
+                };
                 return (
                   <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] space-y-1">
                     <div className="flex justify-between">

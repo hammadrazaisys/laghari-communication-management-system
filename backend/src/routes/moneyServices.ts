@@ -3,12 +3,14 @@ import { moneyServiceController } from '../controllers/moneyServiceController.js
 import { easyLoadAdminController } from '../controllers/easyLoadAdminController.js';
 import {
   createEasyLoadPackageSchema,
+  createEasyLoadReversalRequestSchema,
   createEasyLoadVendorSchema,
   easyLoadQuerySchema,
   postEasyLoadVendorPaymentSchema,
   postEasyLoadVendorPurchaseSchema,
   postEasyLoadVendorReturnSchema,
   reverseEasyLoadSchema,
+  reviewEasyLoadReversalRequestSchema,
   updateEasyLoadNetworkSchema,
   updateEasyLoadPackageSchema,
   updateEasyLoadVendorSchema,
@@ -20,12 +22,14 @@ import {
   createDraftSchema,
   createEasyLoadNetworkSchema,
   createFeeRuleSchema,
+  createMoneyServiceReversalRequestSchema,
   createProviderSchema,
   idParamSchema,
   moneyServiceQuerySchema,
   postEasyLoadSchema,
   postMoneyServiceSchema,
   reverseMoneyServiceSchema,
+  reviewMoneyServiceReversalRequestSchema,
   updateFeeRuleSchema,
 } from '../validators/moneyServiceValidator.js';
 
@@ -47,6 +51,10 @@ moneyServiceRouter.get('/transactions', validateQuery(moneyServiceQuerySchema), 
 moneyServiceRouter.get('/transactions/:id', validateParams(idParamSchema), moneyServiceController.getTransaction);
 moneyServiceRouter.post('/transactions', validateBody(postMoneyServiceSchema), moneyServiceController.postTransaction);
 moneyServiceRouter.post('/reversals', validateBody(reverseMoneyServiceSchema), moneyServiceController.reverseTransaction);
+moneyServiceRouter.get('/reversal-requests', validateQuery(moneyServiceQuerySchema), moneyServiceController.listReversalRequests);
+moneyServiceRouter.post('/reversal-requests', validateBody(createMoneyServiceReversalRequestSchema), moneyServiceController.createReversalRequest);
+moneyServiceRouter.post('/reversal-requests/:id/approve', validateParams(idParamSchema), validateBody(reviewMoneyServiceReversalRequestSchema), moneyServiceController.approveReversalRequest);
+moneyServiceRouter.post('/reversal-requests/:id/reject', validateParams(idParamSchema), validateBody(reviewMoneyServiceReversalRequestSchema), moneyServiceController.rejectReversalRequest);
 
 // Easy Load
 moneyServiceRouter.get('/easyload/networks', moneyServiceController.listEasyLoadNetworks);
@@ -55,6 +63,10 @@ moneyServiceRouter.patch('/easyload/networks/:id', validateParams(idParamSchema)
 moneyServiceRouter.get('/easyload/transactions', validateQuery(easyLoadQuerySchema), easyLoadAdminController.listTransactions);
 moneyServiceRouter.post('/easyload/transactions', validateBody(postEasyLoadSchema), moneyServiceController.postEasyLoad);
 moneyServiceRouter.post('/easyload/reversals', validateBody(reverseEasyLoadSchema), easyLoadAdminController.reverseEasyLoad);
+moneyServiceRouter.get('/easyload/reversal-requests', validateQuery(easyLoadQuerySchema), easyLoadAdminController.listReversalRequests);
+moneyServiceRouter.post('/easyload/reversal-requests', validateBody(createEasyLoadReversalRequestSchema), easyLoadAdminController.createReversalRequest);
+moneyServiceRouter.post('/easyload/reversal-requests/:id/approve', validateParams(idParamSchema), validateBody(reviewEasyLoadReversalRequestSchema), easyLoadAdminController.approveReversalRequest);
+moneyServiceRouter.post('/easyload/reversal-requests/:id/reject', validateParams(idParamSchema), validateBody(reviewEasyLoadReversalRequestSchema), easyLoadAdminController.rejectReversalRequest);
 moneyServiceRouter.get('/easyload/vendors', validateQuery(easyLoadQuerySchema), easyLoadAdminController.listVendors);
 moneyServiceRouter.post('/easyload/vendors', validateBody(createEasyLoadVendorSchema), easyLoadAdminController.createVendor);
 moneyServiceRouter.patch('/easyload/vendors/:id', validateParams(idParamSchema), validateBody(updateEasyLoadVendorSchema), easyLoadAdminController.updateVendor);

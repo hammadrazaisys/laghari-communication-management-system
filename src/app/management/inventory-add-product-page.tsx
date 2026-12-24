@@ -192,7 +192,7 @@ export const InventoryAddProductPage: React.FC<InventoryAddProductPageProps> = (
   };
 
   // Identification
-  const [sku, setSku] = useState(() => productMockService.generateNextSku('ACCESSORY'));
+  const [sku, setSku] = useState('');
   const [barcode, setBarcode] = useState('');
 
   // Pricing & Reorder

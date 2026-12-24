@@ -6,7 +6,9 @@ export const phase7Controller = {
   async listCategories(req: Request, res: Response, next: NextFunction) {
     try {
       const branchId = typeof req.query.branchId === 'string' ? req.query.branchId : undefined;
-      const categories = await expenseService.listCategories(req.auth!, branchId);
+      const includeInactive =
+        req.query.includeInactive === ('true' as any) || (req.query.includeInactive as any) === true;
+      const categories = await expenseService.listCategories(req.auth!, branchId, includeInactive);
       res.json({ success: true, categories });
     } catch (err) {
       next(err);
@@ -17,6 +19,15 @@ export const phase7Controller = {
     try {
       const category = await expenseService.createCategory(req.auth!, req.body);
       res.status(201).json({ success: true, category });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async updateCategory(req: Request, res: Response, next: NextFunction) {
+    try {
+      const category = await expenseService.updateCategory(req.auth!, String(req.params.id), req.body);
+      res.json({ success: true, category });
     } catch (err) {
       next(err);
     }

@@ -101,6 +101,7 @@ export interface PaymentAccountFormData {
   provider: string;
   accountNumber: string;
   branchId: string;
+  masterAccountId?: string | null;
   openingBalance: number;
   openingDate?: string;
   status: 'ACTIVE' | 'INACTIVE';

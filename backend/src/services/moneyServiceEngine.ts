@@ -2,6 +2,7 @@ import { prisma } from '../config/prisma.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { AuthContext, resolveOperationalBranch } from '../middleware/auth.js';
 import { accountService } from './accountService.js';
+import { easyLoadAdminService } from './easyLoadAdminService.js';
 
 function roundMoney(v: number): number {
   return Math.round(v * 100) / 100;
@@ -482,6 +483,143 @@ export const moneyServiceEngine = {
     });
   },
 
+  async _reverseMoneyServiceTx(
+    tx: any,
+    auth: AuthContext,
+    txn: any,
+    reason: string,
+    requestedById: string
+  ) {
+    const claim = await tx.moneyServiceTransaction.updateMany({
+      where: { id: txn.id, status: 'POSTED' },
+      data: { status: 'REVERSED' },
+    });
+    if (claim.count === 0) {
+      throw new AppError(409, 'Transaction is already reversed.', 'ALREADY_REVERSED');
+    }
+
+    const revRef = `REV-${txn.txnNo}`;
+    if (txn.serviceType === 'SEND_MONEY') {
+      if (txn.cashAccountId) {
+        await accountService.postLedgerMovementTx(tx, {
+          accountId: txn.cashAccountId,
+          branchId: txn.branchId,
+          entryType: 'MONEY_SERVICE_REVERSAL',
+          sourceModule: 'MONEY_SERVICE_REVERSAL',
+          sourceId: revRef,
+          referenceNo: revRef,
+          description: `Reversal of ${txn.txnNo} (Cash)`,
+          direction: 'OUT',
+          amount: roundMoney(txn.principalAmount + txn.serviceCharge),
+          actorUserId: auth.userId,
+          idempotencyKey: `msrev-cash:${txn.id}`,
+        });
+      }
+      if (txn.digitalAccountId) {
+        await accountService.postLedgerMovementTx(tx, {
+          accountId: txn.digitalAccountId,
+          branchId: txn.branchId,
+          entryType: 'MONEY_SERVICE_REVERSAL',
+          sourceModule: 'MONEY_SERVICE_REVERSAL',
+          sourceId: revRef,
+          referenceNo: revRef,
+          description: `Reversal of ${txn.txnNo} (Digital)`,
+          direction: 'IN',
+          amount: txn.principalAmount,
+          actorUserId: auth.userId,
+          idempotencyKey: `msrev-dig:${txn.id}`,
+        });
+      }
+    } else if (txn.serviceType === 'CASH_OUT') {
+      if (txn.digitalAccountId) {
+        await accountService.postLedgerMovementTx(tx, {
+          accountId: txn.digitalAccountId,
+          branchId: txn.branchId,
+          entryType: 'MONEY_SERVICE_REVERSAL',
+          sourceModule: 'MONEY_SERVICE_REVERSAL',
+          sourceId: revRef,
+          referenceNo: revRef,
+          description: `Reversal of ${txn.txnNo} (Digital)`,
+          direction: 'OUT',
+          amount: txn.principalAmount,
+          actorUserId: auth.userId,
+          idempotencyKey: `msrev-dig:${txn.id}`,
+        });
+      }
+      if (txn.cashAccountId) {
+        const netCash = roundMoney(txn.principalAmount - txn.serviceCharge);
+        if (netCash > 0) {
+          await accountService.postLedgerMovementTx(tx, {
+            accountId: txn.cashAccountId,
+            branchId: txn.branchId,
+            entryType: 'MONEY_SERVICE_REVERSAL',
+            sourceModule: 'MONEY_SERVICE_REVERSAL',
+            sourceId: revRef,
+            referenceNo: revRef,
+            description: `Reversal of ${txn.txnNo} (Cash)`,
+            direction: 'IN',
+            amount: netCash,
+            actorUserId: auth.userId,
+            idempotencyKey: `msrev-cash:${txn.id}`,
+          });
+        }
+      }
+    } else {
+      // OTHER_SERVICE symmetric reversal
+      if (txn.cashAccountId) {
+        const amt =
+          txn.direction === 'OUTBOUND'
+            ? roundMoney(txn.principalAmount + txn.serviceCharge)
+            : roundMoney(txn.principalAmount - txn.serviceCharge);
+        if (amt > 0) {
+          await accountService.postLedgerMovementTx(tx, {
+            accountId: txn.cashAccountId,
+            branchId: txn.branchId,
+            entryType: 'MONEY_SERVICE_REVERSAL',
+            sourceModule: 'MONEY_SERVICE_REVERSAL',
+            sourceId: revRef,
+            referenceNo: revRef,
+            description: `Reversal of ${txn.txnNo} (Other Cash)`,
+            direction: txn.direction === 'INBOUND' ? 'IN' : 'OUT',
+            amount: amt,
+            actorUserId: auth.userId,
+            idempotencyKey: `msrev-cash:${txn.id}`,
+          });
+        }
+      }
+      if (txn.digitalAccountId) {
+        await accountService.postLedgerMovementTx(tx, {
+          accountId: txn.digitalAccountId,
+          branchId: txn.branchId,
+          entryType: 'MONEY_SERVICE_REVERSAL',
+          sourceModule: 'MONEY_SERVICE_REVERSAL',
+          sourceId: revRef,
+          referenceNo: revRef,
+          description: `Reversal of ${txn.txnNo} (Other Digital)`,
+          direction: txn.direction === 'OUTBOUND' ? 'IN' : 'OUT',
+          amount: txn.principalAmount,
+          actorUserId: auth.userId,
+          idempotencyKey: `msrev-dig:${txn.id}`,
+        });
+      }
+    }
+
+    const existingRev = await tx.moneyServiceReversal.findUnique({ where: { transactionId: txn.id } });
+    if (existingRev) return existingRev;
+
+    return tx.moneyServiceReversal.create({
+      data: {
+        transactionId: txn.id,
+        branchId: txn.branchId,
+        requestedById,
+        approvedById: auth.userId,
+        reason: reason.trim(),
+        status: 'APPROVED',
+        approvedAt: new Date(),
+      },
+    });
+  },
+
   async reverseMoneyService(auth: AuthContext, data: { transactionId: string; branchId: string; reason: string }) {
     const branchId = resolveOperationalBranch(auth, data.branchId, true);
     if (auth.role === 'SALES') {
@@ -495,87 +633,242 @@ export const moneyServiceEngine = {
     if (txn.status === 'REVERSED') {
       throw new AppError(409, 'Transaction is already reversed.', 'ALREADY_REVERSED');
     }
+    if (txn.status !== 'POSTED') {
+      throw new AppError(409, 'Only POSTED transactions can have a reversal request.', 'INVALID_STATUS');
+    }
 
     return prisma.$transaction(async (tx) => {
-      const revRef = `REV-${txn.txnNo}`;
-      if (txn.serviceType === 'SEND_MONEY') {
-        if (txn.cashAccountId) {
-          await accountService.postLedgerMovementTx(tx, {
-            accountId: txn.cashAccountId,
-            branchId,
-            entryType: 'MONEY_SERVICE_REVERSAL',
-            sourceModule: 'MONEY_SERVICE_REVERSAL',
-            sourceId: revRef,
-            referenceNo: revRef,
-            description: `Reversal of ${txn.txnNo} (Cash)`,
-            direction: 'OUT',
-          amount: roundMoney(txn.principalAmount + txn.serviceCharge),
-            actorUserId: auth.userId,
-          });
-        }
-        if (txn.digitalAccountId) {
-          await accountService.postLedgerMovementTx(tx, {
-            accountId: txn.digitalAccountId,
-            branchId,
-            entryType: 'MONEY_SERVICE_REVERSAL',
-            sourceModule: 'MONEY_SERVICE_REVERSAL',
-            sourceId: revRef,
-            referenceNo: revRef,
-            description: `Reversal of ${txn.txnNo} (Digital)`,
-            direction: 'IN',
-          amount: txn.principalAmount,
-            actorUserId: auth.userId,
-          });
-        }
-      } else if (txn.serviceType === 'CASH_OUT') {
-        if (txn.digitalAccountId) {
-          await accountService.postLedgerMovementTx(tx, {
-            accountId: txn.digitalAccountId,
-            branchId,
-            entryType: 'MONEY_SERVICE_REVERSAL',
-            sourceModule: 'MONEY_SERVICE_REVERSAL',
-            sourceId: revRef,
-            referenceNo: revRef,
-            description: `Reversal of ${txn.txnNo} (Digital)`,
-            direction: 'OUT',
-          amount: txn.principalAmount,
-            actorUserId: auth.userId,
-          });
-        }
-        if (txn.cashAccountId) {
-          await accountService.postLedgerMovementTx(tx, {
-            accountId: txn.cashAccountId,
-            branchId,
-            entryType: 'MONEY_SERVICE_REVERSAL',
-            sourceModule: 'MONEY_SERVICE_REVERSAL',
-            sourceId: revRef,
-            referenceNo: revRef,
-            description: `Reversal of ${txn.txnNo} (Cash)`,
-            direction: 'IN',
-          amount: roundMoney(txn.principalAmount - txn.serviceCharge),
-            actorUserId: auth.userId,
-          });
-        }
-      }
-
-      await tx.moneyServiceTransaction.update({
-        where: { id: txn.id },
-        data: { status: 'REVERSED' },
-      });
-
-      const reversal = await tx.moneyServiceReversal.create({
+      const reversal = await this._reverseMoneyServiceTx(tx, auth, txn, data.reason, auth.userId);
+      await tx.auditLog.create({
         data: {
-          transactionId: txn.id,
+          actorUserId: auth.userId,
           branchId,
-          requestedById: auth.userId,
-          approvedById: auth.userId,
-          reason: data.reason.trim(),
-          status: 'APPROVED',
-          approvedAt: new Date(),
+          action: 'MONEY_SERVICE_REVERSED',
+          entityType: 'MONEY_SERVICE_TRANSACTION',
+          entityId: txn.id,
+          details: { txnNo: txn.txnNo, reason: data.reason.trim(), mode: 'DIRECT' },
         },
       });
-
       return reversal;
+    });
+  },
+
+  async listReversalRequests(auth: AuthContext, query: { branchId?: string; status?: string }) {
+    const scopeBranch = resolveOperationalBranch(auth, query.branchId, false);
+    const rows = await prisma.moneyServiceReversalRequest.findMany({
+      where: {
+        ...(scopeBranch === 'ALL' ? {} : { branchId: scopeBranch }),
+        ...(query.status ? { status: query.status } : {}),
+      },
+      include: {
+        transaction: {
+          select: {
+            id: true,
+            txnNo: true,
+            providerName: true,
+            serviceType: true,
+            principalAmount: true,
+            serviceCharge: true,
+            providerRef: true,
+            status: true,
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 200,
+    });
+
+    const userIds = Array.from(
+      new Set(rows.flatMap((r) => [r.requestedById, r.reviewedById]).filter((x): x is string => Boolean(x)))
+    );
+    const brIds = Array.from(new Set(rows.map((r) => r.branchId).filter(Boolean)));
+    const [users, branches] = await Promise.all([
+      userIds.length
+        ? prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, fullName: true, role: true } })
+        : [],
+      brIds.length
+        ? prisma.branch.findMany({ where: { id: { in: brIds } }, select: { id: true, name: true } })
+        : [],
+    ]);
+    const uMap = new Map(users.map((u) => [u.id, u]));
+    const bMap = new Map(branches.map((b) => [b.id, b]));
+
+    return rows.map((r) => ({
+      ...r,
+      transactionNo: r.transaction?.txnNo || r.transactionId,
+      providerName: r.transaction?.providerName || '',
+      serviceType: r.transaction?.serviceType || '',
+      principalAmount: r.transaction?.principalAmount ?? 0,
+      serviceCharge: r.transaction?.serviceCharge ?? 0,
+      requestedByName: uMap.get(r.requestedById)?.fullName || r.requestedById,
+      requestedByRole: uMap.get(r.requestedById)?.role || '',
+      reviewedByName: r.reviewedById ? uMap.get(r.reviewedById)?.fullName || r.reviewedById : null,
+      branchName: bMap.get(r.branchId)?.name || r.branchId,
+    }));
+  },
+
+  async createReversalRequest(
+    auth: AuthContext,
+    data: { transactionId: string; shiftId?: string | null; reason: string; idempotencyKey?: string }
+  ) {
+    if (data.idempotencyKey) {
+      const existing = await prisma.moneyServiceReversalRequest.findUnique({
+        where: { idempotencyKey: data.idempotencyKey },
+      });
+      if (existing) return existing;
+    }
+
+    const txn = await prisma.moneyServiceTransaction.findUnique({ where: { id: data.transactionId } });
+    if (!txn) throw new AppError(404, 'Money service transaction not found.', 'TXN_NOT_FOUND');
+
+    resolveOperationalBranch(auth, txn.branchId, true);
+
+    if (txn.status === 'REVERSED') {
+      throw new AppError(409, 'Transaction is already reversed.', 'ALREADY_REVERSED');
+    }
+    if (txn.status !== 'POSTED') {
+      throw new AppError(409, 'Only POSTED transactions can have a reversal request.', 'INVALID_STATUS');
+    }
+
+    try {
+      const created = await prisma.moneyServiceReversalRequest.create({
+        data: {
+          transactionId: txn.id,
+          branchId: txn.branchId,
+          shiftId: data.shiftId || null,
+          requestedById: auth.userId,
+          reason: data.reason.trim(),
+          idempotencyKey: data.idempotencyKey || null,
+          status: 'REQUESTED',
+        },
+      });
+      await prisma.auditLog.create({
+        data: {
+          actorUserId: auth.userId,
+          branchId: txn.branchId,
+          action: 'MONEY_SERVICE_REVERSAL_REQUESTED',
+          entityType: 'MONEY_SERVICE_REVERSAL_REQUEST',
+          entityId: created.id,
+          details: { transactionId: txn.id, txnNo: txn.txnNo, reason: created.reason },
+        },
+      });
+      return created;
+    } catch (err: any) {
+      if (err?.code === 'P2002') {
+        throw new AppError(
+          409,
+          'A pending reversal request already exists for this transaction.',
+          'DUPLICATE_PENDING_REQUEST'
+        );
+      }
+      throw err;
+    }
+  },
+
+  async approveReversalRequest(
+    auth: AuthContext,
+    requestId: string,
+    data: { resolutionNotes?: string | null }
+  ) {
+    if (auth.role === 'SALES') {
+      throw new AppError(403, 'Sales users cannot approve money service reversal requests.', 'FORBIDDEN');
+    }
+
+    return prisma.$transaction(async (tx) => {
+      const reqRow = await tx.moneyServiceReversalRequest.findUnique({ where: { id: requestId } });
+      if (!reqRow) throw new AppError(404, 'Reversal request not found.', 'NOT_FOUND');
+
+      resolveOperationalBranch(auth, reqRow.branchId, true);
+
+      if (reqRow.requestedById === auth.userId) {
+        throw new AppError(
+          403,
+          'Separation of duties violation: the requester cannot approve their own reversal request.',
+          'SELF_APPROVAL_FORBIDDEN'
+        );
+      }
+
+      const claim = await tx.moneyServiceReversalRequest.updateMany({
+        where: { id: requestId, status: 'REQUESTED' },
+        data: {
+          status: 'APPROVED',
+          reviewedById: auth.userId,
+          reviewedAt: new Date(),
+          resolutionNotes: data.resolutionNotes?.trim() || null,
+        },
+      });
+      if (claim.count === 0) {
+        throw new AppError(409, 'Reversal request has already been processed.', 'ALREADY_PROCESSED');
+      }
+
+      const txn = await tx.moneyServiceTransaction.findUnique({ where: { id: reqRow.transactionId } });
+      if (!txn) throw new AppError(404, 'Money service transaction not found.', 'TXN_NOT_FOUND');
+
+      await this._reverseMoneyServiceTx(tx, auth, txn, reqRow.reason, reqRow.requestedById);
+
+      const updatedReq = await tx.moneyServiceReversalRequest.findUniqueOrThrow({ where: { id: requestId } });
+      await tx.auditLog.create({
+        data: {
+          actorUserId: auth.userId,
+          branchId: txn.branchId,
+          action: 'MONEY_SERVICE_REVERSAL_APPROVED',
+          entityType: 'MONEY_SERVICE_REVERSAL_REQUEST',
+          entityId: requestId,
+          details: { transactionId: txn.id, txnNo: txn.txnNo, requestedById: reqRow.requestedById },
+        },
+      });
+      return updatedReq;
+    });
+  },
+
+  async rejectReversalRequest(
+    auth: AuthContext,
+    requestId: string,
+    data: { resolutionNotes?: string | null }
+  ) {
+    if (auth.role === 'SALES') {
+      throw new AppError(403, 'Sales users cannot reject money service reversal requests.', 'FORBIDDEN');
+    }
+
+    return prisma.$transaction(async (tx) => {
+      const reqRow = await tx.moneyServiceReversalRequest.findUnique({ where: { id: requestId } });
+      if (!reqRow) throw new AppError(404, 'Reversal request not found.', 'NOT_FOUND');
+
+      resolveOperationalBranch(auth, reqRow.branchId, true);
+
+      if (reqRow.requestedById === auth.userId) {
+        throw new AppError(
+          403,
+          'Separation of duties violation: the requester cannot reject their own reversal request.',
+          'SELF_APPROVAL_FORBIDDEN'
+        );
+      }
+
+      const claim = await tx.moneyServiceReversalRequest.updateMany({
+        where: { id: requestId, status: 'REQUESTED' },
+        data: {
+          status: 'REJECTED',
+          reviewedById: auth.userId,
+          reviewedAt: new Date(),
+          resolutionNotes: data.resolutionNotes?.trim() || null,
+        },
+      });
+      if (claim.count === 0) {
+        throw new AppError(409, 'Reversal request has already been processed.', 'ALREADY_PROCESSED');
+      }
+
+      const updatedReq = await tx.moneyServiceReversalRequest.findUniqueOrThrow({ where: { id: requestId } });
+      await tx.auditLog.create({
+        data: {
+          actorUserId: auth.userId,
+          branchId: reqRow.branchId,
+          action: 'MONEY_SERVICE_REVERSAL_REJECTED',
+          entityType: 'MONEY_SERVICE_REVERSAL_REQUEST',
+          entityId: requestId,
+          details: { transactionId: reqRow.transactionId, resolutionNotes: updatedReq.resolutionNotes },
+        },
+      });
+      return updatedReq;
     });
   },
 
@@ -594,7 +887,7 @@ export const moneyServiceEngine = {
     }
 
     const accountIds = [txn.cashAccountId, txn.digitalAccountId].filter(Boolean) as string[];
-    const [branch, shift, user, accounts, ledgerEntries] = await Promise.all([
+    const [branch, shift, accounts, ledgerEntries, reversalRequests] = await Promise.all([
       prisma.branch.findUnique({
         where: { id: txn.branchId },
         select: { id: true, name: true, code: true },
@@ -605,10 +898,6 @@ export const moneyServiceEngine = {
             select: { id: true, shiftNo: true, counterName: true, status: true },
           })
         : Promise.resolve(null),
-      prisma.user.findUnique({
-        where: { id: txn.userId },
-        select: { id: true, fullName: true, role: true },
-      }),
       accountIds.length
         ? prisma.paymentAccount.findMany({
             where: { id: { in: accountIds } },
@@ -622,7 +911,47 @@ export const moneyServiceEngine = {
         },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       }),
+      prisma.moneyServiceReversalRequest.findMany({
+        where: { transactionId: txn.id },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      }),
     ]);
+
+    const userIds = Array.from(
+      new Set(
+        [
+          txn.userId,
+          txn.reversal?.approvedById,
+          ...reversalRequests.map((r) => r.requestedById),
+          ...reversalRequests.map((r) => r.reviewedById),
+        ].filter((v): v is string => Boolean(v))
+      )
+    );
+    const users = userIds.length
+      ? await prisma.user.findMany({
+          where: { id: { in: userIds } },
+          select: { id: true, fullName: true, role: true },
+        })
+      : [];
+    const userMap = new Map(users.map((u) => [u.id, u]));
+    const user = userMap.get(txn.userId) ?? null;
+
+    const enrichedRequests = reversalRequests.map((r) => ({
+      ...r,
+      requestedByName: userMap.get(r.requestedById)?.fullName ?? r.requestedById,
+      reviewedByName: r.reviewedById
+        ? userMap.get(r.reviewedById)?.fullName ?? r.reviewedById
+        : null,
+    }));
+    const latestReq = enrichedRequests[0] ?? null;
+    const reversalStatus =
+      txn.status === 'REVERSED' || txn.reversal
+        ? 'REVERSED'
+        : latestReq?.status === 'REQUESTED'
+          ? 'REQUESTED'
+          : latestReq?.status === 'REJECTED'
+            ? 'REJECTED'
+            : 'NONE';
 
     const accMap = new Map(accounts.map((a) => [a.id, a]));
     const cashAcc = txn.cashAccountId ? accMap.get(txn.cashAccountId) : null;
@@ -630,6 +959,13 @@ export const moneyServiceEngine = {
 
     return {
       ...txn,
+      reversalStatus,
+      reversalReason: txn.reversal?.reason ?? latestReq?.reason ?? null,
+      reversalRequest: latestReq,
+      reversalRequests: enrichedRequests,
+      reversedByName: txn.reversal?.approvedById
+        ? userMap.get(txn.reversal.approvedById)?.fullName ?? txn.reversal.approvedById
+        : null,
       branchName: branch?.name ?? null,
       branchCode: branch?.code ?? null,
       shiftNo: shift?.shiftNo ?? null,
@@ -686,10 +1022,11 @@ export const moneyServiceEngine = {
 
   async postEasyLoad(auth: AuthContext, data: any) {
     const branchId = resolveOperationalBranch(auth, data.branchId, true);
+    const rawIdemKey = data.idempotencyKey?.trim() || null;
 
-    if (data.idempotencyKey) {
+    if (rawIdemKey) {
       const existing = await prisma.easyLoadTransaction.findUnique({
-        where: { idempotencyKey: data.idempotencyKey },
+        where: { idempotencyKey: rawIdemKey },
       });
       if (existing) return existing;
     }
@@ -699,59 +1036,287 @@ export const moneyServiceEngine = {
       throw new AppError(404, 'Easy Load network not found or inactive.', 'NETWORK_NOT_FOUND');
     }
 
-    const loadAmount = roundMoney(data.loadAmount);
-    const customerPaid = roundMoney(data.customerPaid);
-    const commission = roundMoney((loadAmount * network.commissionRate) / 100);
+    const customerPaid = roundMoney(Number(data.customerPaid || 0));
+    if (customerPaid <= 0) {
+      throw new AppError(400, 'Customer paid amount must be greater than zero.', 'INVALID_AMOUNT');
+    }
+    const customerPhone = String(data.customerPhone || '').trim();
+    const providerRef = data.providerRef?.trim() || null;
     const txnNo = `EL-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const packageId = data.packageId ? String(data.packageId).trim() : '';
 
-    return prisma.$transaction(async (tx) => {
-      await accountService.postLedgerMovementTx(tx, {
-        accountId: data.walletAccountId,
-        branchId,
-        entryType: 'EASY_LOAD',
-        sourceModule: 'EASY_LOAD',
-        sourceId: txnNo,
-        referenceNo: txnNo,
-        description: `Easy Load (${network.name}) to ${data.customerPhone}`,
-        direction: 'OUT',
-          amount: loadAmount,
-        actorUserId: auth.userId,
-      });
+    const validateShiftAndCash = async (tx: any) => {
+      if (data.shiftId) {
+        const shift = await tx.shift.findUnique({ where: { id: String(data.shiftId).trim() } });
+        if (
+          !shift ||
+          shift.status !== 'ACTIVE' ||
+          shift.branchId !== branchId ||
+          (auth.role === 'SALES' && shift.userId !== auth.userId)
+        ) {
+          throw new AppError(403, 'Invalid or unauthorized active shift.', 'INVALID_SHIFT');
+        }
+      }
+      if (data.cashAccountId && auth.role === 'SALES') {
+        const cashAcc = await tx.paymentAccount.findUnique({
+          where: { id: data.cashAccountId },
+          select: { id: true, name: true, branchId: true, status: true, assignedUserIds: true },
+        });
+        if (!cashAcc || cashAcc.status !== 'ACTIVE' || cashAcc.branchId !== branchId) {
+          throw new AppError(404, 'Selected collection account is invalid, inactive, or outside this branch.', 'ACCOUNT_NOT_FOUND');
+        }
+        if (!cashAcc.assignedUserIds.includes(auth.userId)) {
+          throw new AppError(403, `You are not authorized to use account ${cashAcc.name}.`, 'UNAUTHORIZED_ACCOUNT');
+        }
+      }
+    };
 
-      if (data.cashAccountId) {
+    // -------------------------------------------------------------------------
+    // Check if this is a stock-backed PACKAGE sale (never falls back to wallet!)
+    // -------------------------------------------------------------------------
+    if (packageId) {
+      const pkg = await prisma.easyLoadPackage.findUnique({ where: { id: packageId } });
+      if (!pkg) {
+        throw new AppError(404, 'Easy Load package not found.', 'PACKAGE_NOT_FOUND');
+      }
+      if (pkg.status !== 'ACTIVE') {
+        throw new AppError(400, `Package "${pkg.name}" is inactive and cannot be sold.`, 'INACTIVE_PACKAGE');
+      }
+      if (pkg.networkId !== network.id) {
+        throw new AppError(400, `Package "${pkg.name}" does not belong to ${network.name}.`, 'PACKAGE_NETWORK_MISMATCH');
+      }
+
+      const qtyNum = Number(data.packageQuantity ?? 1);
+      if (!Number.isInteger(qtyNum) || qtyNum <= 0) {
+        throw new AppError(400, 'Package quantity must be a positive whole number.', 'INVALID_QUANTITY');
+      }
+
+      // Inspect whether this branch has stock history for this package
+      const stockMeta = await easyLoadAdminService.computeActualPackageCostFifo(prisma, branchId, pkg.id, qtyNum);
+      const isUnitStockSale = stockMeta.hasStockHistory || data.stockMode === 'UNIT_STOCK';
+
+      if (isUnitStockSale) {
+        if (!data.cashAccountId) {
+          throw new AppError(400, 'A collection account is required for package sales.', 'COLLECTION_ACCOUNT_REQUIRED');
+        }
+        const faceTotal = roundMoney(pkg.faceValue * qtyNum);
+        const commission = roundMoney((faceTotal * network.commissionRate) / 100);
+
+        try {
+          return await prisma.$transaction(async (tx) => {
+            if (rawIdemKey) {
+              const dup = await tx.easyLoadTransaction.findUnique({ where: { idempotencyKey: rawIdemKey } });
+              if (dup) return dup;
+            }
+            await validateShiftAndCash(tx);
+
+            // Re-compute exact FIFO actual purchase cost inside transaction under stock lock
+            const stockRow = await tx.easyLoadPackageStock.findUnique({
+              where: { branchId_packageId: { branchId, packageId: pkg.id } },
+            });
+            if (typeof tx.$queryRaw === 'function' && stockRow) {
+              await tx.$queryRaw`SELECT id FROM "EasyLoadPackageStock" WHERE id = ${stockRow.id} FOR UPDATE`;
+            }
+            const lockedCost = await easyLoadAdminService.computeActualPackageCostFifo(tx, branchId, pkg.id, qtyNum);
+            if (lockedCost.availableQuantity < qtyNum) {
+              throw new AppError(
+                400,
+                `Insufficient stock for package "${pkg.name}". Available: ${lockedCost.availableQuantity}, Required: ${qtyNum}.`,
+                'INSUFFICIENT_PACKAGE_STOCK'
+              );
+            }
+
+            const cogs = roundMoney(lockedCost.totalCost);
+            const unitCostSnapshot = roundMoney(lockedCost.avgUnitCost);
+            const grossMargin = roundMoney(customerPaid - cogs);
+
+            // 1. Atomic SALE_OUT movement (never debits monetary LOAD_WALLET!)
+            const stockMovement = await easyLoadAdminService.postPackageStockMovementTx(tx, {
+              branchId,
+              packageId: pkg.id,
+              movementType: 'SALE_OUT',
+              quantityDelta: -qtyNum,
+              unitCost: unitCostSnapshot,
+              totalCost: cogs,
+              referenceNo: txnNo,
+              sourceModule: 'EASY_LOAD_PACKAGE_SALE',
+              sourceId: txnNo,
+              notes: `Package sale (${pkg.name} ×${qtyNum}) to ${customerPhone}`,
+              idempotencyKey: rawIdemKey ? `elps-stk:${rawIdemKey}` : undefined,
+              actorUserId: auth.userId,
+            });
+
+            // 2. Credit customer payment collection account
+            await accountService.postLedgerMovementTx(tx, {
+              accountId: data.cashAccountId,
+              branchId,
+              entryType: 'EASY_LOAD',
+              sourceModule: 'EASY_LOAD',
+              sourceId: txnNo,
+              referenceNo: txnNo,
+              description: `Package Sale Cash Collected (${pkg.name} ×${qtyNum})`,
+              direction: 'IN',
+              amount: customerPaid,
+              actorUserId: auth.userId,
+              idempotencyKey: rawIdemKey ? `elps-cash:${rawIdemKey}` : undefined,
+            });
+
+            // 3. Persist immutable transaction with COGS & gross margin snapshots
+            const created = await tx.easyLoadTransaction.create({
+              data: {
+                txnNo,
+                branchId,
+                shiftId: data.shiftId?.trim() || null,
+                userId: auth.userId,
+                networkId: network.id,
+                saleType: 'PACKAGE',
+                stockMode: 'UNIT_STOCK',
+                packageId: pkg.id,
+                packageQuantity: qtyNum,
+                walletAccountId: null,
+                cashAccountId: data.cashAccountId,
+                customerPhone,
+                loadAmount: faceTotal,
+                customerPaid,
+                unitCostSnapshot,
+                costBasisSnapshot: cogs,
+                grossMargin,
+                commission,
+                providerRef,
+                idempotencyKey: rawIdemKey,
+                status: 'POSTED',
+              },
+            });
+
+            // 4. Audit log
+            await tx.auditLog.create({
+              data: {
+                actorUserId: auth.userId,
+                branchId,
+                action: 'EASY_LOAD_PACKAGE_SALE_POSTED',
+                entityType: 'EASY_LOAD_TRANSACTION',
+                entityId: created.id,
+                details: {
+                  txnNo,
+                  packageId: pkg.id,
+                  packageName: pkg.name,
+                  quantity: qtyNum,
+                  customerPaid,
+                  unitCostSnapshot,
+                  costBasisSnapshot: cogs,
+                  grossMargin,
+                  stockMovementId: stockMovement.id,
+                  quantityBefore: stockMovement.quantityBefore,
+                  quantityAfter: stockMovement.quantityAfter,
+                },
+              },
+            });
+
+            return created;
+          });
+        } catch (err: any) {
+          if (err?.code === 'P2002' && rawIdemKey) {
+            const existing = await prisma.easyLoadTransaction.findUnique({ where: { idempotencyKey: rawIdemKey } });
+            if (existing) return existing;
+          }
+          throw err;
+        }
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // On-demand LOAD / PROVIDER_LOAD sale (existing monetary wallet behavior)
+    // -------------------------------------------------------------------------
+    if (!data.walletAccountId || !String(data.walletAccountId).trim()) {
+      throw new AppError(400, 'An Easy Load wallet account is required for on-demand load sales.', 'WALLET_ACCOUNT_REQUIRED');
+    }
+    const loadAmount = roundMoney(Number(data.loadAmount || 0));
+    if (loadAmount <= 0) {
+      throw new AppError(400, 'Load amount must be greater than zero.', 'INVALID_AMOUNT');
+    }
+    const commission = roundMoney((loadAmount * network.commissionRate) / 100);
+
+    try {
+      return await prisma.$transaction(async (tx) => {
+        if (rawIdemKey) {
+          const dup = await tx.easyLoadTransaction.findUnique({ where: { idempotencyKey: rawIdemKey } });
+          if (dup) return dup;
+        }
+        await validateShiftAndCash(tx);
+
+        if (auth.role === 'SALES') {
+          const walAcc = await tx.paymentAccount.findUnique({
+            where: { id: data.walletAccountId },
+            select: { id: true, name: true, branchId: true, status: true, assignedUserIds: true },
+          });
+          if (!walAcc || walAcc.status !== 'ACTIVE' || walAcc.branchId !== branchId) {
+            throw new AppError(404, 'Selected load wallet is invalid, inactive, or outside this branch.', 'ACCOUNT_NOT_FOUND');
+          }
+          if (!walAcc.assignedUserIds.includes(auth.userId)) {
+            throw new AppError(403, `You are not authorized to use account ${walAcc.name}.`, 'UNAUTHORIZED_ACCOUNT');
+          }
+        }
+
         await accountService.postLedgerMovementTx(tx, {
-          accountId: data.cashAccountId,
+          accountId: data.walletAccountId,
           branchId,
           entryType: 'EASY_LOAD',
           sourceModule: 'EASY_LOAD',
           sourceId: txnNo,
           referenceNo: txnNo,
-          description: `Easy Load Cash Collected (${network.name})`,
-          direction: 'IN',
-          amount: customerPaid,
+          description: `Easy Load (${network.name}) to ${customerPhone}`,
+          direction: 'OUT',
+          amount: loadAmount,
           actorUserId: auth.userId,
+          idempotencyKey: rawIdemKey ? `el-wal:${rawIdemKey}` : undefined,
         });
-      }
 
-      return tx.easyLoadTransaction.create({
-        data: {
-          txnNo,
-          branchId,
-          shiftId: data.shiftId ?? null,
-          userId: auth.userId,
-          networkId: network.id,
-          walletAccountId: data.walletAccountId,
-          cashAccountId: data.cashAccountId ?? null,
-          customerPhone: data.customerPhone.trim(),
-          loadAmount,
-          customerPaid,
-          commission,
-          providerRef: data.providerRef?.trim() ?? null,
-          idempotencyKey: data.idempotencyKey ?? null,
-          status: 'POSTED',
-        },
+        if (data.cashAccountId) {
+          await accountService.postLedgerMovementTx(tx, {
+            accountId: data.cashAccountId,
+            branchId,
+            entryType: 'EASY_LOAD',
+            sourceModule: 'EASY_LOAD',
+            sourceId: txnNo,
+            referenceNo: txnNo,
+            description: `Easy Load Cash Collected (${network.name})`,
+            direction: 'IN',
+            amount: customerPaid,
+            actorUserId: auth.userId,
+            idempotencyKey: rawIdemKey ? `el-cash:${rawIdemKey}` : undefined,
+          });
+        }
+
+        return tx.easyLoadTransaction.create({
+          data: {
+            txnNo,
+            branchId,
+            shiftId: data.shiftId?.trim() || null,
+            userId: auth.userId,
+            networkId: network.id,
+            saleType: packageId ? 'PACKAGE' : 'LOAD',
+            stockMode: 'PROVIDER_LOAD',
+            packageId: packageId || null,
+            packageQuantity: packageId ? Math.max(1, Math.trunc(Number(data.packageQuantity || 1))) : null,
+            walletAccountId: data.walletAccountId,
+            cashAccountId: data.cashAccountId ?? null,
+            customerPhone,
+            loadAmount,
+            customerPaid,
+            commission,
+            providerRef,
+            idempotencyKey: rawIdemKey,
+            status: 'POSTED',
+          },
+        });
       });
-    });
+    } catch (err: any) {
+      if (err?.code === 'P2002' && rawIdemKey) {
+        const existing = await prisma.easyLoadTransaction.findUnique({ where: { idempotencyKey: rawIdemKey } });
+        if (existing) return existing;
+      }
+      throw err;
+    }
   },
 };
 

@@ -45,4 +45,29 @@ export const salesApiService = {
     ),
   postSaleReturn: (data: any) =>
     apiRequest<{ success: boolean; saleReturn: any }>('/sales/returns', { method: 'POST', body: data }),
+  listVoidRequests: (params?: { branchId?: string; status?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.branchId) qs.set('branchId', params.branchId);
+    if (params?.status) qs.set('status', params.status);
+    const str = qs.toString();
+    return apiRequest<{ success: boolean; requests: any[] }>(`/sales/void-requests${str ? `?${str}` : ''}`);
+  },
+  createVoidRequest: (data: {
+    saleId: string;
+    shiftId?: string | null;
+    reason: string;
+    refundAccountId?: string | null;
+    idempotencyKey?: string;
+  }) =>
+    apiRequest<{ success: boolean; request: any }>('/sales/void-requests', { method: 'POST', body: data }),
+  approveVoidRequest: (id: string, data?: { resolutionNotes?: string; refundAccountId?: string | null }) =>
+    apiRequest<{ success: boolean; request: any }>(`/sales/void-requests/${encodeURIComponent(id)}/approve`, {
+      method: 'POST',
+      body: data || {},
+    }),
+  rejectVoidRequest: (id: string, data?: { resolutionNotes?: string }) =>
+    apiRequest<{ success: boolean; request: any }>(`/sales/void-requests/${encodeURIComponent(id)}/reject`, {
+      method: 'POST',
+      body: data || {},
+    }),
 };

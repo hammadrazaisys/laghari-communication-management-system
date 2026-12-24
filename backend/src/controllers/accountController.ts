@@ -88,4 +88,46 @@ export const accountController = {
       next(err);
     }
   },
+
+  async listSharedMasters(req: Request, res: Response, next: NextFunction) {
+    try {
+      const masters = await accountService.listSharedMasters(req.auth!);
+      res.json({ success: true, masters });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async listSharedAllocationTransfers(req: Request, res: Response, next: NextFunction) {
+    try {
+      const masterAccountId =
+        typeof req.query.masterAccountId === 'string' ? req.query.masterAccountId : undefined;
+      const transfers = await accountService.listSharedAllocationTransfers(req.auth!, masterAccountId);
+      res.json({ success: true, transfers });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async executeSharedAllocationTransfer(req: Request, res: Response, next: NextFunction) {
+    try {
+      const transfer = await accountService.executeSharedAllocationTransfer(req.auth!, req.body);
+      res.status(201).json({ success: true, transfer });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async reverseSharedAllocationTransfer(req: Request, res: Response, next: NextFunction) {
+    try {
+      const transfer = await accountService.reverseSharedAllocationTransfer(
+        req.auth!,
+        String(req.params.id),
+        req.body.reason
+      );
+      res.json({ success: true, transfer });
+    } catch (err) {
+      next(err);
+    }
+  },
 };

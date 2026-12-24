@@ -52,17 +52,11 @@ export const SalesMoneyScreen: React.FC<SalesMoneyScreenProps> = ({
   const userId = session?.user.id || 'usr-sales-001';
   const branchId = session?.assignedBranch || 'BR-001';
 
-  const [activeShift, setActiveShift] = useState<ShiftRecord | undefined>(() =>
-    shiftMockService.getActiveShiftForUser(userId)
-  );
+  const [activeShift, setActiveShift] = useState<ShiftRecord | undefined>(undefined);
 
-  const [assignedAccounts, setAssignedAccounts] = useState<PaymentAccount[]>(() =>
-    paymentAccountMockService.getAccountsForUser(userId, branchId)
-  );
+  const [assignedAccounts, setAssignedAccounts] = useState<PaymentAccount[]>([]);
 
-  const [transactions, setTransactions] = useState<MoneyServiceTransaction[]>(() =>
-    moneyServiceMockService.getTransactions(branchId)
-  );
+  const [transactions, setTransactions] = useState<MoneyServiceTransaction[]>([]);
 
   const [pendingDrafts, setPendingDrafts] = useState<MoneyServiceDraft[]>(() =>
     moneyServiceDraftService.getDrafts()

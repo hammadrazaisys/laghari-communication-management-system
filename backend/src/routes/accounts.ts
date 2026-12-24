@@ -5,9 +5,11 @@ import { validateBody, validateParams, validateQuery } from '../middleware/valid
 import {
   accountQuerySchema,
   createAccountSchema,
+  createSharedAllocationSchema,
   createTransferSchema,
   idParamSchema,
   reverseTransferSchema,
+  sharedAllocationQuerySchema,
   updateAccountSchema,
 } from '../validators/accountValidator.js';
 
@@ -19,6 +21,11 @@ accountsRouter.get('/custody', validateQuery(accountQuerySchema), accountControl
 accountsRouter.get('/transfers', validateQuery(accountQuerySchema), accountController.listTransfers);
 accountsRouter.post('/transfers', requireRole('SUPER_ADMIN', 'ADMIN'), validateBody(createTransferSchema), accountController.executeTransfer);
 accountsRouter.post('/transfers/:id/reverse', requireRole('SUPER_ADMIN', 'ADMIN'), validateParams(idParamSchema), validateBody(reverseTransferSchema), accountController.reverseTransfer);
+
+accountsRouter.get('/shared-masters', accountController.listSharedMasters);
+accountsRouter.get('/shared-allocations', requireRole('SUPER_ADMIN'), validateQuery(sharedAllocationQuerySchema), accountController.listSharedAllocationTransfers);
+accountsRouter.post('/shared-allocations', requireRole('SUPER_ADMIN'), validateBody(createSharedAllocationSchema), accountController.executeSharedAllocationTransfer);
+accountsRouter.post('/shared-allocations/:id/reverse', requireRole('SUPER_ADMIN'), validateParams(idParamSchema), validateBody(reverseTransferSchema), accountController.reverseSharedAllocationTransfer);
 
 accountsRouter.get('/', validateQuery(accountQuerySchema), accountController.listAccounts);
 accountsRouter.get('/:id', validateParams(idParamSchema), accountController.getAccount);

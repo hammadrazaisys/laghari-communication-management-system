@@ -84,6 +84,52 @@ export const moneyServiceController = {
     }
   },
 
+  async listReversalRequests(req: Request, res: Response, next: NextFunction) {
+    try {
+      const branchId = typeof req.query.branchId === 'string' ? req.query.branchId : undefined;
+      const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+      const requests = await moneyServiceEngine.listReversalRequests(req.auth!, { branchId, status });
+      res.json({ success: true, requests });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async createReversalRequest(req: Request, res: Response, next: NextFunction) {
+    try {
+      const request = await moneyServiceEngine.createReversalRequest(req.auth!, req.body);
+      res.status(201).json({ success: true, request });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async approveReversalRequest(req: Request, res: Response, next: NextFunction) {
+    try {
+      const request = await moneyServiceEngine.approveReversalRequest(
+        req.auth!,
+        String(req.params.id),
+        req.body || {}
+      );
+      res.json({ success: true, request });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async rejectReversalRequest(req: Request, res: Response, next: NextFunction) {
+    try {
+      const request = await moneyServiceEngine.rejectReversalRequest(
+        req.auth!,
+        String(req.params.id),
+        req.body || {}
+      );
+      res.json({ success: true, request });
+    } catch (err) {
+      next(err);
+    }
+  },
+
   async getTransaction(req: Request, res: Response, next: NextFunction) {
     try {
       const transaction = await moneyServiceEngine.getTransactionById(req.auth!, String(req.params.id));

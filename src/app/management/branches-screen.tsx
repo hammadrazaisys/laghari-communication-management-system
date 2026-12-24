@@ -55,9 +55,22 @@ export const BranchesScreen: React.FC = () => {
   });
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+
+  const loadBranches = () => {
+    setIsLoading(true);
+    setLoadError(null);
+    branchMockService
+      .refreshBranches()
+      .catch((err: unknown) => {
+        setLoadError(err instanceof Error ? err.message : 'Unable to load branches from server.');
+      })
+      .finally(() => setIsLoading(false));
+  };
 
   useEffect(() => {
-    branchMockService.refreshBranches().catch(() => {});
+    loadBranches();
     const unsubscribe = branchMockService.subscribe(() => {
       setBranches(branchMockService.getBranches());
     });
@@ -208,7 +221,27 @@ export const BranchesScreen: React.FC = () => {
             </div>
 
             {/* Branch Cards List */}
-            {filteredBranches.length === 0 ? (
+            {loadError && (
+              <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-2">
+                <span className="flex items-center gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>{loadError}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={loadBranches}
+                  className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-semibold text-[11px] cursor-pointer shrink-0"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
+            {isLoading && filteredBranches.length === 0 ? (
+              <div className="p-8 rounded-xl bg-white border border-slate-200/90 shadow-2xs text-center text-xs text-slate-500">
+                Loading branches from server...
+              </div>
+            ) : filteredBranches.length === 0 && !loadError ? (
               <div className="p-8 rounded-xl bg-white border border-slate-200/90 shadow-2xs text-center flex flex-col items-center justify-center">
                 <Building2 className="h-8 w-8 text-slate-300 mb-2" />
                 <h4 className="text-xs font-semibold text-slate-800">No branches match your filter</h4>

@@ -76,6 +76,7 @@ export const FinancialFamilyViews: React.FC<FinancialFamilyViewsProps> = ({
   ];
 
   const totalIncomeNet =
+    incomeStatement.totalIncome ??
     incomeStatement.retailGrossProfit + incomeStatement.totalServiceIncome;
 
   return (
@@ -266,6 +267,12 @@ export const FinancialFamilyViews: React.FC<FinancialFamilyViewsProps> = ({
                   { label: 'Plus: Money Service Fee Income', val: incomeStatement.moneyServiceFeeIncome },
                   { label: 'Plus: Easy Load Margin & Surcharge', val: incomeStatement.easyLoadServiceFeeIncome },
                   { label: 'Plus: Provider Commission Income', val: incomeStatement.providerCommissionIncome },
+                  ...(incomeStatement.easyLoadPurchaseDiscounts
+                    ? [{ label: 'Plus: Easy Load Purchase Discounts', val: incomeStatement.easyLoadPurchaseDiscounts }]
+                    : []),
+                  ...(incomeStatement.easyLoadVendorReturnLosses
+                    ? [{ label: 'Less: Easy Load Vendor Return Losses', val: -incomeStatement.easyLoadVendorReturnLosses, cls: 'text-rose-700' }]
+                    : []),
                   { label: 'Less: Operating Expenses', val: -incomeStatement.operatingExpenses, cls: 'text-rose-700' },
                 ].map((row) => (
                   <div key={row.label} className="flex items-center justify-between py-1">
@@ -404,17 +411,23 @@ export const FinancialFamilyViews: React.FC<FinancialFamilyViewsProps> = ({
 
           <div
             className={cn(
-              'p-2.5 rounded-xl border text-xs flex items-center justify-between',
+              'p-2.5 rounded-xl border text-xs flex items-center justify-between gap-2',
               balanceSheet.isBalanced
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
                 : 'bg-rose-50 border-rose-200 text-rose-800'
             )}
           >
             <span className="flex items-center gap-1.5 font-semibold">
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-              {balanceSheet.isBalanced ? 'Assets = Liabilities + Equity (Balanced)' : 'Equation Mismatch'}
+              {balanceSheet.isBalanced ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+              ) : (
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+              )}
+              {balanceSheet.isBalanced
+                ? 'Assets = Liabilities + Equity (Balanced)'
+                : `Equation Mismatch (Diff: Rs ${balanceSheet.difference.toLocaleString()})`}
             </span>
-            <Badge variant="outline" className="text-[10px] bg-white">
+            <Badge variant="outline" className="text-[10px] bg-white shrink-0">
               As of {balanceSheet.asOfDate}
             </Badge>
           </div>
@@ -443,8 +456,11 @@ export const FinancialFamilyViews: React.FC<FinancialFamilyViewsProps> = ({
               <CurrencyText amount={balanceSheet.liabilities.totalLiabilities} size="sm" className="font-semibold" />
             </div>
             {balanceSheet.liabilities.items.map((item) => (
-              <div key={item.accountCode} className="flex justify-between items-center gap-2 py-0.5">
-                <span className="text-slate-700">{item.label}</span>
+              <div key={item.accountCode} className="flex justify-between items-start gap-2 py-0.5">
+                <div>
+                  <span className="text-slate-700">{item.label}</span>
+                  {item.note && <span className="block text-[10px] text-amber-700">{item.note}</span>}
+                </div>
                 <CurrencyText amount={item.amount} size="sm" className="tabular-nums shrink-0" />
               </div>
             ))}
@@ -457,8 +473,11 @@ export const FinancialFamilyViews: React.FC<FinancialFamilyViewsProps> = ({
               <CurrencyText amount={balanceSheet.equity.totalEquity} size="sm" className="font-semibold" />
             </div>
             {balanceSheet.equity.items.map((item) => (
-              <div key={item.accountCode} className="flex justify-between items-center gap-2 py-0.5">
-                <span className="text-slate-700">{item.label}</span>
+              <div key={item.accountCode} className="flex justify-between items-start gap-2 py-0.5">
+                <div>
+                  <span className="text-slate-700">{item.label}</span>
+                  {item.note && <span className="block text-[10px] text-amber-700">{item.note}</span>}
+                </div>
                 <CurrencyText amount={item.amount} size="sm" className="tabular-nums shrink-0" />
               </div>
             ))}

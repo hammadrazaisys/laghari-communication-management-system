@@ -1,19 +1,7 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
 import { CurrencyText } from '../../components/ui/currency-text';
-import {
-  expenseMockService,
-  ExpenseRecord,
-} from '../../services/expense/expenseMockService';
-import {
-  expenseCategoryMockService,
-  ExpenseCategory,
-} from '../../services/expense/expenseCategoryMockService';
-import {
-  paymentAccountMockService,
-  PaymentAccount,
-} from '../../services/account/paymentAccountMockService';
 import { userMockService } from '../../services/user/userMockService';
 import { reportDateRangeService } from '../../services/reports/reportDateRangeService';
 import { formatLocalDateKey } from '../../utils/dateRange';
@@ -26,19 +14,85 @@ import {
   AlertCircle,
   Edit3,
   Power,
-  Paperclip,
   RotateCcw,
+  RefreshCw,
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
 import { useToast } from '../../components/ui/toast';
 import { expenseApiService } from '../../services/expense/expenseApiService';
 import { accountApiService } from '../../services/account/accountApiService';
 import { mapApiPaymentAccount } from '../../services/api/domainMappers';
+import type { PaymentAccount } from '../../services/account/paymentAccountMockService';
 import { Dialog } from '../../components/ui/dialog';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
 
 type ExpenseDateFilterPreset = 'ALL_DATES' | 'TODAY' | 'THIS_WEEK' | 'THIS_MONTH' | 'CUSTOM';
+
+interface LiveExpenseRow {
+  id: string;
+  expenseNo: string;
+  categoryId: string;
+  categoryName: string;
+  amount: number;
+  expenseDate: string;
+  description: string;
+  paymentMethod: string;
+  paymentAccountId: string;
+  paymentAccountName: string;
+  branchId: string;
+  branchName: string;
+  shiftId?: string;
+  shiftNo?: string | null;
+  userId: string;
+  userName: string;
+  userRole: string;
+  status: 'POSTED' | 'REVERSED' | string;
+  reversalReason?: string;
+  createdAt: string;
+}
+
+interface LiveExpenseCategory {
+  id: string;
+  name: string;
+  description: string;
+  status: 'ACTIVE' | 'INACTIVE';
+  branchId?: string | null;
+  createdAt: string;
+}
+
+function accountTypeToPaymentMethod(type: string): 'CASH' | 'JAZZCASH' | 'EASYPAISA' | 'BANK' | 'ONLINE_ACCOUNT' {
+  if (type === 'PHYSICAL_CASH') return 'CASH';
+  if (type === 'JAZZCASH') return 'JAZZCASH';
+  if (type === 'EASYPAISA') return 'EASYPAISA';
+  if (type === 'BANK') return 'BANK';
+  return 'ONLINE_ACCOUNT';
+}
+
+function mapExpenseRow(e: any): LiveExpenseRow {
+  return {
+    id: e.id,
+    expenseNo: e.expenseNo || e.id,
+    categoryId: e.categoryId,
+    categoryName: e.category?.name || 'Expense',
+    amount: Number(e.amount || 0),
+    expenseDate: e.expenseDate ? String(e.expenseDate).slice(0, 10) : String(e.createdAt || '').slice(0, 10),
+    description: e.description || '',
+    paymentMethod: e.paymentMethod || 'CASH',
+    paymentAccountId: e.paymentAccountId,
+    paymentAccountName: e.paymentAccountName || e.paymentAccountId || 'Account',
+    branchId: e.branchId,
+    branchName: e.branchName || e.branchId || 'Branch',
+    shiftId: e.shiftId || undefined,
+    shiftNo: e.shiftNo || null,
+    userId: e.userId,
+    userName: e.userName || 'Staff',
+    userRole: e.userRole || '',
+    status: e.status || 'POSTED',
+    reversalReason: e.reversal?.reason || undefined,
+    createdAt: e.createdAt || new Date().toISOString(),
+  };
+}
 
 function formatExpenseDateTime(iso: string): string {
   const dt = new Date(iso);
@@ -68,15 +122,12 @@ export const ManagementExpensesScreen: React.FC = () => {
   const [viewMode, setViewMode] = useState<'list' | 'add'>('list');
   const [activeTab, setActiveTab] = useState<'EXPENSES' | 'CATEGORIES'>('EXPENSES');
 
-  const [expenses, setExpenses] = useState<ExpenseRecord[]>(() =>
-    expenseMockService.getExpenses(branchFilter)
-  );
-  const [categories, setCategories] = useState<ExpenseCategory[]>(() =>
-    expenseCategoryMockService.getCategories()
-  );
-  const [allAccounts, setAllAccounts] = useState<PaymentAccount[]>(() =>
-    paymentAccountMockService.getAccounts('ALL')
-  );
+  const [expenses, setExpenses] = useState<LiveExpenseRow[]>([]);
+  const [categories, setCategories] = useState<LiveExpenseCategory[]>([]);
+  const [allAccounts, setAllAccounts] = useState<PaymentAccount[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const idemKeyRef = useRef<string>('');
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -87,9 +138,10 @@ export const ManagementExpensesScreen: React.FC = () => {
   const [userFilter, setUserFilter] = useState<string>('ALL');
 
   // Detail & safe reversal
-  const [selectedExpense, setSelectedExpense] = useState<ExpenseRecord | null>(null);
+  const [selectedExpense, setSelectedExpense] = useState<LiveExpenseRow | null>(null);
   const [reverseReason, setReverseReason] = useState('');
   const [showReverseForm, setShowReverseForm] = useState(false);
+  const [isReversing, setIsReversing] = useState(false);
 
   // Add Expense form state
   const activeBranches = useMemo(
@@ -104,76 +156,56 @@ export const ManagementExpensesScreen: React.FC = () => {
   const [formBranchId, setFormBranchId] = useState<string>(() =>
     branchFilter && branchFilter !== 'ALL' ? branchFilter : ''
   );
-  const [formCategoryId, setFormCategoryId] = useState<string>(() => activeCategories[0]?.id || '');
+  const [formCategoryId, setFormCategoryId] = useState<string>('');
   const [formAmount, setFormAmount] = useState<string>('');
   const [formAccountId, setFormAccountId] = useState<string>('');
-  const [formExpenseDate, setFormExpenseDate] = useState<string>(todayKey);
   const [formPayeeVendor, setFormPayeeVendor] = useState<string>('');
   const [formReference, setFormReference] = useState<string>('');
   const [formDescription, setFormDescription] = useState<string>('');
-  const [formAttachmentName, setFormAttachmentName] = useState<string>('');
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Category management modal/form state
   const [categoryDialogOpen, setCategoryDialogOpen] = useState(false);
-  const [editingCategory, setEditingCategory] = useState<ExpenseCategory | null>(null);
+  const [editingCategory, setEditingCategory] = useState<LiveExpenseCategory | null>(null);
   const [catNameInput, setCatNameInput] = useState('');
   const [catDescInput, setCatDescInput] = useState('');
   const [catError, setCatError] = useState<string | null>(null);
+  const [isSavingCat, setIsSavingCat] = useState(false);
 
-  useEffect(() => {
-    setExpenses(expenseMockService.getExpenses(branchFilter));
-  }, [branchFilter]);
-
-  useEffect(() => {
+  const reloadAll = useCallback(() => {
+    setIsLoading(true);
+    setLoadError(null);
     Promise.all([
       expenseApiService.listExpenses(branchFilter),
-      expenseApiService.listCategories(branchFilter),
+      expenseApiService.listCategories(branchFilter, true),
       accountApiService.listAccounts(branchFilter),
+      userMockService.refreshUsers().catch(() => []),
     ])
       .then(([expRes, catRes, accRes]) => {
-        if (expRes?.expenses) {
-          setExpenses(
-            expRes.expenses.map((e: any) => ({
-              id: e.id,
-              expenseNumber: e.expenseNo || e.id,
-              categoryId: e.categoryId,
-              categoryName: e.category?.name || 'Expense',
-              amount: Number(e.amount || 0),
-              expenseDate: e.expenseDate || e.createdAt,
-              description: e.description || '',
-              paymentMethod: e.paymentMethod || 'CASH',
-              paymentAccountId: e.paymentAccountId,
-              paymentAccountName: e.paymentAccountId,
-              branchId: e.branchId,
-              shiftId: e.shiftId || undefined,
-              userId: e.userId,
-              status: e.status || 'POSTED',
-              createdAt: e.createdAt || new Date().toISOString(),
-            })) as any
-          );
-        }
-        if (catRes?.categories) {
-          setCategories(
-            catRes.categories.map((c: any) => ({
-              id: c.id,
-              name: c.name,
-              description: c.description || '',
-              status: c.status || 'ACTIVE',
-              branchId: c.branchId || undefined,
-              createdAt: c.createdAt || new Date().toISOString(),
-            })) as any
-          );
-        }
-        if (accRes?.accounts) {
-          setAllAccounts(accRes.accounts.map((a) => mapApiPaymentAccount(a)));
-        }
+        setExpenses((expRes?.expenses || []).map(mapExpenseRow));
+        const mappedCats: LiveExpenseCategory[] = (catRes?.categories || []).map((c: any) => ({
+          id: c.id,
+          name: c.name,
+          description: c.description || '',
+          status: c.status === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE',
+          branchId: c.branchId || null,
+          createdAt: c.createdAt || new Date().toISOString(),
+        }));
+        setCategories(mappedCats);
+        setAllAccounts((accRes?.accounts || []).map((a) => mapApiPaymentAccount(a)));
       })
-      .catch(() => {
-        // Never substitute fake expense data on API failure
+      .catch((err: unknown) => {
+        setLoadError(err instanceof Error ? err.message : 'Unable to load expenses from server.');
+      })
+      .finally(() => {
+        setIsLoading(false);
       });
   }, [branchFilter]);
+
+  useEffect(() => {
+    reloadAll();
+  }, [reloadAll]);
 
   // Eligible branch payment accounts (exclude LOAD_WALLET)
   const branchEligibleAccounts = useMemo(() => {
@@ -198,7 +230,7 @@ export const ManagementExpensesScreen: React.FC = () => {
     }
   }, [viewMode, branchEligibleAccounts, formAccountId]);
 
-  // Distinct Expense By actors for User Filter
+  // Distinct Expense By actors for User Filter (from live expenses + API-backed users)
   const userFilterOptions = useMemo(() => {
     const map = new Map<string, { id: string; name: string; role: string }>();
     for (const exp of expenses) {
@@ -240,21 +272,18 @@ export const ManagementExpensesScreen: React.FC = () => {
         return false;
       }
       if (activeDateRange) {
-        const ts = exp.postedAt || exp.createdAt;
-        if (!reportDateRangeService.isWithinRange(ts, activeDateRange)) {
+        if (!reportDateRangeService.isWithinRange(exp.createdAt, activeDateRange)) {
           return false;
         }
       }
       if (searchQuery.trim()) {
         const q = searchQuery.trim().toLowerCase();
         const hit =
-          exp.expenseNo.toLowerCase().includes(q) ||
-          exp.categoryName.toLowerCase().includes(q) ||
-          exp.payeeVendor.toLowerCase().includes(q) ||
-          exp.description.toLowerCase().includes(q) ||
-          exp.userName.toLowerCase().includes(q) ||
-          exp.paymentAccountName.toLowerCase().includes(q) ||
-          (exp.reference && exp.reference.toLowerCase().includes(q));
+          (exp.expenseNo || '').toLowerCase().includes(q) ||
+          (exp.categoryName || '').toLowerCase().includes(q) ||
+          (exp.description || '').toLowerCase().includes(q) ||
+          (exp.userName || '').toLowerCase().includes(q) ||
+          (exp.paymentAccountName || '').toLowerCase().includes(q);
         if (!hit) return false;
       }
       return true;
@@ -283,17 +312,17 @@ export const ManagementExpensesScreen: React.FC = () => {
         )
       : [];
     setFormAccountId(accs[0]?.id || '');
-    setFormExpenseDate(todayKey);
     setFormPayeeVendor('');
     setFormReference('');
     setFormDescription('');
-    setFormAttachmentName('');
     setFormError(null);
+    idemKeyRef.current = `exp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     setViewMode('add');
   };
 
-  const handleSaveExpense = (e: React.FormEvent) => {
+  const handleSaveExpense = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setFormError(null);
 
     if (!formBranchId || formBranchId === 'ALL') {
@@ -313,43 +342,43 @@ export const ManagementExpensesScreen: React.FC = () => {
       setFormError('Select a Paid From account.');
       return;
     }
-    if (!formExpenseDate) {
-      setFormError('Expense date is required.');
-      return;
-    }
     if (!formDescription.trim()) {
       setFormError('Description / narration is required.');
       return;
     }
 
-    const branchObj = branches.find((b) => b.id === formBranchId);
-    setIsSubmitting(true);
-    const res = expenseMockService.createExpense({
-      branchId: formBranchId,
-      branchName: branchObj?.name || currentBranch?.name || 'Branch',
-      categoryId: formCategoryId,
-      amount: parsedAmt,
-      paymentAccountId: formAccountId,
-      expenseDate: formExpenseDate,
-      payeeVendor: formPayeeVendor.trim(),
-      reference: formReference.trim() || undefined,
-      description: formDescription.trim(),
-      attachmentName: formAttachmentName || undefined,
-      userId: session?.user.id || '',
-      userName: session?.user.fullName || '',
-      userRole: session?.user.role || 'ADMIN',
-      sourcePortal: 'MANAGEMENT',
-    });
-    setIsSubmitting(false);
-
-    if (!res.success || !res.expense) {
-      setFormError(res.error || 'Failed to post expense.');
+    const selectedAccount = branchEligibleAccounts.find((a) => a.id === formAccountId);
+    if (!selectedAccount) {
+      setFormError('Selected payment account is invalid for this branch.');
       return;
     }
 
-    toast.success(`Expense ${res.expense.expenseNo} posted (Rs ${res.expense.amount.toLocaleString()}).`);
-    setActiveTab('EXPENSES');
-    setViewMode('list');
+    const extras: string[] = [];
+    if (formPayeeVendor.trim()) extras.push(`Payee: ${formPayeeVendor.trim()}`);
+    if (formReference.trim()) extras.push(`Ref: ${formReference.trim()}`);
+    const fullDescription =
+      extras.length > 0 ? `${formDescription.trim()} (${extras.join(' | ')})`.slice(0, 255) : formDescription.trim().slice(0, 255);
+
+    setIsSubmitting(true);
+    try {
+      const res = await expenseApiService.postExpense({
+        branchId: formBranchId,
+        categoryId: formCategoryId,
+        amount: parsedAmt,
+        description: fullDescription,
+        paymentMethod: accountTypeToPaymentMethod(selectedAccount.type),
+        paymentAccountId: formAccountId,
+        idempotencyKey: idemKeyRef.current || undefined,
+      });
+      toast.success(`Expense ${res.expense?.expenseNo || ''} posted (Rs ${parsedAmt.toLocaleString()}).`);
+      setActiveTab('EXPENSES');
+      setViewMode('list');
+      reloadAll();
+    } catch (err: unknown) {
+      setFormError(err instanceof Error ? err.message : 'Failed to post expense.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleOpenAddCategory = () => {
@@ -360,7 +389,7 @@ export const ManagementExpensesScreen: React.FC = () => {
     setCategoryDialogOpen(true);
   };
 
-  const handleOpenEditCategory = (cat: ExpenseCategory) => {
+  const handleOpenEditCategory = (cat: LiveExpenseCategory) => {
     setEditingCategory(cat);
     setCatNameInput(cat.name);
     setCatDescInput(cat.description);
@@ -368,52 +397,75 @@ export const ManagementExpensesScreen: React.FC = () => {
     setCategoryDialogOpen(true);
   };
 
-  const handleSaveCategory = (e: React.FormEvent) => {
+  const handleSaveCategory = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingCat) return;
     setCatError(null);
     const trimmedName = catNameInput.trim();
-    if (!trimmedName) {
-      setCatError('Category name is required.');
+    if (trimmedName.length < 2) {
+      setCatError('Category name must be at least 2 characters.');
       return;
     }
-    if (editingCategory) {
-      expenseCategoryMockService.updateCategory(editingCategory.id, {
-        name: trimmedName,
-        description: catDescInput.trim(),
-      });
-      toast.success(`Category "${trimmedName}" updated.`);
-    } else {
-      expenseCategoryMockService.addCategory({
-        name: trimmedName,
-        description: catDescInput.trim(),
-      });
-      toast.success(`Category "${trimmedName}" added.`);
+    setIsSavingCat(true);
+    try {
+      if (editingCategory) {
+        await expenseApiService.updateCategory(editingCategory.id, {
+          name: trimmedName,
+          description: catDescInput.trim() || null,
+        });
+        toast.success(`Category "${trimmedName}" updated.`);
+      } else {
+        await expenseApiService.createCategory({
+          name: trimmedName,
+          description: catDescInput.trim() || undefined,
+          branchId: branchFilter && branchFilter !== 'ALL' ? branchFilter : undefined,
+        });
+        toast.success(`Category "${trimmedName}" added.`);
+      }
+      setCategoryDialogOpen(false);
+      reloadAll();
+    } catch (err: unknown) {
+      setCatError(err instanceof Error ? err.message : 'Failed to save category.');
+    } finally {
+      setIsSavingCat(false);
     }
-    setCategoryDialogOpen(false);
   };
 
-  const handleReverseSelectedExpense = (e: React.FormEvent) => {
+  const handleToggleCategoryStatus = async (cat: LiveExpenseCategory) => {
+    const nextStatus = cat.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
+    try {
+      await expenseApiService.updateCategory(cat.id, { status: nextStatus });
+      toast.info(`${cat.name} ${nextStatus === 'ACTIVE' ? 'activated' : 'deactivated'}.`);
+      reloadAll();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Failed to update category status.');
+    }
+  };
+
+  const handleReverseSelectedExpense = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedExpense) return;
-    if (!reverseReason.trim()) {
-      toast.error('Please provide a clear reversal reason.');
+    if (!selectedExpense || isReversing) return;
+    if (reverseReason.trim().length < 3) {
+      toast.error('Please provide a clear reversal reason (at least 3 characters).');
       return;
     }
-    const req = expenseMockService.requestReversal(selectedExpense.id, reverseReason.trim());
-    if (!req.success) {
-      toast.error(req.error || 'Could not initiate reversal.');
-      return;
+    setIsReversing(true);
+    try {
+      await expenseApiService.reverseExpense({
+        expenseId: selectedExpense.id,
+        branchId: selectedExpense.branchId,
+        reason: reverseReason.trim(),
+      });
+      toast.success(`Expense ${selectedExpense.expenseNo} reversed cleanly.`);
+      setShowReverseForm(false);
+      setReverseReason('');
+      setSelectedExpense(null);
+      reloadAll();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Failed to reverse expense.');
+    } finally {
+      setIsReversing(false);
     }
-    const actorName = session?.user.fullName || 'Manager';
-    const done = expenseMockService.approveReversal(selectedExpense.id, actorName);
-    if (!done.success) {
-      toast.error(done.error || 'Failed to reverse expense.');
-      return;
-    }
-    toast.success(`Expense ${selectedExpense.expenseNo} reversed cleanly.`);
-    setShowReverseForm(false);
-    setReverseReason('');
-    setSelectedExpense(null);
   };
 
   if (viewMode === 'add') {
@@ -482,18 +534,12 @@ export const ManagementExpensesScreen: React.FC = () => {
               )}
             </div>
 
-            {/* Expense Date */}
+            {/* Expense Date (server timestamp) */}
             <div className="space-y-1">
-              <label className="text-xs font-semibold text-slate-800">
-                Expense Date <span className="text-rose-500">*</span>
-              </label>
-              <input
-                type="date"
-                required
-                value={formExpenseDate}
-                onChange={(e) => setFormExpenseDate(e.target.value)}
-                className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 bg-white focus:outline-hidden focus:border-orange-500"
-              />
+              <label className="text-xs font-semibold text-slate-800">Posting Date</label>
+              <div className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 flex items-center">
+                {todayKey} (Server Verified)
+              </div>
             </div>
           </div>
 
@@ -613,26 +659,6 @@ export const ManagementExpensesScreen: React.FC = () => {
             </p>
           </div>
 
-          {/* Attachment (Optional) */}
-          <div className="space-y-1">
-            <label className="text-xs font-semibold text-slate-800">Attachment (Optional)</label>
-            <label className="flex items-center gap-2 h-10 px-3 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 text-xs text-slate-600 cursor-pointer hover:border-orange-400">
-              <Paperclip className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-              <span className="truncate">
-                {formAttachmentName || 'Attach receipt photo or bill (optional)'}
-              </span>
-              <input
-                type="file"
-                accept="image/*,application/pdf"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  setFormAttachmentName(f ? f.name : '');
-                }}
-              />
-            </label>
-          </div>
-
           <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
             <button
               type="button"
@@ -666,15 +692,42 @@ export const ManagementExpensesScreen: React.FC = () => {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleOpenAddExpense}
-          className="h-10 px-3.5 rounded-xl bg-orange-500 hover:bg-orange-600 active:scale-98 text-white font-semibold text-xs flex items-center gap-1.5 shadow-xs transition-all cursor-pointer shrink-0"
-        >
-          <Plus className="h-4 w-4" />
-          <span>Add Expense</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={reloadAll}
+            disabled={isLoading}
+            className="h-10 w-10 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 flex items-center justify-center cursor-pointer disabled:opacity-50"
+            aria-label="Refresh expenses"
+          >
+            <RefreshCw className={cn('h-4 w-4', isLoading && 'animate-spin')} />
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenAddExpense}
+            className="h-10 px-3.5 rounded-xl bg-orange-500 hover:bg-orange-600 active:scale-98 text-white font-semibold text-xs flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
+          >
+            <Plus className="h-4 w-4" />
+            <span>Add Expense</span>
+          </button>
+        </div>
       </div>
+
+      {loadError && (
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-2">
+          <span className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{loadError}</span>
+          </span>
+          <button
+            type="button"
+            onClick={reloadAll}
+            className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-semibold text-[11px] cursor-pointer shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* 2. Compact 2-Card Summary */}
       <div className="grid grid-cols-2 gap-2.5">
@@ -828,7 +881,7 @@ export const ManagementExpensesScreen: React.FC = () => {
                         </span>
                         <div className="min-w-0">
                           <p className="font-semibold text-xs text-slate-900 truncate">
-                            {exp.payeeVendor || exp.categoryName}
+                            {exp.description || exp.categoryName}
                           </p>
                           <p className="text-[11px] text-slate-500 truncate">{exp.categoryName}</p>
                         </div>
@@ -869,7 +922,7 @@ export const ManagementExpensesScreen: React.FC = () => {
 
                     <div className="flex items-center justify-between pt-1 border-t border-slate-100 text-[11px] text-slate-500">
                       <div className="truncate space-x-1.5">
-                        <span>{formatExpenseDateTime(exp.postedAt || exp.createdAt)}</span>
+                        <span>{formatExpenseDateTime(exp.createdAt)}</span>
                         <span>·</span>
                         <span>Ref: {exp.expenseNo}</span>
                         {branchFilter === 'ALL' && (
@@ -956,12 +1009,7 @@ export const ManagementExpensesScreen: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        expenseCategoryMockService.toggleCategoryStatus(c.id);
-                        toast.info(
-                          `${c.name} ${isActive ? 'deactivated' : 'activated'}.`
-                        );
-                      }}
+                      onClick={() => handleToggleCategoryStatus(c)}
                       className={cn(
                         'h-8 px-2.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer border',
                         isActive
@@ -1015,12 +1063,8 @@ export const ManagementExpensesScreen: React.FC = () => {
                 </span>
               </div>
               <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-500">Vendor / Payee:</span>
-                <span className="font-semibold text-slate-900">{selectedExpense.payeeVendor}</span>
-              </div>
-              <div className="flex justify-between py-1 border-b border-slate-100">
                 <span className="text-slate-500">Reference:</span>
-                <span className="text-slate-800">{selectedExpense.reference || selectedExpense.expenseNo}</span>
+                <span className="text-slate-800">{selectedExpense.expenseNo}</span>
               </div>
               <div className="flex justify-between py-1 border-b border-slate-100 gap-4">
                 <span className="text-slate-500 shrink-0">Narration:</span>
@@ -1046,12 +1090,6 @@ export const ManagementExpensesScreen: React.FC = () => {
                 <span className="text-slate-500">Created Date/Time:</span>
                 <span className="text-slate-800">{formatExpenseDateTime(selectedExpense.createdAt)}</span>
               </div>
-              {selectedExpense.attachmentName && (
-                <div className="flex justify-between py-1 border-b border-slate-100">
-                  <span className="text-slate-500">Attachment:</span>
-                  <span className="text-slate-800">{selectedExpense.attachmentName}</span>
-                </div>
-              )}
               <div className="flex justify-between py-1 border-b border-slate-100">
                 <span className="text-slate-500">Status:</span>
                 <span className="font-semibold text-slate-900">

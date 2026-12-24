@@ -1,9 +1,8 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
 import { CurrencyText } from '../../components/ui/currency-text';
 import { AppIcon } from '../../components/ui/app-icon';
-import { dashboardMockService } from '../../services/dashboard/dashboardMockService';
 import { reportApiService } from '../../services/reports/reportApiService';
 import { hasPermission } from '../../utils/permissions';
 import {
@@ -12,11 +11,47 @@ import {
   ArrowUpRight,
   ShieldCheck,
   Building2,
+  AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
 
 export interface DashboardScreenProps {
   onNavigateTab: (tabId: string) => void;
+}
+
+interface DashboardMetricCard {
+  id: string;
+  title: string;
+  amount: number;
+  isCount?: boolean;
+  countLabel?: string;
+  label: string;
+  pill: string;
+  tab: string;
+}
+
+interface TodayActivityItem {
+  id: string;
+  title: string;
+  amount: number;
+  count: number;
+  unit: string;
+  isCount?: boolean;
+  tab: string;
+}
+
+interface CustodianEntry {
+  key: string;
+  userName: string;
+  roleLabel: string;
+  branchName: string;
+  amount: number;
+}
+
+interface RoleCustodyGroup {
+  total: number;
+  custodians: CustodianEntry[];
 }
 
 export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigateTab }) => {
@@ -29,38 +64,226 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigateTab 
     : session?.assignedBranch || currentBranchId || '';
 
   const [activeSlide, setActiveSlide] = useState(0);
-  const [tick, setTick] = useState(0);
   const carouselRef = useRef<HTMLDivElement>(null);
 
   const [apiDashboard, setApiDashboard] = useState<any | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const fetchDashboard = useCallback(() => {
     if (!session?.token) return;
+    setIsLoading(true);
+    setLoadError(null);
     reportApiService
       .getDashboard({ branchId: effectiveBranchId })
       .then((res) => {
-        if (res?.success) setApiDashboard(res);
+        if (res?.success) {
+          setApiDashboard(res);
+        } else {
+          setLoadError('Unable to load live dashboard metrics from server.');
+        }
       })
-      .catch(() => {
-        // Keep API-only state without substituting fake dashboard values
+      .catch((err: unknown) => {
+        setLoadError(err instanceof Error ? err.message : 'Unable to load live dashboard metrics.');
+      })
+      .finally(() => {
+        setIsLoading(false);
       });
   }, [effectiveBranchId, session?.token]);
 
+  useEffect(() => {
+    fetchDashboard();
+  }, [fetchDashboard]);
+
   const dashboardData = useMemo(() => {
-    const base = dashboardMockService.getDashboardData(effectiveBranchId);
-    if (!apiDashboard) return base;
-    return {
-      ...base,
-      summaryCards: base.summaryCards.map((c) => {
-        if (c.id === 'today-sales') return { ...c, amount: Number(apiDashboard.totalSales ?? c.amount) };
-        if (c.id === 'today-gross-profit') return { ...c, amount: Number(apiDashboard.grossProductProfit ?? c.amount) };
-        if (c.id === 'today-operating-profit') return { ...c, amount: Number(apiDashboard.netOperatingProfit ?? c.amount) };
-        if (c.id === 'expected-cash') return { ...c, amount: Number(apiDashboard.cashBalance ?? c.amount) };
-        if (c.id === 'expenses') return { ...c, amount: Number(apiDashboard.operatingExpenses ?? c.amount) };
-        return c;
-      }),
+    const isAll = effectiveBranchId === 'ALL';
+    const d = apiDashboard;
+    const today = d?.today || {};
+    const wallets = d?.walletBalances || {};
+
+    const num = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+
+    const summaryCards: DashboardMetricCard[] = [
+      {
+        id: 'today-sales',
+        title: 'Today Net Retail Sales',
+        amount: num(today.netRetailSales),
+        label: isAll ? 'Consolidated all branches (excl. tax)' : 'Branch net sales today',
+        pill: 'Net Sales',
+        tab: 'reports',
+      },
+      {
+        id: 'today-gross-profit',
+        title: 'Today Retail Gross Profit',
+        amount: num(today.retailGrossProfit),
+        label: 'Net retail sales minus FIFO/IMEI COGS',
+        pill: 'Retail Margin',
+        tab: 'reports',
+      },
+      {
+        id: 'today-operating-profit',
+        title: 'Today Operating Profit',
+        amount: num(today.operatingProfit),
+        label: 'Retail GP + fees, commission & pkg margin - exp',
+        pill: 'Net Operating',
+        tab: 'reports',
+      },
+      {
+        id: 'expected-cash',
+        title: isAll ? 'Total Physical Cash' : 'Branch Available Cash',
+        amount: num(d?.cashBalance),
+        label: `Safe Rs ${num(d?.roleCustody?.managementSafeCash).toLocaleString()} | Sales Rs ${num(d?.roleCustody?.sales?.total).toLocaleString()}`,
+        pill: isAll ? 'Company Cash' : 'Branch Cash',
+        tab: 'accounts',
+      },
+      {
+        id: 'jazzcash-balance',
+        title: 'JazzCash Balance',
+        amount: num(wallets.jazzCash),
+        label: isAll ? 'Consolidated JazzCash wallets' : 'Branch JazzCash wallets',
+        pill: 'Wallet',
+        tab: 'money-services',
+      },
+      {
+        id: 'easypaisa-balance',
+        title: 'Easypaisa Balance',
+        amount: num(wallets.easypaisa),
+        label: isAll ? 'Consolidated Easypaisa wallets' : 'Branch Easypaisa wallets',
+        pill: 'Wallet',
+        tab: 'money-services',
+      },
+      {
+        id: 'load-balance',
+        title: 'Load Wallet Float',
+        amount: num(wallets.loadWallet),
+        label: isAll ? 'All branches telecom float' : 'Branch telco float',
+        pill: 'Float',
+        tab: 'easy-load',
+      },
+      {
+        id: 'bank-online-balance',
+        title: 'Bank / Online Balances',
+        amount: num(wallets.bankOnline),
+        label: 'Non-cash treasury & bank deposits',
+        pill: 'Treasury',
+        tab: 'accounts',
+      },
+      {
+        id: 'expenses',
+        title: 'Today Operating Expenses',
+        amount: num(today.operatingExpenses),
+        label: `${num(today.expensesCount)} posted vouchers today`,
+        pill: 'Vouchers',
+        tab: 'expenses',
+      },
+      {
+        id: 'customer-receivables',
+        title: 'Customer Receivables',
+        amount: num(d?.customerReceivables),
+        label: 'Canonical customer ledger net balance',
+        pill: 'Debtors',
+        tab: 'customers',
+      },
+      {
+        id: 'supplier-payable',
+        title: 'Supplier Payables',
+        amount: num(d?.supplierPayables),
+        label: 'Canonical supplier ledger net payable',
+        pill: 'Creditors',
+        tab: 'purchases',
+      },
+      {
+        id: 'easy-load-vendor-payable',
+        title: 'Easy Load Vendor Payable',
+        amount: num(d?.easyLoadVendorPayables),
+        label: `Today Load Comm + Pkg Margin: Rs ${num(today.easyLoadIncome).toLocaleString()}`,
+        pill: 'Load Vendors',
+        tab: 'easy-load',
+      },
+      {
+        id: 'inventory-value',
+        title: 'FIFO Inventory Cost',
+        amount: num(d?.inventoryCostValue),
+        label: `${num(d?.lowStockCount)} low stock · ${num(d?.outOfStockCount)} out of stock`,
+        pill: 'Stock Cost',
+        tab: 'inventory',
+      },
+      {
+        id: 'active-shifts',
+        title: 'Active Shifts',
+        amount: num(d?.activeShiftsCount),
+        isCount: true,
+        countLabel: 'Counters',
+        label: isAll ? 'Open across branches' : 'Active in selected branch',
+        pill: num(d?.activeShiftsCount) > 0 ? 'Online' : 'Closed',
+        tab: 'shifts',
+      },
+    ];
+
+    const todayActivity: TodayActivityItem[] = [
+      {
+        id: 'sales',
+        title: 'Net Retail Sales',
+        amount: num(today.netRetailSales),
+        count: num(today.salesCount),
+        unit: 'invoices',
+        tab: 'sales',
+      },
+      {
+        id: 'money-services',
+        title: 'Money Services (Fee / Vol)',
+        amount: num(today.moneyServiceFeeIncome),
+        count: num(today.moneyServicesCount),
+        unit: `txns (Vol Rs ${num(today.moneyServicesPrincipal).toLocaleString()})`,
+        tab: 'money-services',
+      },
+      {
+        id: 'easy-load',
+        title: 'Easy Load (Income / Face)',
+        amount: num(today.easyLoadIncome),
+        count: num(today.easyLoadCount),
+        unit: `loads (Face Rs ${num(today.easyLoadFaceValue).toLocaleString()})`,
+        tab: 'easy-load',
+      },
+      {
+        id: 'purchases',
+        title: 'Purchases',
+        amount: num(today.purchasesAmount),
+        count: num(today.purchasesCount),
+        unit: 'vouchers',
+        tab: 'purchases',
+      },
+      {
+        id: 'expenses',
+        title: 'Operating Expenses',
+        amount: num(today.operatingExpenses),
+        count: num(today.expensesCount),
+        unit: 'vouchers',
+        tab: 'expenses',
+      },
+      {
+        id: 'reversals',
+        title: 'Pending Reversals',
+        amount: num(d?.pendingReversalsCount),
+        count: num(d?.pendingReversalsCount),
+        unit: 'pending',
+        isCount: true,
+        tab: 'easy-load',
+      },
+    ];
+
+    const emptyGroup: RoleCustodyGroup = { total: 0, custodians: [] };
+    const roleCustody = {
+      totalPhysicalCash: num(d?.roleCustody?.totalPhysicalCash),
+      managementSafeCash: num(d?.roleCustody?.managementSafeCash),
+      cashInTransit: num(d?.roleCustody?.cashInTransit),
+      superAdmin: (d?.roleCustody?.superAdmin as RoleCustodyGroup) || emptyGroup,
+      admins: (d?.roleCustody?.admins as RoleCustodyGroup) || emptyGroup,
+      sales: (d?.roleCustody?.sales as RoleCustodyGroup) || emptyGroup,
     };
-  }, [effectiveBranchId, tick, apiDashboard]);
+
+    return { summaryCards, todayActivity, roleCustody };
+  }, [effectiveBranchId, apiDashboard]);
 
   const getGreeting = () => {
     const hour = new Date().getHours();
@@ -220,10 +443,41 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigateTab 
             {session?.user.fullName || 'Management User'}
           </h2>
         </div>
-        <span className="text-[11px] font-medium text-slate-500 shrink-0">
-          {isSuperAdmin ? 'Executive View' : 'Branch Manager'}
-        </span>
+        <button
+          type="button"
+          onClick={fetchDashboard}
+          disabled={isLoading}
+          className="text-[11px] font-medium text-slate-500 hover:text-slate-800 inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+        >
+          <RefreshCw className={cn('h-3 w-3', isLoading && 'animate-spin')} />
+          <span>{isSuperAdmin ? 'Executive View' : 'Branch Manager'}</span>
+        </button>
       </section>
+
+      {loadError && (
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-2">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+            <span>{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={fetchDashboard}
+            className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-semibold text-[11px] cursor-pointer shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {!apiDashboard && isLoading && !loadError && (
+        <div className="p-6 rounded-xl bg-white border border-slate-200/90 text-center text-xs text-slate-500">
+          Loading live PostgreSQL dashboard metrics...
+        </div>
+      )}
+
+      {apiDashboard && (
+      <>
 
       {/* FIRST-RUN NO-BRANCH ONBOARDING BANNER */}
       {branches.length === 0 && (
@@ -555,6 +809,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigateTab 
           </button>
         </div>
       </section>
+      </>
+      )}
     </div>
   );
 };

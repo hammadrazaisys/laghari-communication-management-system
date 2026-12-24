@@ -8,6 +8,7 @@ export const reportRouter = Router();
 
 reportRouter.use(requireAuth);
 
+reportRouter.get('/center', validateQuery(reportQuerySchema), reportController.getCenter);
 reportRouter.get('/dashboard', validateQuery(reportQuerySchema), reportController.getDashboard);
 reportRouter.get('/profit-and-loss', validateQuery(reportQuerySchema), reportController.getProfitAndLoss);
 reportRouter.get('/sales', validateQuery(reportQuerySchema), reportController.getSalesReport);

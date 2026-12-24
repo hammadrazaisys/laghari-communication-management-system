@@ -31,7 +31,6 @@ import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
 import { shiftMockService, ShiftRecord } from '../../services/shift/shiftMockService';
 import {
-  loadProviderMockService,
   LoadProvider,
 } from '../../services/easyLoad/loadProviderMockService';
 import {
@@ -39,7 +38,6 @@ import {
   LoadAccount,
 } from '../../services/easyLoad/loadAccountMockService';
 import {
-  easyLoadMockService,
   EasyLoadTransaction,
   EasyLoadSaleType,
   PostEasyLoadParams,
@@ -56,10 +54,146 @@ import {
   PaymentAccount,
 } from '../../services/account/paymentAccountMockService';
 import { useToast } from '../../components/ui/toast';
-import { moneyServicesApiService } from '../../services/moneyService/moneyServicesApiService';
+import {
+  moneyServicesApiService,
+  EasyLoadTransactionDto,
+  EasyLoadReversalRequestDto,
+} from '../../services/moneyService/moneyServicesApiService';
 import { salesApiService } from '../../services/sales/salesApiService';
 import { accountApiService } from '../../services/account/accountApiService';
 import { mapApiPaymentAccount } from '../../services/api/domainMappers';
+import {
+  detectPakistaniNetworkFromMobile,
+  matchNetworkProvider,
+  normalizePakistaniMobile,
+} from '../../utils/pakistanMobileNetwork';
+
+const finiteMoney = (value: unknown): number => {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+};
+
+const formatTxnDateTime = (value?: string | null): string => {
+  if (!value) return '—';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value);
+  return d.toLocaleString('en-PK', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+};
+
+type DisplayEasyLoadTxn = EasyLoadTransaction & {
+  shiftNo?: string;
+  branchCode?: string;
+  stockMode?: 'UNIT_STOCK' | 'PROVIDER_LOAD' | null;
+  unitCostSnapshot?: number | null;
+  grossMargin?: number | null;
+  walletAccountNumber?: string;
+  cashAccountId?: string;
+  cashAccountNumber?: string;
+  totalIncome?: number;
+  reversalRequest?: EasyLoadReversalRequestDto | null;
+};
+
+const mapApiEasyLoadTxn = (
+  t: EasyLoadTransactionDto,
+  fallbackBranchName: string
+): DisplayEasyLoadTxn => {
+  const faceValue = finiteMoney(t.loadAmount);
+  const customerCharged = finiteMoney(t.customerPaid);
+  const isUnitStockPkg = t.saleType === 'PACKAGE' && t.stockMode === 'UNIT_STOCK';
+  const costBasis =
+    t.costBasisSnapshot !== null && t.costBasisSnapshot !== undefined
+      ? finiteMoney(t.costBasisSnapshot)
+      : faceValue;
+  const grossMarginVal =
+    t.grossMargin !== null && t.grossMargin !== undefined
+      ? finiteMoney(t.grossMargin)
+      : isUnitStockPkg
+      ? finiteMoney(customerCharged - costBasis)
+      : finiteMoney(Math.max(0, customerCharged - faceValue));
+  const surchargeAmount = isUnitStockPkg
+    ? 0
+    : t.surchargeAmount !== undefined
+    ? finiteMoney(t.surchargeAmount)
+    : finiteMoney(Math.max(0, customerCharged - faceValue));
+  const serviceFee = isUnitStockPkg
+    ? 0
+    : t.serviceFee !== undefined
+    ? finiteMoney(t.serviceFee)
+    : surchargeAmount;
+  const providerCommission =
+    t.providerCommission !== undefined
+      ? finiteMoney(t.providerCommission)
+      : finiteMoney(t.commission);
+  const totalIncome =
+    t.totalIncome !== undefined
+      ? finiteMoney(t.totalIncome)
+      : finiteMoney(grossMarginVal + providerCommission);
+
+  return {
+    id: t.id,
+    transactionNo: t.txnNo || t.id,
+    saleType: t.saleType === 'PACKAGE' ? 'PACKAGE' : 'LOAD',
+    stockMode: t.stockMode ?? null,
+    packageId: t.packageId || undefined,
+    packageName: t.packageName || undefined,
+    packageCode: t.packageCode || undefined,
+    packageQuantity: t.packageQuantity ?? undefined,
+    isDiscretePackageStock: isUnitStockPkg,
+    providerId: t.networkId,
+    providerName: t.network?.name || '',
+    loadAccountId: t.walletAccountId || '',
+    loadAccountName: t.walletAccountName || '',
+    walletAccountNumber: t.walletAccountNumber || undefined,
+    collectionAccountId: t.cashAccountId || '',
+    cashAccountId: t.cashAccountId || undefined,
+    collectionAccountName: t.cashAccountName || '',
+    cashAccountNumber: t.cashAccountNumber || undefined,
+    customerName: 'Walk-In',
+    customerMobile: t.customerPhone || '',
+    faceValue,
+    unitCostSnapshot: t.unitCostSnapshot ?? null,
+    costBasisSnapshot: costBasis,
+    grossMargin: grossMarginVal,
+    customerCharged,
+    acquisitionMargin: isUnitStockPkg ? finiteMoney(faceValue - costBasis) : 0,
+    surchargeAmount,
+    serviceFee,
+    marginProfit: grossMarginVal,
+    providerCommission,
+    totalIncome,
+    taxAmount: 0,
+    paidAmount: customerCharged,
+    outstandingAmount: 0,
+    refundedAmount: 0,
+    paymentStatus: 'PAID',
+    officialReference: t.providerRef ? t.providerRef.trim() : '',
+    status: t.status === 'POSTED' ? 'SUCCESS' : (t.status as EasyLoadTransaction['status']),
+    reversalStatus:
+      t.status === 'REVERSED'
+        ? 'REVERSED'
+        : t.reversalStatus || 'NONE',
+    reversalReason: t.reversalReason || t.reversalRequest?.reason || undefined,
+    reversalRequest: t.reversalRequest ?? null,
+    branchId: t.branchId,
+    branchName: t.branchName || fallbackBranchName,
+    branchCode: t.branchCode || undefined,
+    counterId: '',
+    counterName: t.counterName || '',
+    shiftId: t.shiftId || '',
+    shiftNo: t.shiftNo || undefined,
+    userId: t.userId,
+    userName: t.userName || '',
+    userRole: t.userRole || '',
+    createdAt: t.createdAt,
+    postedAt: t.createdAt,
+  };
+};
 
 export interface SalesEasyLoadScreenProps {
   onBackToHome?: () => void;
@@ -96,11 +230,13 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loadAccounts, setLoadAccounts] = useState<LoadAccount[]>([]);
   const [userAccounts, setUserAccounts] = useState<PaymentAccount[]>([]);
-  const [transactions, setTransactions] = useState<EasyLoadTransaction[]>([]);
+  const [transactions, setTransactions] = useState<DisplayEasyLoadTxn[]>([]);
 
   // Form Fields
   const [saleType, setSaleType] = useState<EasyLoadSaleType>('LOAD');
-  const [selectedProviderId, setSelectedProviderId] = useState<string>('PROV-JAZZ');
+  const [selectedProviderId, setSelectedProviderId] = useState<string>('');
+  const [providerSelectionMode, setProviderSelectionMode] = useState<'AUTO' | 'MANUAL'>('AUTO');
+  const [detectedNetworkLabel, setDetectedNetworkLabel] = useState<string | null>(null);
   const [selectedPackageId, setSelectedPackageId] = useState<string>('');
   const [packageQuantity, setPackageQuantity] = useState<string>('1');
   const [selectedLoadAccountId, setSelectedLoadAccountId] = useState<string>('');
@@ -117,10 +253,13 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
   // UI States
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [successReceipt, setSuccessReceipt] = useState<EasyLoadTransaction | null>(null);
-  const [reversalModalTxn, setReversalModalTxn] = useState<EasyLoadTransaction | null>(null);
+  const [successReceipt, setSuccessReceipt] = useState<DisplayEasyLoadTxn | null>(null);
+  const [reversalModalTxn, setReversalModalTxn] = useState<DisplayEasyLoadTxn | null>(null);
   const [reversalReason, setReversalReason] = useState('');
-  const [detailModalTxn, setDetailModalTxn] = useState<EasyLoadTransaction | null>(null);
+  const [reversalError, setReversalError] = useState<string | null>(null);
+  const [isSubmittingReversal, setIsSubmittingReversal] = useState(false);
+  const [detailModalTxn, setDetailModalTxn] = useState<DisplayEasyLoadTxn | null>(null);
+  const saleIdemKeyRef = React.useRef<string>('');
 
   // Search in History
   const [historySearch, setHistorySearch] = useState('');
@@ -132,7 +271,7 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
     Promise.all([
       salesApiService.getActiveShift(scope).catch(() => ({ shift: null })),
       moneyServicesApiService.listEasyLoadNetworks().catch(() => ({ networks: [] })),
-      moneyServicesApiService.listEasyLoadPackages().catch(() => ({ packages: [] })),
+      moneyServicesApiService.listEasyLoadPackages({ branchId: scope }).catch(() => ({ packages: [] })),
       accountApiService.listAccounts(scope).catch(() => ({ accounts: [] })),
       salesApiService.listCustomers(scope).catch(() => ({ customers: [] })),
       moneyServicesApiService.listEasyLoadTransactions({ branchId: scope }).catch(() => ({ transactions: [] })),
@@ -164,27 +303,47 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
           id: n.id,
           name: n.name,
           code: n.code,
+          providerCode: n.code,
           status: n.status,
           commissionRate: Number(n.commissionRate || 0),
+          defaultCommissionRate: Number(n.commissionRate || 0),
           defaultPrefixes: [],
         })) as unknown as LoadProvider[]
       );
-      if (mappedNets[0]?.id) setSelectedProviderId((prev) => (mappedNets.some((m) => m.id === prev) ? prev : mappedNets[0].id));
+      setSelectedProviderId((prev) =>
+        prev && mappedNets.some((m) => m.id === prev) ? prev : ''
+      );
       setPackages(
         (pkgRes.packages || [])
           .filter((p) => p.status === 'ACTIVE')
-          .map((p) => ({
-            id: p.id,
-            providerId: p.networkId,
-            providerName: p.network?.name || '',
-            name: p.name,
-            code: p.code,
-            packageType: p.packageType || 'HYBRID',
-            faceValue: Number(p.faceValue || 0),
-            defaultCost: Number(p.defaultCost || 0),
-            defaultSellingPrice: Number(p.defaultSalePrice || 0),
-            status: p.status,
-          })) as unknown as LoadPackage[]
+          .map((p) => {
+            const hasStockHistory = Boolean(p.hasStockHistory);
+            const availQty = Number(p.availableQuantity ?? 0);
+            const actualUnitCost =
+              p.actualUnitCost !== null && p.actualUnitCost !== undefined
+                ? Number(p.actualUnitCost)
+                : null;
+            return {
+              id: p.id,
+              providerId: p.networkId,
+              providerName: p.network?.name || '',
+              name: p.name,
+              packageName: p.name,
+              code: p.code,
+              packageCode: p.code,
+              packageType: p.packageType || 'HYBRID',
+              faceValue: Number(p.faceValue || 0),
+              defaultCost: Number(p.defaultCost || 0),
+              purchaseCost: actualUnitCost ?? Number(p.defaultCost || 0),
+              actualUnitCost,
+              defaultSellingPrice: Number(p.defaultSalePrice || 0),
+              tracksQuantity: hasStockHistory,
+              hasStockHistory,
+              stockMode: hasStockHistory ? 'UNIT_STOCK' : 'PROVIDER_LOAD',
+              availableQuantity: availQty,
+              status: p.status,
+            };
+          }) as unknown as LoadPackage[]
       );
       const allAccs = (accRes.accounts || []).map((a) => mapApiPaymentAccount(a, branchName));
       const allowed = userRole === 'SUPER_ADMIN'
@@ -218,24 +377,7 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
         }))
       );
       setTransactions(
-        (txnRes.transactions || []).map((t) => ({
-          id: t.id,
-          transactionNo: t.txnNo || t.id,
-          providerId: t.networkId,
-          providerName: t.network?.name || '',
-          branchId: t.branchId,
-          branchName,
-          customerMobile: t.customerPhone || '',
-          faceValue: Number(t.loadAmount || 0),
-          customerCharged: Number(t.customerPaid || 0),
-          paidAmount: Number(t.customerPaid || 0),
-          commissionEarned: Number(t.commission || 0),
-          officialReference: t.providerRef || undefined,
-          status: t.status === 'POSTED' ? 'SUCCESS' : t.status,
-          userId: t.userId,
-          createdAt: t.createdAt,
-          postedAt: t.createdAt,
-        })) as unknown as EasyLoadTransaction[]
+        (txnRes.transactions || []).map((t) => mapApiEasyLoadTxn(t, branchName))
       );
     });
     return () => {
@@ -254,24 +396,91 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
     }
   }, [loadAccounts, userAccounts, selectedLoadAccountId, selectedCollectionAccountId]);
 
+  // Match a load wallet account for a selected/detected provider
+  const matchLoadAccountForProvider = (provider: { name?: string; code?: string }) => {
+    const pName = String(provider.name || '').toLowerCase();
+    const pCode = String(provider.code || '').toLowerCase();
+    return loadAccounts.find((a) => {
+      const accNet = String(a.network || '').toLowerCase();
+      const accProv = String((a as { providerName?: string }).providerName || '').toLowerCase();
+      const accName = String(a.name || '').toLowerCase();
+      return (
+        (pName && (accNet.includes(pName) || accProv.includes(pName) || accName.includes(pName))) ||
+        (pCode && (accNet.includes(pCode) || accProv.includes(pCode) || accName.includes(pCode)))
+      );
+    });
+  };
+
+  // Auto-detect provider from Pakistani mobile prefix against live PostgreSQL providers
+  const applyAutoDetection = (mobileValue: string, providerList: LoadProvider[]) => {
+    const detected = detectPakistaniNetworkFromMobile(mobileValue);
+    if (!detected) {
+      setDetectedNetworkLabel(null);
+      return;
+    }
+
+    setDetectedNetworkLabel(`${detected.label} (${detected.prefix})`);
+    const matched = matchNetworkProvider(
+      providerList as Array<LoadProvider & { code?: string; providerCode?: string }>,
+      detected
+    );
+
+    if (matched) {
+      setSelectedProviderId(matched.id);
+      setProviderSelectionMode('AUTO');
+      setFormError((prev) => (prev === 'Please select a mobile network provider.' ? null : prev));
+      const matchingAcc = matchLoadAccountForProvider({
+        name: matched.name,
+        code: (matched as { code?: string }).code,
+      });
+      if (matchingAcc) {
+        setSelectedLoadAccountId(matchingAcc.id);
+      }
+    } else {
+      setSelectedProviderId('');
+      setProviderSelectionMode('AUTO');
+    }
+  };
+
+  // Re-run detection if providers finish loading after the cashier already typed a number
+  useEffect(() => {
+    if (providers.length > 0 && customerMobile.length >= 4 && providerSelectionMode === 'AUTO') {
+      applyAutoDetection(customerMobile, providers);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [providers]);
+
+  const handleManualProviderSelect = (providerId: string) => {
+    setSelectedProviderId(providerId);
+    setProviderSelectionMode('MANUAL');
+    setFormError((prev) => (prev === 'Please select a mobile network provider.' ? null : prev));
+    const prov = providers.find((p) => p.id === providerId);
+    if (prov) {
+      const match = matchLoadAccountForProvider({
+        name: prov.name,
+        code: (prov as { code?: string }).code,
+      });
+      if (match) setSelectedLoadAccountId(match.id);
+    }
+  };
+
   // Auto-detect provider when typing mobile number
   const handleMobileChange = (val: string) => {
-    const clean = val.replace(/[^0-9]/g, '');
+    const clean = normalizePakistaniMobile(val).slice(0, 11);
+    const prevPrefix = customerMobile.slice(0, 4);
+    const nextPrefix = clean.slice(0, 4);
     setCustomerMobile(clean);
 
-    if (clean.length >= 4) {
-      const detected = loadProviderMockService.detectProviderFromMobile(clean);
-      if (detected && detected.id !== selectedProviderId) {
-        setSelectedProviderId(detected.id);
-        // Also auto-match load account if corresponding account exists
-        const matchingAcc = loadAccounts.find(
-          (a) => a.network?.toLowerCase().includes(detected.name.toLowerCase()) ||
-                 a.name.toLowerCase().includes(detected.name.toLowerCase())
-        );
-        if (matchingAcc) {
-          setSelectedLoadAccountId(matchingAcc.id);
-        }
+    if (clean.length < 4) {
+      setDetectedNetworkLabel(null);
+      if (providerSelectionMode === 'AUTO') {
+        setSelectedProviderId('');
       }
+      return;
+    }
+
+    if (providerSelectionMode === 'AUTO' || nextPrefix !== prevPrefix) {
+      applyAutoDetection(clean, providers);
     }
   };
 
@@ -286,7 +495,8 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
   const isShiftActive = Boolean(activeShift && activeShift.status === 'ACTIVE');
 
   const selectedProvider = useMemo(() => {
-    return providers.find((p) => p.id === selectedProviderId) || providers[0];
+    if (!selectedProviderId) return undefined;
+    return providers.find((p) => p.id === selectedProviderId);
   }, [providers, selectedProviderId]);
 
   const selectedLoadAccount = useMemo(() => {
@@ -311,21 +521,25 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
   }, [saleType, packageQuantity]);
 
   const selectedPkgAvailQty = useMemo(() => {
-    if (!selectedPackage || !selectedPackage.tracksQuantity) return undefined;
-    return loadPackageMockService.getAvailableQuantity(selectedPackage.id, branchId);
-  }, [selectedPackage, branchId]);
+    if (!selectedPackage) return undefined;
+    if (!(selectedPackage as any).hasStockHistory && !selectedPackage.tracksQuantity) return undefined;
+    return Number((selectedPackage as any).availableQuantity ?? 0);
+  }, [selectedPackage]);
 
   const isDiscreteSelectedPkg = useMemo(() => {
-    if (!selectedPackage || !branchId) return false;
-    return loadPackageMockService.hasDiscretePurchaseStock(selectedPackage.id, branchId);
-  }, [selectedPackage, branchId]);
+    if (saleType !== 'PACKAGE' || !selectedPackage) return false;
+    return (
+      (selectedPackage as any).stockMode === 'UNIT_STOCK' ||
+      Boolean((selectedPackage as any).hasStockHistory)
+    );
+  }, [saleType, selectedPackage]);
 
   const selectedCustomer = useMemo(() => {
     if (!selectedCustomerId || selectedCustomerId === 'WALK-IN') return undefined;
     return customers.find((c) => c.id === selectedCustomerId);
   }, [customers, selectedCustomerId]);
 
-  // Financial preview calculation (using wallet FIFO cost factor for economic margin)
+  // Financial preview calculation (actual PostgreSQL FIFO purchase cost for unit-stock packages)
   const calcResult = useMemo(() => {
     const numFace =
       saleType === 'PACKAGE' && selectedPackage
@@ -338,15 +552,11 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
         : numFace);
     const discreteUnitCost =
       isDiscreteSelectedPkg && selectedPackage
-        ? loadPackageMockService.getUnitCostForBranch(selectedPackage.id, branchId) ??
-          selectedPackage.purchaseCost ??
-          selectedPackage.faceValue
+        ? Number((selectedPackage as any).actualUnitCost ?? selectedPackage.purchaseCost ?? selectedPackage.faceValue)
         : undefined;
     const costPreview =
       isDiscreteSelectedPkg && discreteUnitCost !== undefined
         ? Math.round(discreteUnitCost * resolvedPkgQty * 100) / 100
-        : selectedLoadAccountId && numFace > 0
-        ? loadAccountMockService.consumeCostBasisForLoad(selectedLoadAccountId, numFace, false).totalCostBasis
         : numFace;
     return calculateEasyLoadTransaction({
       faceValue: numFace,
@@ -359,7 +569,6 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
     selectedPackage,
     resolvedPkgQty,
     isDiscreteSelectedPkg,
-    branchId,
     faceValue,
     customerCharged,
     selectedLoadAccountId,
@@ -397,12 +606,12 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
 
     if (
       saleType === 'PACKAGE' &&
-      selectedPackage?.tracksQuantity &&
+      isDiscreteSelectedPkg &&
       selectedPkgAvailQty !== undefined &&
       selectedPkgAvailQty < resolvedPkgQty
     ) {
       setFormError(
-        `Insufficient stock for package "${selectedPackage.packageName}". Available: ${selectedPkgAvailQty}, Needed: ${resolvedPkgQty}.`
+        `Insufficient stock for package "${selectedPackage?.packageName || (selectedPackage as any)?.name || 'Selected Package'}". Available: ${selectedPkgAvailQty}, Needed: ${resolvedPkgQty}.`
       );
       return;
     }
@@ -450,59 +659,98 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
     setFormError(null);
     setIsSubmitting(true);
 
-    const postParams: PostEasyLoadParams = {
-      saleType,
-      packageId: saleType === 'PACKAGE' ? selectedPackage?.id : undefined,
-      packageQuantity: saleType === 'PACKAGE' ? resolvedPkgQty : undefined,
-      providerId: selectedProvider!.id,
-      providerName: selectedProvider!.name,
-      loadAccountId: selectedLoadAccountId,
-      collectionAccountId: resolvedPaidAmount > 0 ? selectedCollectionAccountId : undefined,
-      customerId: selectedCustomer?.id,
-      customerName: selectedCustomer?.name,
-      customerMobile,
-      faceValue: calcResult.faceValue,
-      customerCharged: calcResult.customerCharged,
-      paidAmount: resolvedPaidAmount,
-      officialReference: officialReference.trim() || undefined,
-      notes: notes.trim() || undefined,
-      branchId,
-      branchName,
-      counterId: activeShift?.counterId || 'CTR-01',
-      counterName: activeShift?.counterName || 'Counter 1',
-      shiftId: activeShift?.id || 'SHF-001',
-      userId,
-      userName,
-      userRole,
-      idempotencyKey: `el-${Date.now()}-${customerMobile}`,
-    };
+    if (!saleIdemKeyRef.current) {
+      saleIdemKeyRef.current = `el-${Date.now()}-${customerMobile}-${Math.floor(Math.random() * 1000)}`;
+    }
+    const idemKey = saleIdemKeyRef.current;
 
     try {
       const apiRes = await moneyServicesApiService.postEasyLoad({
         branchId,
         shiftId: activeShift?.id || undefined,
         networkId: selectedProvider!.id,
-        walletAccountId: selectedLoadAccountId,
+        saleType,
+        stockMode: isDiscreteSelectedPkg ? 'UNIT_STOCK' : 'PROVIDER_LOAD',
+        packageId: saleType === 'PACKAGE' ? selectedPackage?.id : undefined,
+        packageQuantity: saleType === 'PACKAGE' ? resolvedPkgQty : undefined,
+        walletAccountId: isDiscreteSelectedPkg ? undefined : selectedLoadAccountId,
         cashAccountId: resolvedPaidAmount > 0 ? selectedCollectionAccountId : undefined,
         customerPhone: customerMobile.trim(),
-        loadAmount: Number(faceValue || 0),
-        customerPaid: resolvedPaidAmount > 0 ? resolvedPaidAmount : Number(customerCharged || faceValue || 0),
+        loadAmount: isDiscreteSelectedPkg ? undefined : Number(faceValue || calcResult.faceValue || 0),
+        customerPaid: resolvedPaidAmount > 0 ? resolvedPaidAmount : Number(customerCharged || calcResult.customerCharged || 0),
         providerRef: officialReference?.trim() || undefined,
-        idempotencyKey: postParams.idempotencyKey,
+        idempotencyKey: idemKey,
       });
+
+      const posted = apiRes.transaction as EasyLoadTransactionDto | undefined;
+      saleIdemKeyRef.current = '';
+      const postedLoad = finiteMoney(posted?.loadAmount ?? calcResult.faceValue);
+      const postedPaid = finiteMoney(posted?.customerPaid ?? calcResult.customerCharged);
+      const postedCogs =
+        posted?.costBasisSnapshot !== null && posted?.costBasisSnapshot !== undefined
+          ? finiteMoney(posted.costBasisSnapshot)
+          : finiteMoney(calcResult.costBasis);
+      const postedMargin =
+        posted?.grossMargin !== null && posted?.grossMargin !== undefined
+          ? finiteMoney(posted.grossMargin)
+          : finiteMoney(postedPaid - postedCogs);
+      const postedFee = isDiscreteSelectedPkg
+        ? 0
+        : finiteMoney(Math.max(0, postedPaid - postedLoad));
+      const postedComm = finiteMoney(posted?.commission);
 
       setIsSubmitting(false);
       setShowReviewScreen(false);
       setSuccessReceipt({
-        ...(apiRes.transaction || {}),
-        referenceNo: apiRes.transaction?.txnNo || postParams.idempotencyKey,
+        id: posted?.id || idemKey,
+        transactionNo: posted?.txnNo || idemKey,
+        saleType,
+        stockMode: isDiscreteSelectedPkg ? 'UNIT_STOCK' : 'PROVIDER_LOAD',
+        packageId: saleType === 'PACKAGE' ? selectedPackage?.id : undefined,
+        packageName: saleType === 'PACKAGE' ? selectedPackage?.packageName : undefined,
+        packageQuantity: saleType === 'PACKAGE' ? resolvedPkgQty : undefined,
+        providerId: selectedProvider!.id,
         providerName: selectedProvider!.name,
-        customerMobile,
-        faceValue: Number(faceValue || 0),
-        customerCharged: Number(customerCharged || faceValue || 0),
-        commissionAmount: Number(apiRes.transaction?.commission || 0),
-      } as any);
+        loadAccountId: isDiscreteSelectedPkg ? '' : selectedLoadAccountId,
+        loadAccountName: isDiscreteSelectedPkg ? 'Package Inventory (Unit Stock)' : (selectedLoadAccount?.name || ''),
+        collectionAccountId: selectedCollectionAccountId,
+        collectionAccountName: selectedCollectionAccount?.name || '',
+        customerName: selectedCustomer?.name || 'Walk-In',
+        customerMobile: customerMobile.trim(),
+        faceValue: postedLoad,
+        costBasisSnapshot: postedCogs,
+        grossMargin: postedMargin,
+        customerCharged: postedPaid,
+        acquisitionMargin: isDiscreteSelectedPkg ? finiteMoney(postedLoad - postedCogs) : 0,
+        surchargeAmount: isDiscreteSelectedPkg ? 0 : postedFee,
+        serviceFee: postedFee,
+        marginProfit: postedMargin,
+        providerCommission: postedComm,
+        totalIncome: finiteMoney(postedMargin + postedComm),
+        taxAmount: 0,
+        paidAmount: postedPaid,
+        outstandingAmount: 0,
+        refundedAmount: 0,
+        paymentStatus: 'PAID',
+        officialReference: posted?.providerRef ? String(posted.providerRef).trim() : '',
+        status: 'SUCCESS',
+        reversalStatus: 'NONE',
+        branchId,
+        branchName,
+        counterId: activeShift?.counterId || '',
+        counterName: activeShift?.counterName || '',
+        shiftId: activeShift?.id || '',
+        shiftNo: (activeShift as { shiftNo?: string } | undefined)?.shiftNo,
+        userId,
+        userName,
+        userRole,
+        createdAt: posted?.createdAt || new Date().toISOString(),
+        postedAt: posted?.createdAt || new Date().toISOString(),
+      });
       setCustomerMobile('');
+      setDetectedNetworkLabel(null);
+      setSelectedProviderId('');
+      setProviderSelectionMode('AUTO');
       setFaceValue('');
       setCustomerCharged('');
       setPaidAmountInput('');
@@ -510,6 +758,78 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
       setPackageQuantity('1');
       setOfficialReference('');
       setNotes('');
+
+      // Refresh live PostgreSQL logs, package stock, and account balances after confirmed posting
+      const scope = branchId && branchId !== 'ALL' ? branchId : undefined;
+      moneyServicesApiService
+        .listEasyLoadPackages({ branchId: scope })
+        .then((pkgRes) => {
+          setPackages(
+            (pkgRes.packages || [])
+              .filter((p) => p.status === 'ACTIVE')
+              .map((p) => {
+                const hasStockHistory = Boolean(p.hasStockHistory);
+                const availQty = Number(p.availableQuantity ?? 0);
+                const actualUnitCost =
+                  p.actualUnitCost !== null && p.actualUnitCost !== undefined
+                    ? Number(p.actualUnitCost)
+                    : null;
+                return {
+                  id: p.id,
+                  providerId: p.networkId,
+                  providerName: p.network?.name || '',
+                  name: p.name,
+                  packageName: p.name,
+                  code: p.code,
+                  packageCode: p.code,
+                  packageType: p.packageType || 'HYBRID',
+                  faceValue: Number(p.faceValue || 0),
+                  defaultCost: Number(p.defaultCost || 0),
+                  purchaseCost: actualUnitCost ?? Number(p.defaultCost || 0),
+                  actualUnitCost,
+                  defaultSellingPrice: Number(p.defaultSalePrice || 0),
+                  tracksQuantity: hasStockHistory,
+                  hasStockHistory,
+                  stockMode: hasStockHistory ? 'UNIT_STOCK' : 'PROVIDER_LOAD',
+                  availableQuantity: availQty,
+                  status: p.status,
+                };
+              }) as unknown as LoadPackage[]
+          );
+        })
+        .catch(() => {});
+      moneyServicesApiService
+        .listEasyLoadTransactions({ branchId: scope })
+        .then((res) => {
+          setTransactions((res.transactions || []).map((t) => mapApiEasyLoadTxn(t, branchName)));
+        })
+        .catch(() => {});
+      accountApiService
+        .listAccounts(scope)
+        .then((accRes) => {
+          const allAccs = (accRes.accounts || []).map((a) => mapApiPaymentAccount(a, branchName));
+          const allowed = userRole === 'SUPER_ADMIN'
+            ? allAccs
+            : allAccs.filter((a) => a.status === 'ACTIVE' && (a.assignedUserIds || []).includes(userId));
+          setLoadAccounts(
+            allowed
+              .filter((a) => a.type === 'LOAD_WALLET' && a.status === 'ACTIVE')
+              .map((a) => ({
+                id: a.id,
+                name: a.name,
+                providerId: providers[0]?.id || '',
+                providerName: a.provider,
+                branchId: a.branchId,
+                branchName: a.branchName,
+                currentBalance: a.currentBalance,
+                costBasisPool: a.currentBalance,
+                status: a.status,
+                assignedUserIds: a.assignedUserIds,
+              })) as unknown as LoadAccount[]
+          );
+          setUserAccounts(allowed.filter((a) => a.type !== 'LOAD_WALLET' && a.status === 'ACTIVE'));
+        })
+        .catch(() => {});
     } catch (err: any) {
       setIsSubmitting(false);
       setShowReviewScreen(false);
@@ -517,26 +837,59 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
     }
   };
 
-  const handleRequestReversal = () => {
-    if (!reversalModalTxn || !reversalReason.trim()) return;
+  const handleRequestReversal = async () => {
+    if (!reversalModalTxn || isSubmittingReversal) return;
+    const reason = reversalReason.trim();
+    if (reason.length < 5) {
+      setReversalError('Please enter a reason of at least 5 characters.');
+      return;
+    }
 
-    const res = easyLoadMockService.requestReversal(reversalModalTxn.id, reversalReason.trim());
-    if (res.success) {
+    setReversalError(null);
+    setIsSubmittingReversal(true);
+    try {
+      await moneyServicesApiService.requestEasyLoadReversal({
+        transactionId: reversalModalTxn.id,
+        shiftId: activeShift?.status === 'ACTIVE' ? activeShift.id : null,
+        reason,
+      });
+
+      toast.success('Reversal request submitted for supervisor approval.');
       setReversalModalTxn(null);
       setReversalReason('');
-    } else {
-      toast.error(res.error || 'Failed to submit reversal request.');
+      setReversalError(null);
+
+      // Refresh live PostgreSQL transactions so pending status shows immediately
+      const scope = branchId && branchId !== 'ALL' ? branchId : undefined;
+      moneyServicesApiService
+        .listEasyLoadTransactions({ branchId: scope })
+        .then((res) => {
+          const next = (res.transactions || []).map((t) => mapApiEasyLoadTxn(t, branchName));
+          setTransactions(next);
+          if (detailModalTxn) {
+            const updatedDetail = next.find((item) => item.id === detailModalTxn.id);
+            if (updatedDetail) setDetailModalTxn(updatedDetail);
+          }
+        })
+        .catch(() => {});
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to submit reversal request.';
+      setReversalError(msg);
+      toast.error(msg);
+    } finally {
+      setIsSubmittingReversal(false);
     }
   };
 
   // Filtered transactions for history tab
   const filteredHistory = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
     return transactions.filter((t) => {
       const matchSearch =
-        !historySearch ||
-        t.customerMobile.includes(historySearch) ||
-        t.transactionNo.toLowerCase().includes(historySearch.toLowerCase()) ||
-        t.officialReference.toLowerCase().includes(historySearch.toLowerCase());
+        !q ||
+        (t.customerMobile || '').includes(q) ||
+        (t.transactionNo || '').toLowerCase().includes(q) ||
+        (t.officialReference || '').toLowerCase().includes(q);
 
       const matchProv =
         historyProviderFilter === 'ALL' || t.providerId === historyProviderFilter;
@@ -637,7 +990,7 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
                       Recharge Successfully Posted!
                     </h4>
                     <p className="text-[10px] text-emerald-700 font-mono">
-                      {successReceipt.transactionNo} · {successReceipt.postedAt}
+                      {successReceipt.transactionNo} · {formatTxnDateTime(successReceipt.postedAt)}
                     </p>
                   </div>
                 </div>
@@ -665,17 +1018,21 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
                     size="sm"
                     className="font-semibold text-emerald-800"
                   />
-                  {successReceipt.serviceFee > 0 && (
+                  {successReceipt.stockMode === 'UNIT_STOCK' ? (
+                    <span className="text-[10px] text-emerald-700 block font-semibold">
+                      +Rs {finiteMoney(successReceipt.grossMargin).toLocaleString()} Gross Margin
+                    </span>
+                  ) : successReceipt.serviceFee > 0 ? (
                     <span className="text-[10px] text-amber-700 block font-semibold">
                       +Rs {successReceipt.serviceFee} Fee Charged
                     </span>
-                  )}
+                  ) : null}
                 </div>
               </div>
 
               <div className="flex items-center justify-between text-[11px] text-emerald-800 font-medium pt-1">
-                <span>Ref: <strong className="font-mono">{successReceipt.officialReference}</strong></span>
-                <span>Till Inflow: <strong className="text-slate-900 font-semibold">Rs {successReceipt.customerCharged.toLocaleString()}</strong></span>
+                <span>Ref: <strong className="font-mono">{successReceipt.officialReference || 'Not provided'}</strong></span>
+                <span>Till Inflow: <strong className="text-slate-900 font-semibold">Rs {finiteMoney(successReceipt.customerCharged).toLocaleString()}</strong></span>
               </div>
             </div>
           )}
@@ -722,40 +1079,87 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
 
             {/* 1. Network / Provider Selector */}
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-slate-800 flex items-center justify-between">
+              <label className="text-xs font-semibold text-slate-800 flex items-center justify-between gap-2">
                 <span>1. Network Provider</span>
-                <span className="text-[10px] text-slate-400 font-normal">Auto-detected by prefix</span>
+                {providerSelectionMode === 'MANUAL' && selectedProvider ? (
+                  <span className="text-[10px] font-semibold text-amber-700">
+                    Manual override: {selectedProvider.name}
+                  </span>
+                ) : detectedNetworkLabel && selectedProvider ? (
+                  <span className="text-[10px] font-semibold text-emerald-700">
+                    Auto-detected: {detectedNetworkLabel}
+                  </span>
+                ) : detectedNetworkLabel && !selectedProvider ? (
+                  <span className="text-[10px] font-semibold text-amber-700">
+                    Detected {detectedNetworkLabel} — select manually
+                  </span>
+                ) : customerMobile.length >= 4 ? (
+                  <span className="text-[10px] font-semibold text-amber-700">
+                    Unknown prefix — select manually
+                  </span>
+                ) : (
+                  <span className="text-[10px] text-slate-400 font-normal">
+                    Auto-detected by prefix
+                  </span>
+                )}
               </label>
-              <div className="grid grid-cols-4 gap-1.5">
-                {providers.map((p) => {
-                  const isSelected = p.id === selectedProviderId;
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedProviderId(p.id);
-                        const match = loadAccounts.find(
-                          (a) => a.network?.toLowerCase().includes(p.name.toLowerCase()) ||
-                                 a.name.toLowerCase().includes(p.name.toLowerCase())
-                        );
-                        if (match) setSelectedLoadAccountId(match.id);
-                      }}
-                      className={cn(
-                        'py-2 px-1 rounded-xl text-xs font-semibold border transition-all text-center flex flex-col items-center justify-center gap-0.5 cursor-pointer',
-                        isSelected
-                          ? 'border-orange-500 bg-orange-50/80 text-orange-900 shadow-2xs ring-1 ring-orange-500'
-                          : 'border-slate-200 bg-slate-50/60 text-slate-600 hover:bg-slate-100'
-                      )}
-                    >
-                      <span className="truncate">{p.name}</span>
-                      <span className="text-[9px] font-normal text-slate-400">
-                        {p.defaultCommissionRate ? `${(p.defaultCommissionRate * 100).toFixed(1)}%` : '0%'}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+
+              {providers.length === 0 ? (
+                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-medium">
+                  No active Easy Load network providers found in database. Please ask Admin to configure providers.
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {providers.map((p) => {
+                      const isSelected = p.id === selectedProviderId;
+                      const rate = Number(
+                        p.defaultCommissionRate ?? (p as { commissionRate?: number }).commissionRate ?? 0
+                      );
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => handleManualProviderSelect(p.id)}
+                          className={cn(
+                            'py-2 px-1 rounded-xl text-xs font-semibold border transition-all text-center flex flex-col items-center justify-center gap-0.5 cursor-pointer',
+                            isSelected
+                              ? 'border-orange-500 bg-orange-50/80 text-orange-900 shadow-2xs ring-1 ring-orange-500'
+                              : 'border-slate-200 bg-slate-50/60 text-slate-600 hover:bg-slate-100'
+                          )}
+                        >
+                          <span className="truncate">{p.name}</span>
+                          <span className="text-[9px] font-normal text-slate-400">
+                            {rate > 0 ? `${(rate * 100).toFixed(1)}%` : '0%'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <select
+                    value={selectedProviderId}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (!val) {
+                        setSelectedProviderId('');
+                        setProviderSelectionMode('AUTO');
+                      } else {
+                        handleManualProviderSelect(val);
+                      }
+                    }}
+                    disabled={!isShiftActive}
+                    aria-label="Manual Network Provider Fallback"
+                    className="w-full h-9 px-2.5 rounded-xl border border-slate-200 text-[11px] font-medium text-slate-700 bg-slate-50/70 focus:outline-hidden focus:border-orange-500 disabled:bg-slate-100"
+                  >
+                    <option value="">-- Select provider manually (for ported / MNP numbers) --</option>
+                    {providers.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({(p as { code?: string }).code || p.name.toUpperCase()})
+                      </option>
+                    ))}
+                  </select>
+                </>
+              )}
             </div>
 
             {/* 2. Customer Mobile Number */}
@@ -770,7 +1174,7 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
                 </span>
                 <input
                   type="tel"
-                  maxLength={11}
+                  maxLength={14}
                   value={customerMobile}
                   onChange={(e) => handleMobileChange(e.target.value)}
                   placeholder="03001234567"
@@ -780,33 +1184,40 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
               </div>
             </div>
 
-            {/* 3. Load Wallet Account (Source of Airtime) */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs">
-                <label className="font-semibold text-slate-800">3. Load Account Wallet</label>
-                {selectedLoadAccount && (
-                  <span className="text-[11px] font-semibold text-slate-600">
-                    Bal: <strong className="text-emerald-700">Rs {selectedLoadAccount.currentBalance.toLocaleString()}</strong>
-                  </span>
-                )}
+            {/* 3. Load Wallet Account (Source of Airtime — hidden for stock-backed package sales) */}
+            {!isDiscreteSelectedPkg ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <label className="font-semibold text-slate-800">3. Load Account Wallet</label>
+                  {selectedLoadAccount && (
+                    <span className="text-[11px] font-semibold text-slate-600">
+                      Bal: <strong className="text-emerald-700">Rs {selectedLoadAccount.currentBalance.toLocaleString()}</strong>
+                    </span>
+                  )}
+                </div>
+                <select
+                  value={selectedLoadAccountId}
+                  onChange={(e) => setSelectedLoadAccountId(e.target.value)}
+                  disabled={!isShiftActive || loadAccounts.length === 0}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs font-semibold text-slate-800 bg-white focus:outline-hidden focus:border-orange-500 disabled:bg-slate-100"
+                >
+                  {loadAccounts.length === 0 ? (
+                    <option value="">No load accounts assigned to this branch/user</option>
+                  ) : (
+                    loadAccounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name} — Rs {acc.currentBalance.toLocaleString()} available
+                      </option>
+                    ))
+                  )}
+                </select>
               </div>
-              <select
-                value={selectedLoadAccountId}
-                onChange={(e) => setSelectedLoadAccountId(e.target.value)}
-                disabled={!isShiftActive || loadAccounts.length === 0}
-                className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs font-semibold text-slate-800 bg-white focus:outline-hidden focus:border-orange-500 disabled:bg-slate-100"
-              >
-                {loadAccounts.length === 0 ? (
-                  <option value="">No load accounts assigned to this branch/user</option>
-                ) : (
-                  loadAccounts.map((acc) => (
-                    <option key={acc.id} value={acc.id}>
-                      {acc.name} — Rs {acc.currentBalance.toLocaleString()} available
-                    </option>
-                  ))
-                )}
-              </select>
-            </div>
+            ) : (
+              <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] font-medium flex items-center justify-between gap-2">
+                <span>Source: <strong>PostgreSQL Package Inventory (Unit Stock)</strong></span>
+                <span className="text-[10px] font-semibold text-emerald-700">Wallet Unchanged</span>
+              </div>
+            )}
 
             {/* Package Selector & Controlled Qty when Sale Type = PACKAGE */}
             {saleType === 'PACKAGE' && (
@@ -843,12 +1254,11 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
                 >
                   <option value="">-- Choose {selectedProvider?.name} Package --</option>
                   {providerPackages.map((pkg) => {
-                    const avail = pkg.tracksQuantity
-                      ? loadPackageMockService.getAvailableQuantity(pkg.id, branchId) ?? 0
-                      : null;
+                    const isTracked = Boolean((pkg as any).hasStockHistory || pkg.tracksQuantity);
+                    const avail = isTracked ? Number((pkg as any).availableQuantity ?? 0) : null;
                     return (
                       <option key={pkg.id} value={pkg.id} disabled={avail !== null && avail <= 0}>
-                        {pkg.packageName} ({pkg.packageType}) · Sell Rs {pkg.defaultSellingPrice}
+                        {pkg.packageName || (pkg as any).name} ({pkg.packageType}) · Sell Rs {pkg.defaultSellingPrice}
                         {avail !== null ? ` · Avail: ${avail}` : ` · Face Rs ${pkg.faceValue}`}
                       </option>
                     );
@@ -1054,10 +1464,17 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
                 </div>
 
                 <div className="space-y-1.5 text-[11px]">
-                  <div className="flex justify-between items-center text-slate-600">
-                    <span>Load Wallet ({selectedLoadAccount?.name || 'Airtime Wallet'}):</span>
-                    <strong className="text-red-600 font-mono">-Rs {calcResult.faceValue.toLocaleString()}</strong>
-                  </div>
+                  {isDiscreteSelectedPkg ? (
+                    <div className="flex justify-between items-center text-slate-600">
+                      <span>Package Inventory ({selectedPackage?.packageName}):</span>
+                      <strong className="text-red-600 font-mono">-{resolvedPkgQty} unit{resolvedPkgQty > 1 ? 's' : ''} (Wallet unchanged)</strong>
+                    </div>
+                  ) : (
+                    <div className="flex justify-between items-center text-slate-600">
+                      <span>Load Wallet ({selectedLoadAccount?.name || 'Airtime Wallet'}):</span>
+                      <strong className="text-red-600 font-mono">-Rs {calcResult.faceValue.toLocaleString()}</strong>
+                    </div>
+                  )}
                   <div className="flex justify-between items-center text-slate-600">
                     <span>Collection Account ({selectedCollectionAccount?.name || 'Cash Drawer'}):</span>
                     <strong className="text-emerald-700 font-mono">+Rs {resolvedPaidAmount.toLocaleString()}</strong>
@@ -1069,11 +1486,11 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
                     </div>
                   )}
                   <div className="flex justify-between items-center text-slate-600">
-                    <span>Cost Basis Consumed:</span>
+                    <span>{isDiscreteSelectedPkg ? 'Package COGS (Actual Purchase Cost):' : 'Cost Basis Consumed:'}</span>
                     <strong className="text-slate-700 font-mono">Rs {calcResult.costBasis.toLocaleString()}</strong>
                   </div>
                   <div className="flex justify-between items-center text-slate-600">
-                    <span>Easy Load Margin Income (No Tax):</span>
+                    <span>{isDiscreteSelectedPkg ? 'Gross Margin (Sale - COGS):' : 'Easy Load Margin Income (No Tax):'}</span>
                     <strong className="text-emerald-700 font-mono">+Rs {calcResult.marginProfit.toLocaleString()}</strong>
                   </div>
                 </div>
@@ -1135,11 +1552,15 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
                     </strong>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-500">Load Face Value:</span>
-                    <strong className="text-red-600 font-mono">-Rs {calcResult.faceValue.toLocaleString()}</strong>
+                    <span className="text-slate-500">{isDiscreteSelectedPkg ? 'Package Inventory:' : 'Load Face Value:'}</span>
+                    <strong className="text-red-600 font-mono">
+                      {isDiscreteSelectedPkg
+                        ? `-${resolvedPkgQty} unit${resolvedPkgQty > 1 ? 's' : ''} (Wallet unchanged)`
+                        : `-Rs ${calcResult.faceValue.toLocaleString()}`}
+                    </strong>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-500">Cost Basis:</span>
+                    <span className="text-slate-500">{isDiscreteSelectedPkg ? 'COGS (Actual Cost):' : 'Cost Basis:'}</span>
                     <strong className="text-slate-700 font-mono">Rs {calcResult.costBasis.toLocaleString()}</strong>
                   </div>
                   <div className="flex justify-between">
@@ -1251,22 +1672,26 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
                             </span>
                           </div>
                           <p className="text-[10px] text-slate-400 font-mono">
-                            {txn.transactionNo} · {txn.postedAt}
+                            {txn.transactionNo} · {formatTxnDateTime(txn.postedAt)}
                           </p>
                         </div>
                       </div>
 
                       <div className="text-right">
                         <CurrencyText
-                          amount={txn.faceValue}
+                          amount={txn.stockMode === 'UNIT_STOCK' ? txn.customerCharged : txn.faceValue}
                           size="sm"
                           className={cn('font-semibold', isReversed ? 'line-through text-slate-400' : 'text-slate-900')}
                         />
-                        {txn.serviceFee > 0 && (
+                        {txn.stockMode === 'UNIT_STOCK' ? (
+                          <span className="text-[10px] text-emerald-700 block font-semibold">
+                            +Rs {finiteMoney(txn.grossMargin).toLocaleString()} Margin
+                          </span>
+                        ) : txn.serviceFee > 0 ? (
                           <span className="text-[10px] text-amber-700 block font-semibold">
                             +Rs {txn.serviceFee} Fee
                           </span>
-                        )}
+                        ) : null}
                       </div>
                     </div>
 
@@ -1286,7 +1711,7 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
                           </span>
                         )}
                         <span className="text-slate-500 font-mono text-[10px]">
-                          Ref: {txn.officialReference}
+                          Ref: {txn.officialReference || 'Not provided'}
                         </span>
                       </div>
 
@@ -1304,6 +1729,7 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
                             onClick={() => {
                               setReversalModalTxn(txn);
                               setReversalReason('');
+                              setReversalError(null);
                             }}
                             className="text-[10px] text-red-600 hover:text-red-800 font-semibold cursor-pointer"
                           >
@@ -1361,26 +1787,111 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
                 <span className="text-slate-500">Customer Charged:</span>
                 <CurrencyText amount={detailModalTxn.customerCharged} size="sm" className="font-semibold text-slate-900" />
               </div>
-              <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-500">Service Fee Income:</span>
-                <CurrencyText amount={detailModalTxn.serviceFee} size="sm" className="font-semibold text-emerald-700" />
+              {detailModalTxn.stockMode === 'UNIT_STOCK' ? (
+                <div className="flex justify-between py-1 border-b border-slate-100">
+                  <span className="text-slate-500">Gross Margin (Sale - COGS):</span>
+                  <CurrencyText amount={finiteMoney(detailModalTxn.grossMargin)} size="sm" className="font-semibold text-emerald-700" />
+                </div>
+              ) : (
+                <div className="flex justify-between py-1 border-b border-slate-100">
+                  <span className="text-slate-500">Service Fee Income:</span>
+                  <CurrencyText amount={finiteMoney(detailModalTxn.serviceFee)} size="sm" className="font-semibold text-emerald-700" />
+                </div>
+              )}
+              {finiteMoney(detailModalTxn.providerCommission) > 0 && (
+                <div className="flex justify-between py-1 border-b border-slate-100">
+                  <span className="text-slate-500">Provider Commission:</span>
+                  <CurrencyText amount={finiteMoney(detailModalTxn.providerCommission)} size="sm" className="font-semibold text-emerald-700" />
+                </div>
+              )}
+              <div className="flex justify-between py-1 border-b border-slate-100 gap-3">
+                <span className="text-slate-500 shrink-0">Airtime Load Wallet:</span>
+                <span className="font-medium text-slate-800 text-right">
+                  {detailModalTxn.stockMode === 'UNIT_STOCK'
+                    ? 'Package Inventory (Unit Stock)'
+                    : detailModalTxn.loadAccountName
+                    ? `${detailModalTxn.loadAccountName}${detailModalTxn.walletAccountNumber ? ` (${detailModalTxn.walletAccountNumber})` : ''}`
+                    : detailModalTxn.loadAccountId
+                    ? detailModalTxn.loadAccountId
+                    : 'Not available'}
+                </span>
               </div>
-              <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-500">Airtime Load Wallet:</span>
-                <span className="font-medium text-slate-800">{detailModalTxn.loadAccountName}</span>
+              {detailModalTxn.saleType === 'PACKAGE' && detailModalTxn.packageName && (
+                <div className="flex justify-between py-1 border-b border-slate-100 gap-3">
+                  <span className="text-slate-500 shrink-0">Package / Qty:</span>
+                  <span className="font-medium text-slate-800 text-right">
+                    {detailModalTxn.packageName} ×{detailModalTxn.packageQuantity || 1}
+                  </span>
+                </div>
+              )}
+              {detailModalTxn.stockMode === 'UNIT_STOCK' && (
+                <div className="flex justify-between py-1 border-b border-slate-100 gap-3">
+                  <span className="text-slate-500 shrink-0">COGS / Gross Margin:</span>
+                  <span className="font-mono font-medium text-slate-800 text-right">
+                    Rs {finiteMoney(detailModalTxn.costBasisSnapshot).toLocaleString()} /{' '}
+                    <span className="text-emerald-700 font-semibold">
+                      Rs {finiteMoney(detailModalTxn.grossMargin).toLocaleString()}
+                    </span>
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-between py-1 border-b border-slate-100 gap-3">
+                <span className="text-slate-500 shrink-0">Collection Account:</span>
+                <span className="font-medium text-slate-800 text-right">
+                  {detailModalTxn.collectionAccountName
+                    ? `${detailModalTxn.collectionAccountName}${detailModalTxn.cashAccountNumber ? ` (${detailModalTxn.cashAccountNumber})` : ''}`
+                    : detailModalTxn.cashAccountId
+                    ? detailModalTxn.cashAccountId
+                    : 'None linked'}
+                </span>
               </div>
-              <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-500">Collection Account:</span>
-                <span className="font-medium text-slate-800">{detailModalTxn.collectionAccountName}</span>
+              <div className="flex justify-between py-1 border-b border-slate-100 gap-3">
+                <span className="text-slate-500 shrink-0">Official Reference:</span>
+                <span className={cn('font-mono text-right', detailModalTxn.officialReference ? 'text-slate-800' : 'text-slate-400 italic font-sans')}>
+                  {detailModalTxn.officialReference || 'Not provided'}
+                </span>
               </div>
-              <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-500">Official Reference:</span>
-                <span className="font-mono text-slate-800">{detailModalTxn.officialReference}</span>
+              <div className="flex justify-between py-1 border-b border-slate-100 gap-3">
+                <span className="text-slate-500 shrink-0">Posted By / Shift:</span>
+                <span className="text-slate-800 text-right">
+                  {detailModalTxn.userName || 'Unavailable'} ({detailModalTxn.shiftNo || detailModalTxn.shiftId || 'No shift'})
+                </span>
               </div>
-              <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-500">Posted By / Shift:</span>
-                <span className="text-slate-800">{detailModalTxn.userName} ({detailModalTxn.shiftId})</span>
+              <div className="flex justify-between py-1 border-b border-slate-100 gap-3">
+                <span className="text-slate-500 shrink-0">Branch / Date:</span>
+                <span className="text-slate-700 text-right">
+                  {detailModalTxn.branchName || '—'}{detailModalTxn.branchCode ? ` (${detailModalTxn.branchCode})` : ''} · {formatTxnDateTime(detailModalTxn.postedAt)}
+                </span>
               </div>
+              {detailModalTxn.reversalRequest && (
+                <div className={cn(
+                  'p-2.5 rounded-xl border text-[11px] space-y-1',
+                  detailModalTxn.reversalRequest.status === 'REQUESTED'
+                    ? 'bg-amber-50 border-amber-200 text-amber-900'
+                    : detailModalTxn.reversalRequest.status === 'APPROVED'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-slate-50 border-slate-200 text-slate-700'
+                )}>
+                  <div className="flex items-center justify-between font-semibold">
+                    <span>Reversal Request</span>
+                    <span>
+                      {detailModalTxn.reversalRequest.status === 'REQUESTED'
+                        ? 'PENDING REVIEW'
+                        : detailModalTxn.reversalRequest.status}
+                    </span>
+                  </div>
+                  <p>Reason: {detailModalTxn.reversalRequest.reason}</p>
+                  <p className="text-[10px] opacity-80">
+                    Requested by {detailModalTxn.reversalRequest.requestedByName || 'Operator'} · {formatTxnDateTime(detailModalTxn.reversalRequest.createdAt)}
+                  </p>
+                  {detailModalTxn.reversalRequest.reviewedAt && (
+                    <p className="text-[10px] opacity-80">
+                      Reviewed by {detailModalTxn.reversalRequest.reviewedByName || 'Supervisor'} · {formatTxnDateTime(detailModalTxn.reversalRequest.reviewedAt)}
+                      {detailModalTxn.reversalRequest.resolutionNotes ? ` — ${detailModalTxn.reversalRequest.resolutionNotes}` : ''}
+                    </p>
+                  )}
+                </div>
+              )}
               {detailModalTxn.notes && (
                 <div className="py-1">
                   <span className="text-slate-500 block">Notes:</span>
@@ -1417,32 +1928,47 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
               <strong className="text-slate-900">Rs {reversalModalTxn.faceValue.toLocaleString()}</strong>.
             </p>
 
+            {reversalError && (
+              <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-[11px] font-semibold flex items-start gap-2">
+                <AlertCircle className="h-3.5 w-3.5 text-red-600 shrink-0 mt-0.5" />
+                <span>{reversalError}</span>
+              </div>
+            )}
+
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-slate-800">Reason for Reversal</label>
               <textarea
                 value={reversalReason}
-                onChange={(e) => setReversalReason(e.target.value)}
+                onChange={(e) => {
+                  setReversalReason(e.target.value);
+                  if (reversalError) setReversalError(null);
+                }}
                 placeholder="e.g. Wrong mobile number typed by customer / failed network credit"
                 rows={3}
-                className="w-full p-2.5 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-hidden focus:border-orange-500"
+                disabled={isSubmittingReversal}
+                className="w-full p-2.5 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-hidden focus:border-orange-500 disabled:bg-slate-100"
               />
             </div>
 
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setReversalModalTxn(null)}
-                className="flex-1 h-10 rounded-xl border border-slate-300 hover:bg-slate-100 text-slate-700 font-semibold text-xs cursor-pointer"
+                disabled={isSubmittingReversal}
+                onClick={() => {
+                  setReversalModalTxn(null);
+                  setReversalError(null);
+                }}
+                className="flex-1 h-10 rounded-xl border border-slate-300 hover:bg-slate-100 text-slate-700 font-semibold text-xs cursor-pointer disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
                 type="button"
-                disabled={!reversalReason.trim()}
+                disabled={reversalReason.trim().length < 5 || isSubmittingReversal}
                 onClick={handleRequestReversal}
                 className="flex-1 h-10 rounded-xl bg-red-600 hover:bg-red-700 text-white font-semibold text-xs cursor-pointer disabled:opacity-50"
               >
-                Submit Request
+                {isSubmittingReversal ? 'Submitting...' : 'Submit Request'}
               </button>
             </div>
           </div>

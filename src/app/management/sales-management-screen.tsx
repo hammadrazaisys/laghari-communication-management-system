@@ -28,12 +28,6 @@ import { cn } from '../../utils/cn';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
 import { SalesInvoice, Customer, SalesReturn, SalesReversalRequest } from '../../types/sales';
-import { salesMockService } from '../../services/sales/salesMockService';
-import { customerMockService } from '../../services/customer/customerMockService';
-import { customerLedgerMockService } from '../../services/customer/customerLedgerMockService';
-import { salesReturnMockService } from '../../services/sales/salesReturnMockService';
-import { salesReversalMockService } from '../../services/sales/salesReversalMockService';
-import { salesReportService } from '../../services/reports/salesReportService';
 import { salesApiService } from '../../services/sales/salesApiService';
 import { mapApiSalesInvoice, mapApiSalesReturn } from '../../services/api/domainMappers';
 import { CurrencyText } from '../../components/ui/currency-text';
@@ -76,11 +70,12 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
   const [returns, setReturns] = useState<SalesReturn[]>([]);
   const [reversals, setReversals] = useState<SalesReversalRequest[]>([]);
   const [reversalActionError, setReversalActionError] = useState<string | null>(null);
+  const [customerBalances, setCustomerBalances] = useState<Record<string, number>>({});
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Search & Filters
   const [searchQuery, setSearchQuery] = useState('');
   const [invoiceFilterChip, setInvoiceFilterChip] = useState<'ALL' | 'PAID' | 'PARTIAL' | 'UNPAID' | 'VOIDED'>('ALL');
-  const [, setLedgerTick] = useState(0);
 
   // Modals (tiny quick add customer only; detail screens route cleanly to pages)
   const [addCustomerOpen, setAddCustomerOpen] = useState(false);
@@ -95,48 +90,75 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
   const [customerError, setCustomerError] = useState<string | null>(null);
 
   const refreshData = () => {
-    setInvoices(salesMockService.getAllInvoices(currentBranchId));
-    setCustomers(customerMockService.getCustomers());
-    setReturns(salesReturnMockService.getAllReturns(currentBranchId));
-    setReversals(salesReversalMockService.getRequests(currentBranchId));
-  };
-
-  useEffect(() => {
+    setLoadError(null);
     Promise.all([
       salesApiService.listSales(currentBranchId),
       salesApiService.listCustomers(currentBranchId),
       salesApiService.listSaleReturns(currentBranchId),
+      salesApiService.listVoidRequests({ branchId: currentBranchId }),
     ])
-      .then(([salesRes, custRes, retRes]) => {
+      .then(async ([salesRes, custRes, retRes, voidRes]) => {
         if (salesRes?.sales) {
           setInvoices(salesRes.sales.map((s) => mapApiSalesInvoice(s)));
         }
-        if (custRes?.customers) {
-          setCustomers(
-            custRes.customers.map((c: any) => ({
-              id: c.id,
-              customerCode: c.customerCode || c.id,
-              name: c.name,
-              mobile: c.mobile || '',
-              email: c.email || undefined,
-              address: c.address || undefined,
-              customerType: c.customerType || 'RETAIL',
-              openingBalance: Number(c.openingBalance || 0),
-              status: c.status || 'ACTIVE',
-              notes: c.notes || undefined,
-              branchId: c.branchId || undefined,
-              createdAt: c.createdAt || new Date().toISOString(),
-              createdBy: c.createdById || 'System',
-            }))
-          );
-        }
+        const mappedCustomers: Customer[] = (custRes?.customers || []).map((c: any) => ({
+          id: c.id,
+          customerCode: c.customerCode || c.id,
+          name: c.name,
+          mobile: c.mobile || '',
+          email: c.email || undefined,
+          address: c.address || undefined,
+          customerType: c.customerType || 'RETAIL',
+          openingBalance: Number(c.openingBalance || 0),
+          status: c.status || 'ACTIVE',
+          notes: c.notes || undefined,
+          branchId: c.branchId || undefined,
+          createdAt: c.createdAt || new Date().toISOString(),
+          createdBy: c.createdById || 'System',
+        }));
+        setCustomers(mappedCustomers);
         if (retRes?.returns) {
           setReturns(retRes.returns.map((r) => mapApiSalesReturn(r)));
         }
+        setReversals(
+          (voidRes?.requests || []).map((vr: any) => ({
+            id: vr.id,
+            invoiceId: vr.saleId,
+            invoiceNo: vr.invoiceNo || vr.saleId,
+            branchId: vr.branchId,
+            requestedById: vr.requestedById,
+            requestedBy: vr.requestedByName || vr.requestedById,
+            requestedAt: vr.createdAt,
+            reason: vr.reason,
+            status: vr.status,
+            remainingReversibleValue: Number(vr.grandTotal ?? 0),
+            outstandingReduction: Math.max(0, Number(vr.grandTotal ?? 0) - Number(vr.paidAmount ?? 0)),
+            refundDue: Number(vr.paidAmount ?? 0),
+            postedBy: vr.status === 'APPROVED' ? vr.reviewedByName : undefined,
+            rejectedBy: vr.status === 'REJECTED' ? vr.reviewedByName : undefined,
+          })) as any
+        );
+        if (mappedCustomers.length > 0) {
+          const entries = await Promise.all(
+            mappedCustomers.map((c) =>
+              salesApiService
+                .getCustomerLedger(c.id, currentBranchId)
+                .then((lr) => [c.id, Number(lr?.closingBalance ?? 0)] as const)
+                .catch(() => [c.id, 0] as const)
+            )
+          );
+          setCustomerBalances(Object.fromEntries(entries));
+        } else {
+          setCustomerBalances({});
+        }
       })
-      .catch(() => {
-        // Never substitute fake sales/customer data on API failure
+      .catch((err: unknown) => {
+        setLoadError(err instanceof Error ? err.message : 'Unable to load sales data from server.');
       });
+  };
+
+  useEffect(() => {
+    refreshData();
   }, [currentBranchId]);
 
   // Sensitive Profit permission check
@@ -145,8 +167,23 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
     session?.user.role === 'ADMIN' ||
     session?.permissions.includes('VIEW_MARGIN');
 
-  // KPI Calculations
-  const todayStats = salesMockService.getTodayRetailStats(currentBranchId);
+  // KPI Calculations (strictly from live PostgreSQL invoices)
+  const todayKey = new Date().toISOString().slice(0, 10);
+  const todayInvoices = invoices.filter(
+    (inv) =>
+      inv.status !== 'REVERSED' &&
+      String(inv.createdAt || '').slice(0, 10) === todayKey
+  );
+  const todayStats = {
+    netSales: todayInvoices.reduce((s, i) => s + Number(i.grandTotal || 0), 0),
+    invoiceCount: todayInvoices.length,
+    cogs: todayInvoices.reduce((s, i) => s + Number((i as any).totalCogs ?? 0), 0),
+    grossProfit: todayInvoices.reduce(
+      (s, i) => s + (Number(i.grandTotal || 0) - Number((i as any).totalCogs ?? 0)),
+      0
+    ),
+    collectionsToday: todayInvoices.reduce((s, i) => s + Number(i.amountPaid ?? 0), 0),
+  };
 
   // Filtered Invoices
   const q = searchQuery.trim().toLowerCase();
@@ -190,7 +227,7 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
   });
 
   // Create Customer Handler
-  const handleCreateCustomer = (e: React.FormEvent) => {
+  const handleCreateCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
     setCustomerError(null);
 
@@ -204,18 +241,17 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
     }
 
     try {
-      const created = customerMockService.addCustomer(
-        {
-          name: newName.trim(),
-          mobile: newMobile.trim(),
-          alternateMobile: newAltMobile.trim() || undefined,
-          cnic: newCnic.trim() || undefined,
-          address: newAddress.trim() || undefined,
-          notes: newNotes.trim() || undefined,
-          status: 'ACTIVE',
-        },
-        session?.user.fullName || 'Admin User'
-      );
+      const targetBranch =
+        currentBranchId && currentBranchId !== 'ALL' ? currentBranchId : undefined;
+      const res = await salesApiService.createCustomer({
+        name: newName.trim(),
+        phone: newMobile.trim(),
+        mobile: newMobile.trim(),
+        cnic: newCnic.trim() || undefined,
+        address: newAddress.trim() || undefined,
+        notes: newNotes.trim() || undefined,
+        branchId: targetBranch,
+      });
 
       setNewName('');
       setNewMobile('');
@@ -224,8 +260,9 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
       setNewAddress('');
       setNewNotes('');
       setAddCustomerOpen(false);
-      if (typeof window !== 'undefined') {
-        window.location.hash = `#/management/sales/customers/${encodeURIComponent(created.id)}`;
+      refreshData();
+      if (res?.customer?.id && typeof window !== 'undefined') {
+        window.location.hash = `#/management/sales/customers/${encodeURIComponent(res.customer.id)}`;
       }
     } catch (err: any) {
       setCustomerError(err.message || 'Failed to create customer.');
@@ -521,14 +558,11 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
           {filteredCustomers.length > 0 ? (
             <div className="bg-white rounded-xl border border-slate-200/90 shadow-2xs divide-y divide-slate-100 overflow-hidden">
               {filteredCustomers.map((cust) => {
-                const custInvoices = salesMockService.getInvoicesByCustomer(cust.id, currentBranchId);
+                const custInvoices = invoices.filter((i) => i.customerId === cust.id);
                 const totalSpend = custInvoices
                   .filter((i) => i.status !== 'REVERSED')
                   .reduce((sum, inv) => sum + inv.grandTotal, 0);
-                const custReceivable = customerLedgerMockService.getCustomerBalance(
-                  cust.id,
-                  currentBranchId
-                );
+                const custReceivable = customerBalances[cust.id] ?? 0;
 
                 return (
                   <div
@@ -598,13 +632,27 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
       {activeTab === 'ledger' && (
         <div className="space-y-2.5">
           {(() => {
-            const outRows = salesReportService
-              .getCustomerOutstandingRows(currentBranchId)
+            const outRows = customers
+              .map((c) => {
+                const netBal = customerBalances[c.id] ?? 0;
+                const openInvoicesCount = invoices.filter(
+                  (i) => i.customerId === c.id && i.status !== 'PAID' && i.status !== 'REVERSED'
+                ).length;
+                return {
+                  customerId: c.id,
+                  customerName: c.name,
+                  mobile: c.mobile || '',
+                  openInvoicesCount,
+                  receivableBalance: Math.max(0, netBal),
+                  advanceBalance: netBal < 0 ? Math.abs(netBal) : 0,
+                };
+              })
+              .filter((r) => r.receivableBalance > 0 || r.advanceBalance > 0)
               .filter((r) =>
                 !searchQuery.trim()
                   ? true
                   : r.customerName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                  r.mobile.includes(searchQuery)
+                    r.mobile.includes(searchQuery)
               );
             if (outRows.length === 0) {
               return (
@@ -754,7 +802,7 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
               {reversals.length > 0 && (
                 <div className="bg-white rounded-xl border border-slate-200/90 shadow-2xs divide-y divide-slate-100 overflow-hidden">
                   {reversals.map((rev) => {
-                    const isPending = rev.status === 'PENDING' || rev.status === 'REQUESTED' || rev.status === 'APPROVED';
+                    const isPending = rev.status === 'PENDING' || rev.status === 'REQUESTED';
                     const canReview =
                       isPending &&
                       session?.user &&
@@ -762,7 +810,7 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
                       rev.requestedById !== session.user.id;
 
                     const badgeVariant =
-                      rev.status === 'POSTED' || rev.status === 'REVERSED'
+                      rev.status === 'POSTED' || rev.status === 'REVERSED' || rev.status === 'APPROVED'
                         ? 'error'
                         : rev.status === 'REJECTED'
                           ? 'default'
@@ -824,18 +872,15 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
                             <Button
                               type="button"
                               size="sm"
-                              onClick={() => {
+                              onClick={async () => {
                                 setReversalActionError(null);
                                 try {
-                                  salesReversalMockService.approveAndPostReversal(rev.id, {
-                                    id: session!.user.id,
-                                    fullName: session!.user.fullName,
-                                    role: session!.user.role,
-                                    branchId: session!.user.role === 'SUPER_ADMIN' ? 'ALL' : currentBranchId,
+                                  await salesApiService.approveVoidRequest(rev.id, {
+                                    resolutionNotes: 'Approved by supervisor',
                                   });
                                   refreshData();
                                 } catch (err: any) {
-                                  setReversalActionError(err.message || 'Failed to post void.');
+                                  setReversalActionError(err?.message || 'Failed to approve void request.');
                                 }
                               }}
                               className="flex-1 h-8 text-[11px] font-semibold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"
@@ -846,22 +891,15 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
                               type="button"
                               size="sm"
                               variant="outline"
-                              onClick={() => {
+                              onClick={async () => {
                                 setReversalActionError(null);
                                 try {
-                                  salesReversalMockService.rejectReversal(
-                                    rev.id,
-                                    {
-                                      id: session!.user.id,
-                                      fullName: session!.user.fullName,
-                                      role: session!.user.role,
-                                      branchId: session!.user.role === 'SUPER_ADMIN' ? 'ALL' : currentBranchId,
-                                    },
-                                    'Rejected by supervisor'
-                                  );
+                                  await salesApiService.rejectVoidRequest(rev.id, {
+                                    resolutionNotes: 'Rejected by supervisor',
+                                  });
                                   refreshData();
                                 } catch (err: any) {
-                                  setReversalActionError(err.message || 'Failed to reject void request.');
+                                  setReversalActionError(err?.message || 'Failed to reject void request.');
                                 }
                               }}
                               className="h-8 text-[11px] font-semibold cursor-pointer"

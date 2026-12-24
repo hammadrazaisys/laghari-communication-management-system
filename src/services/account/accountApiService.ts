@@ -42,4 +42,28 @@ export const accountApiService = {
     apiRequest<{ success: boolean; summary: any }>(
       `/accounts/custody${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`
     ),
+  listSharedMasters: () =>
+    apiRequest<{ success: boolean; masters: any[] }>('/accounts/shared-masters'),
+  listSharedAllocationTransfers: (masterAccountId?: string) =>
+    apiRequest<{ success: boolean; transfers: any[] }>(
+      `/accounts/shared-allocations${masterAccountId ? `?masterAccountId=${encodeURIComponent(masterAccountId)}` : ''}`
+    ),
+  executeSharedAllocationTransfer: (data: {
+    masterAccountId: string;
+    fromAccountId: string;
+    toAccountId: string;
+    amount: number;
+    reference?: string;
+    notes?: string;
+    idempotencyKey?: string;
+  }) =>
+    apiRequest<{ success: boolean; transfer: any }>('/accounts/shared-allocations', {
+      method: 'POST',
+      body: data,
+    }),
+  reverseSharedAllocationTransfer: (id: string, reason: string) =>
+    apiRequest<{ success: boolean; transfer: any }>(`/accounts/shared-allocations/${encodeURIComponent(id)}/reverse`, {
+      method: 'POST',
+      body: { reason },
+    }),
 };

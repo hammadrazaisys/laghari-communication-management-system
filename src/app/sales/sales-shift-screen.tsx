@@ -47,34 +47,30 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
   const branchId = session?.assignedBranch || '';
   const branchName = currentBranch?.name || 'Selected Branch';
 
-  const [activeShift, setActiveShift] = useState<ShiftRecord | undefined>(() =>
-    shiftMockService.getActiveShiftForUser(userId)
-  );
+  const [activeShift, setActiveShift] = useState<ShiftRecord | undefined>(undefined);
 
   const [counters, setCounters] = useState<Counter[]>([]);
 
-  const [assignedAccounts, setAssignedAccounts] = useState<PaymentAccount[]>(() =>
-    paymentAccountMockService.getAccountsForUser(userId, branchId)
-  );
+  const [assignedAccounts, setAssignedAccounts] = useState<PaymentAccount[]>([]);
 
-  // START SHIFT FORM STATE (Derives opening cash from previous carry-forward rather than arbitrary hard-codes)
+  // START SHIFT FORM STATE (Starts cleanly from 0 / live backend account state)
   const carrySuggestion = useMemo(
-    () => shiftMockService.getSuggestedOpeningCarry(userId, branchId),
-    [userId, branchId, activeShift]
+    () => ({
+      carryAmount: 0,
+      hasPendingCarry: false,
+      lastClosedAt: undefined as string | undefined,
+      sourceShiftNo: undefined as string | undefined,
+      openingJazzCash: 0,
+      openingEasyPaisa: 0,
+      openingLoadWallet: 0,
+    }),
+    []
   );
   const [selectedCounterId, setSelectedCounterId] = useState<string>('');
-  const [openingCashInput, setOpeningCashInput] = useState<string>(() =>
-    String(shiftMockService.getSuggestedOpeningCarry(userId, branchId).carryAmount)
-  );
-  const [openingJazzCashInput, setOpeningJazzCashInput] = useState<string>(() =>
-    String(shiftMockService.getSuggestedOpeningCarry(userId, branchId).openingJazzCash)
-  );
-  const [openingEasyPaisaInput, setOpeningEasyPaisaInput] = useState<string>(() =>
-    String(shiftMockService.getSuggestedOpeningCarry(userId, branchId).openingEasyPaisa)
-  );
-  const [openingLoadWalletInput, setOpeningLoadWalletInput] = useState<string>(() =>
-    String(shiftMockService.getSuggestedOpeningCarry(userId, branchId).openingLoadWallet)
-  );
+  const [openingCashInput, setOpeningCashInput] = useState<string>('0');
+  const [openingJazzCashInput, setOpeningJazzCashInput] = useState<string>('0');
+  const [openingEasyPaisaInput, setOpeningEasyPaisaInput] = useState<string>('0');
+  const [openingLoadWalletInput, setOpeningLoadWalletInput] = useState<string>('0');
   useEffect(() => {
     if (!branchId) return;
     Promise.all([
@@ -146,20 +142,6 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
   const [startNotesInput, setStartNotesInput] = useState<string>('');
   const [showStartConfirmModal, setShowStartConfirmModal] = useState<boolean>(false);
   const [startError, setStartError] = useState<string | null>(null);
-
-  useEffect(() => {
-    const unsubShift = shiftMockService.subscribe(() => {
-      setActiveShift(shiftMockService.getActiveShiftForUser(userId));
-    });
-    const unsubAccounts = paymentAccountMockService.subscribe(() => {
-      setAssignedAccounts(paymentAccountMockService.getAccountsForUser(userId, branchId));
-    });
-
-    return () => {
-      unsubShift();
-      unsubAccounts();
-    };
-  }, [userId, branchId]);
 
   const selectedCounter = useMemo(() => {
     return counters.find((c) => c.id === selectedCounterId) || counters[0];

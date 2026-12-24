@@ -72,6 +72,7 @@ export const PaymentAccountsScreen: React.FC = () => {
     provider: 'Till Cash',
     accountNumber: '',
     branchId: session?.assignedBranch || branches[0]?.id || '',
+    masterAccountId: '',
     openingBalance: 0,
     openingDate: todayIsoDate,
     status: 'ACTIVE',
@@ -79,14 +80,47 @@ export const PaymentAccountsScreen: React.FC = () => {
     network: '',
   });
   const [formError, setFormError] = useState<string | null>(null);
+  const [sharedMastersTotalMap, setSharedMastersTotalMap] = useState<Record<string, number>>({});
+  const [sharedMastersList, setSharedMastersList] = useState<
+    Array<{
+      masterAccountId: string;
+      accountName: string;
+      provider: string;
+      accountNumber: string;
+      type: string;
+      companyTotalBalance: number;
+    }>
+  >([]);
 
   const refreshAccountsFromServer = async () => {
     const scope = isSuperAdmin ? currentBranchId : session?.assignedBranch || '';
-    const res = await accountApiService.listAccounts(scope);
+    const [res, mastersRes] = await Promise.all([
+      accountApiService.listAccounts(scope),
+      accountApiService.listSharedMasters().catch(() => ({ masters: [] })),
+    ]);
     if (res?.accounts) {
       setAccounts(res.accounts.map((a) => mapApiPaymentAccount(a)));
     }
+    if (mastersRes?.masters) {
+      setSharedMastersList(mastersRes.masters);
+      const mMap: Record<string, number> = {};
+      for (const m of mastersRes.masters) {
+        mMap[m.masterAccountId] = Number(m.companyTotalBalance || 0);
+      }
+      setSharedMastersTotalMap(mMap);
+    }
   };
+
+  const eligibleSharedMasters = useMemo(
+    () =>
+      sharedMastersList.filter(
+        (m) =>
+          m.type === formData.type &&
+          m.type !== 'PHYSICAL_CASH' &&
+          m.type !== 'LOAD_WALLET'
+      ),
+    [sharedMastersList, formData.type]
+  );
 
   useEffect(() => {
     refreshAccountsFromServer().catch(() => {
@@ -431,6 +465,7 @@ export const PaymentAccountsScreen: React.FC = () => {
       provider: 'Till Cash',
       accountNumber: '',
       branchId: initialBranchId,
+      masterAccountId: '',
       openingBalance: 0,
       openingDate: todayIsoDate,
       status: 'ACTIVE',
@@ -451,6 +486,7 @@ export const PaymentAccountsScreen: React.FC = () => {
       provider: acc.provider,
       accountNumber: acc.accountNumber,
       branchId: acc.branchId,
+      masterAccountId: acc.masterAccountId || '',
       openingBalance: acc.openingBalance,
       openingDate: acc.openingDate || acc.createdAt.slice(0, 10),
       status: acc.status,
@@ -488,6 +524,8 @@ export const PaymentAccountsScreen: React.FC = () => {
         return;
       }
       try {
+        const isEligibleSharedType =
+          formData.type !== 'PHYSICAL_CASH' && formData.type !== 'LOAD_WALLET';
         const res = await accountApiService.createAccount({
           name: formData.name.trim(),
           type: formData.type,
@@ -495,6 +533,9 @@ export const PaymentAccountsScreen: React.FC = () => {
           accountNumber: (formData.accountNumber || '0000').trim(),
           branchId: formData.branchId,
           openingBalance: Number(formData.openingBalance) || 0,
+          ...(isSuperAdmin && isEligibleSharedType && formData.masterAccountId?.trim()
+            ? { masterAccountId: formData.masterAccountId.trim() }
+            : {}),
           ...(formData.type === 'PHYSICAL_CASH' && formData.custodyTier ? { custodyTier: formData.custodyTier } : {}),
           ...(formData.type === 'PHYSICAL_CASH' ? { isManagementVault: Boolean(formData.isManagementVault) } : {}),
           assignedUserIds: formData.assignedUserIds || [],
@@ -508,10 +549,19 @@ export const PaymentAccountsScreen: React.FC = () => {
       }
     } else if (viewMode === 'edit' && selectedAccountId) {
       try {
+        const isEligibleSharedType =
+          formData.type !== 'PHYSICAL_CASH' && formData.type !== 'LOAD_WALLET';
         await accountApiService.updateAccount(selectedAccountId, {
           name: formData.name.trim(),
           provider: (formData.provider || formData.type).trim(),
           status: formData.status,
+          ...(isSuperAdmin
+            ? {
+                masterAccountId: isEligibleSharedType
+                  ? formData.masterAccountId?.trim() || null
+                  : null,
+              }
+            : {}),
           ...(formData.type === 'PHYSICAL_CASH' && formData.custodyTier ? { custodyTier: formData.custodyTier } : {}),
           assignedUserIds: formData.assignedUserIds || [],
           ...(formData.notes?.trim() ? { notes: formData.notes.trim() } : {}),
@@ -768,9 +818,12 @@ export const PaymentAccountsScreen: React.FC = () => {
                 <div className="flex items-center justify-between p-2 rounded-lg bg-orange-50 border border-orange-200/80 text-[11px]">
                   <span className="text-orange-800 font-medium">Company Shared Total</span>
                   <CurrencyText
-                    amount={paymentAccountMockService.getCompanyOperationalBalanceForMaster(
-                      selectedAccount.masterAccountId
-                    )}
+                    amount={
+                      sharedMastersTotalMap[selectedAccount.masterAccountId] ??
+                      accounts
+                        .filter((a) => a.masterAccountId === selectedAccount.masterAccountId)
+                        .reduce((s, a) => s + Number(a.currentBalance || 0), 0)
+                    }
                     size="sm"
                     className="font-semibold text-orange-900"
                   />
@@ -1176,9 +1229,20 @@ export const PaymentAccountsScreen: React.FC = () => {
                   value={formData.type}
                   onChange={(e) => {
                     const nextType = e.target.value as PaymentAccountType;
+                    const isNextEligible =
+                      nextType !== 'PHYSICAL_CASH' && nextType !== 'LOAD_WALLET';
+                    const keepMaster =
+                      isNextEligible &&
+                      Boolean(formData.masterAccountId) &&
+                      sharedMastersList.some(
+                        (m) =>
+                          m.masterAccountId === formData.masterAccountId &&
+                          m.type === nextType
+                      );
                     setFormData({
                       ...formData,
                       type: nextType,
+                      masterAccountId: keepMaster ? formData.masterAccountId : '',
                       custodyTier: nextType === 'PHYSICAL_CASH' ? (formData.custodyTier || 'SALES_CUSTODY') : undefined,
                       isManagementVault: nextType === 'PHYSICAL_CASH' ? (formData.custodyTier === 'MANAGEMENT_SAFE') : undefined,
                     });
@@ -1224,6 +1288,47 @@ export const PaymentAccountsScreen: React.FC = () => {
                   </select>
                 </div>
               )}
+
+              {/* Optional Shared Master Account Link (External Accounts Only, SUPER_ADMIN editable) */}
+              {formData.type !== 'PHYSICAL_CASH' &&
+                formData.type !== 'LOAD_WALLET' &&
+                (isSuperAdmin ? (
+                  <div>
+                    <label className="text-xs font-semibold text-slate-700 block mb-1">
+                      Shared Master Account (Optional)
+                    </label>
+                    <select
+                      value={formData.masterAccountId || ''}
+                      onChange={(e) =>
+                        setFormData({ ...formData, masterAccountId: e.target.value })
+                      }
+                      className="w-full h-11 px-3 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-orange-500"
+                    >
+                      <option value="">None (Standalone Branch Account)</option>
+                      {eligibleSharedMasters.map((m) => (
+                        <option key={m.masterAccountId} value={m.masterAccountId}>
+                          {m.accountName} · {m.masterAccountId} ({m.provider}) — Rs{' '}
+                          {Number(m.companyTotalBalance || 0).toLocaleString()}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[10.5px] text-slate-500 mt-1">
+                      {eligibleSharedMasters.length > 0
+                        ? 'Optionally link this branch slice to an existing shared external master account.'
+                        : 'No existing shared master accounts match this account type yet. Account will be created standalone.'}
+                    </p>
+                  </div>
+                ) : formData.masterAccountId ? (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 flex items-center justify-between">
+                    <div>
+                      <span className="text-[10px] text-slate-500 block">Shared Master Account</span>
+                      <span className="font-mono font-semibold text-slate-800">
+                        {formData.masterAccountId}
+                      </span>
+                    </div>
+                    <span className="text-[10px] text-slate-500">Super Admin managed</span>
+                  </div>
+                ) : null)}
 
               {/* Provider Name */}
               <div>

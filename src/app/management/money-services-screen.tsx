@@ -1,12 +1,9 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
 import { CurrencyText } from '../../components/ui/currency-text';
 import { StatusBadge } from '../../components/ui/status-badge';
-import { paymentAccountMockService, PaymentAccount, PaymentAccountType } from '../../services/account/paymentAccountMockService';
-import { accountLedgerMockService } from '../../services/account/accountLedgerMockService';
-import { moneyServiceMockService } from '../../services/moneyService/moneyServiceMockService';
-import { moneyServiceReversalRequestMockService } from '../../services/moneyService/moneyServiceReversalRequestMockService';
+import type { PaymentAccount, PaymentAccountType } from '../../services/account/paymentAccountMockService';
 import {
   MoneyServiceTransaction,
   MoneyServiceReversalRequest,
@@ -60,26 +57,29 @@ export const ManagementMoneyScreen: React.FC = () => {
   const [historyAccountId, setHistoryAccountId] = useState<string | null>(null);
   const [showAttentionItems, setShowAttentionItems] = useState(false);
 
-  // Canonical state
-  const [allAccounts, setAllAccounts] = useState<PaymentAccount[]>(() =>
-    paymentAccountMockService
-      .getAccounts(branchScope)
-      .filter((a) => a.type !== 'PHYSICAL_CASH' && a.type !== 'LOAD_WALLET')
-  );
-  const [cashCustodyAccounts, setCashCustodyAccounts] = useState<PaymentAccount[]>(() =>
-    paymentAccountMockService
-      .getAccounts(branchScope)
-      .filter((a) => a.type === 'PHYSICAL_CASH' && a.status === 'ACTIVE')
-  );
-  const [transactions, setTransactions] = useState<MoneyServiceTransaction[]>(() =>
-    moneyServiceMockService.getTransactions(branchScope)
-  );
-  const [reversalRequests, setReversalRequests] = useState<MoneyServiceReversalRequest[]>(() =>
-    moneyServiceReversalRequestMockService.getRequests(branchScope)
-  );
-  const [drafts, setDrafts] = useState<MoneyServiceDraft[]>(() =>
-    moneyServiceDraftService.getDrafts()
-  );
+  // Canonical API state (zero mock fallbacks)
+  const [allAccounts, setAllAccounts] = useState<PaymentAccount[]>([]);
+  const [cashCustodyAccounts, setCashCustodyAccounts] = useState<PaymentAccount[]>([]);
+  const [transactions, setTransactions] = useState<MoneyServiceTransaction[]>([]);
+  const [reversalRequests, setReversalRequests] = useState<MoneyServiceReversalRequest[]>([]);
+  const [drafts, setDrafts] = useState<MoneyServiceDraft[]>([]);
+  const [accountHistoryState, setAccountHistoryState] = useState<{
+    loading: boolean;
+    error: string | null;
+    openingBalance: number;
+    totalMoneyIn: number;
+    totalMoneyOut: number;
+    hasMissingOpeningLedgerEntry: boolean;
+    entries: any[];
+  }>({
+    loading: false,
+    error: null,
+    openingBalance: 0,
+    totalMoneyIn: 0,
+    totalMoneyOut: 0,
+    hasMissingOpeningLedgerEntry: false,
+    entries: [],
+  });
 
   // Account creation form
   const [addAccountOpen, setAddAccountOpen] = useState(false);
@@ -110,22 +110,13 @@ export const ManagementMoneyScreen: React.FC = () => {
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [isProcessingReview, setIsProcessingReview] = useState(false);
 
-  useEffect(() => {
-    const sync = () => {
-      const scoped = paymentAccountMockService.getAccounts(branchScope);
-      setAllAccounts(scoped.filter((a) => a.type !== 'PHYSICAL_CASH' && a.type !== 'LOAD_WALLET'));
-      setCashCustodyAccounts(scoped.filter((a) => a.type === 'PHYSICAL_CASH' && a.status === 'ACTIVE'));
-      setTransactions(moneyServiceMockService.getTransactions(branchScope));
-      setReversalRequests(moneyServiceReversalRequestMockService.getRequests(branchScope));
-      setDrafts(moneyServiceDraftService.getDrafts());
-    };
-    sync();
-
+  const reloadFromApi = useCallback(() => {
     Promise.all([
       accountApiService.listAccounts(branchScope),
       moneyServicesApiService.listTransactions(branchScope),
+      moneyServicesApiService.listReversalRequests({ branchId: branchScope }),
     ])
-      .then(([accRes, txnRes]) => {
+      .then(([accRes, txnRes, revReqRes]) => {
         if (accRes?.accounts) {
           const mappedAccs: PaymentAccount[] = accRes.accounts.map((a) => mapApiPaymentAccount(a));
           setAllAccounts(mappedAccs.filter((a) => a.type !== 'PHYSICAL_CASH' && a.type !== 'LOAD_WALLET'));
@@ -135,33 +126,101 @@ export const ManagementMoneyScreen: React.FC = () => {
           setTransactions(
             txnRes.transactions.map((t: any) => ({
               id: t.id,
+              transactionNo: t.txnNo || t.id,
               referenceNo: t.txnNo || t.id,
-              type: t.serviceType,
+              transactionType: t.serviceType || 'OTHER_SERVICE',
+              type: t.serviceType || 'OTHER_SERVICE',
               direction: t.direction,
-              providerName: t.providerName,
+              providerName: t.providerName || '',
+              serviceAmount: Number(t.principalAmount || 0),
               principalAmount: Number(t.principalAmount || 0),
+              feeAmount: Number(t.serviceCharge || 0),
               serviceFee: Number(t.serviceCharge || 0),
               commission: Number(t.commission || 0),
               netAmount: Number(t.principalAmount || 0) + Number(t.serviceCharge || 0),
               cashAccountId: t.cashAccountId || undefined,
               digitalAccountId: t.digitalAccountId || undefined,
+              officialReference: t.providerRef || 'Not provided',
               providerReference: t.providerRef || undefined,
+              customerMobile: t.recipientPhone || t.senderPhone || '',
               senderPhone: t.senderPhone || undefined,
               recipientPhone: t.recipientPhone || undefined,
               branchId: t.branchId,
+              branchName: t.branchName || t.branchId || '',
               shiftId: t.shiftId || undefined,
               userId: t.userId,
+              userName: t.userName || t.userId || '',
               status: t.status || 'POSTED',
               source: t.source || 'MANUAL',
+              postedAt: t.createdAt || new Date().toISOString(),
               createdAt: t.createdAt || new Date().toISOString(),
             })) as any
           );
         }
+        setReversalRequests(
+          (revReqRes?.requests || []).map((r: any) => ({
+            id: r.id,
+            transactionId: r.transactionId,
+            transactionNo: r.transactionNo || r.transactionId,
+            branchId: r.branchId,
+            serviceAmount: Number(r.principalAmount ?? 0),
+            feeAmount: Number(r.serviceCharge ?? 0),
+            reasonCode: r.reason,
+            requestedById: r.requestedById,
+            userName: r.requestedByName || r.requestedById,
+            status: r.status === 'REQUESTED' ? 'PENDING' : r.status,
+            createdAt: r.createdAt,
+          })) as any
+        );
       })
-      .catch(() => {
-        // Never substitute fake money service data on API failure
+      .catch((err: unknown) => {
+        toast.error(err instanceof Error ? err.message : 'Unable to load Money Services data.');
       });
   }, [branchScope]);
+
+  useEffect(() => {
+    reloadFromApi();
+    setDrafts(moneyServiceDraftService.getDrafts());
+  }, [reloadFromApi]);
+
+  useEffect(() => {
+    if (!historyAccountId) return;
+    setAccountHistoryState((prev) => ({ ...prev, loading: true, error: null }));
+    accountApiService
+      .getAccountLedger(historyAccountId)
+      .then((res) => {
+        const rows = (res?.entries || []).map((e: any) => ({
+          id: e.id,
+          type: e.entryType || 'ENTRY',
+          sourceType: e.sourceModule || e.entryType || 'ENTRY',
+          reference: e.referenceNo || e.sourceId || '',
+          notes: e.description || '',
+          timestamp: e.createdAt || new Date().toISOString(),
+          userName: e.actorUserName || e.actorName || e.actorUserId || 'Staff',
+          branchId: e.branchName || e.branchId || '',
+          moneyIn: Number(e.credit || 0),
+          moneyOut: Number(e.debit || 0),
+          balanceAfter: Number(e.runningBalance ?? e.balanceAfter ?? 0),
+        }));
+        setAccountHistoryState({
+          loading: false,
+          error: null,
+          openingBalance: Number(res?.accountOpeningBalance ?? res?.openingBalance ?? 0),
+          totalMoneyIn: Number(res?.totalMoneyIn ?? 0),
+          totalMoneyOut: Number(res?.totalMoneyOut ?? 0),
+          hasMissingOpeningLedgerEntry: Boolean(res?.hasMissingOpeningLedgerEntry),
+          entries: rows,
+        });
+      })
+      .catch((err: unknown) => {
+        setAccountHistoryState((prev) => ({
+          ...prev,
+          loading: false,
+          error: err instanceof Error ? err.message : 'Failed to load account ledger.',
+          entries: [],
+        }));
+      });
+  }, [historyAccountId]);
 
   useEffect(() => {
     if (branchScope !== 'ALL' && branchScope) {
@@ -171,10 +230,20 @@ export const ManagementMoneyScreen: React.FC = () => {
     }
   }, [branchScope, branches]);
 
-  const metrics = useMemo(
-    () => moneyServiceMockService.getTodayMetrics(branchScope),
-    [transactions, branchScope]
-  );
+  const metrics = useMemo(() => {
+    const todayPrefix = new Date().toISOString().slice(0, 10);
+    const postedToday = transactions.filter(
+      (t) => t.status === 'POSTED' && String(t.postedAt || t.createdAt || '').slice(0, 10) === todayPrefix
+    );
+    return {
+      totalServiceAmount: postedToday.reduce((s, t) => s + Number(t.serviceAmount || 0), 0),
+      totalFeeIncome: postedToday.reduce(
+        (s, t) => s + Number(t.feeAmount || 0) + Number((t as any).commission || 0),
+        0
+      ),
+      transactionCount: postedToday.length,
+    };
+  }, [transactions]);
 
   const pendingReversals = useMemo(
     () => reversalRequests.filter((r) => r.status === 'PENDING'),
@@ -201,11 +270,11 @@ export const ManagementMoneyScreen: React.FC = () => {
     return transactions.filter((t) => {
       const matchesSearch =
         !q ||
-        t.transactionNo.toLowerCase().includes(q) ||
-        t.officialReference.toLowerCase().includes(q) ||
-        t.customerMobile.includes(q) ||
-        t.providerName.toLowerCase().includes(q) ||
-        t.userName.toLowerCase().includes(q);
+        (t.transactionNo || '').toLowerCase().includes(q) ||
+        (t.officialReference || '').toLowerCase().includes(q) ||
+        (t.customerMobile || '').includes(q) ||
+        (t.providerName || '').toLowerCase().includes(q) ||
+        (t.userName || '').toLowerCase().includes(q);
       const matchesType = typeFilter === 'ALL' || t.transactionType === typeFilter;
       const matchesStatus = statusFilter === 'ALL' || t.status === statusFilter;
       return matchesSearch && matchesType && matchesStatus;
@@ -226,7 +295,7 @@ export const ManagementMoneyScreen: React.FC = () => {
     }
   };
 
-  const handleCreateAccount = (e: React.FormEvent) => {
+  const handleCreateAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canManageAccounts) {
       toast.error('Only Super Admin or Admin can create Money Service accounts.');
@@ -243,73 +312,70 @@ export const ManagementMoneyScreen: React.FC = () => {
       return;
     }
 
-    const branchMap = Object.fromEntries(branches.map((b) => [b.id, b.name]));
-    const res = paymentAccountMockService.addAccount(
-      {
+    try {
+      const res = await accountApiService.createAccount({
         name: newAccName.trim(),
         type: newAccType,
         provider: newAccProvider.trim(),
         accountNumber: newAccNumber.trim(),
         branchId: targetBranchId,
         openingBalance: openBal,
-        openingDate: newAccOpeningDate,
-        notes: newAccNotes.trim() || undefined,
+        notes: [newAccOpeningDate ? `Opening Date: ${newAccOpeningDate}` : '', newAccNotes.trim()]
+          .filter(Boolean)
+          .join(' | ') || undefined,
         status: newAccStatus,
-      },
-      branchMap,
-      {
-        id: session?.user.id || 'USR-SA-001',
-        fullName: session?.user.fullName || 'Management',
-        role: session?.user.role,
-      }
-    );
-
-    if (!res.success) {
-      toast.error(res.error || 'Could not create Money Service account.');
-      return;
+      });
+      toast.success(`Created account "${res.account?.name || newAccName.trim()}"`);
+      setAddAccountOpen(false);
+      setNewAccName('');
+      setNewAccNumber('');
+      setNewAccOpeningBal('0');
+      setNewAccNotes('');
+      reloadFromApi();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Could not create Money Service account.');
     }
-    toast.success(`Created account "${res.account?.name}"`);
-    setAddAccountOpen(false);
-    setNewAccName('');
-    setNewAccNumber('');
-    setNewAccOpeningBal('0');
-    setNewAccNotes('');
   };
 
-  const handleExecuteReversalReview = (e: React.FormEvent) => {
+  const handleExecuteReversalReview = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeReversalRequest) return;
     setIsProcessingReview(true);
     setReviewError(null);
-    const result = moneyServiceMockService.reviewAndExecuteReversal(
-      activeReversalRequest.id,
-      reviewDecision,
-      session?.user.fullName || 'Branch Admin',
-      reviewNotes
-    );
-    setIsProcessingReview(false);
-    if (!result.success) {
-      setReviewError(result.error || 'Failed to process reversal review.');
-      return;
+    try {
+      if (reviewDecision === 'REJECTED') {
+        await moneyServicesApiService.rejectReversalRequest(activeReversalRequest.id, {
+          resolutionNotes: reviewNotes.trim() || 'Rejected by supervisor',
+        });
+        toast.success(`Rejected reversal ${activeReversalRequest.transactionNo}`);
+      } else {
+        await moneyServicesApiService.approveReversalRequest(activeReversalRequest.id, {
+          resolutionNotes: reviewNotes.trim() || 'Approved by supervisor',
+        });
+        toast.success(`Reversed ${activeReversalRequest.transactionNo}`);
+      }
+      setReviewModalOpen(false);
+      setActiveReversalRequest(null);
+      reloadFromApi();
+    } catch (err: unknown) {
+      setReviewError(err instanceof Error ? err.message : 'Failed to process reversal review.');
+    } finally {
+      setIsProcessingReview(false);
     }
-    toast.success(
-      reviewDecision === 'APPROVED'
-        ? `Reversed ${activeReversalRequest.transactionNo}`
-        : `Rejected reversal ${activeReversalRequest.transactionNo}`
-    );
-    setReviewModalOpen(false);
-    setActiveReversalRequest(null);
   };
 
   const historyAccount = historyAccountId
-    ? allAccounts.find((a) => a.id === historyAccountId) ||
-      paymentAccountMockService.getAccountById(historyAccountId)
+    ? allAccounts.find((a) => a.id === historyAccountId)
     : undefined;
 
   // Compact Account History Subview
   if (historyAccount) {
-    const recon = accountLedgerMockService.reconcileAccount(historyAccount.id);
-    const ledgerRows = accountLedgerMockService.getEntriesForAccount(historyAccount.id);
+    const recon = {
+      openingBalance: accountHistoryState.openingBalance,
+      totalMoneyIn: accountHistoryState.totalMoneyIn,
+      totalMoneyOut: accountHistoryState.totalMoneyOut,
+    };
+    const ledgerRows = accountHistoryState.entries;
     return (
       <div className="space-y-3.5 pb-6 select-none">
         <div className="flex items-center justify-between gap-2">
@@ -375,6 +441,14 @@ export const ManagementMoneyScreen: React.FC = () => {
           <p className="text-[10px] text-slate-400">
             Balance changes strictly through posted transactions. Direct balance editing is disabled.
           </p>
+          {accountHistoryState.hasMissingOpeningLedgerEntry && (
+            <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px] flex items-start gap-1.5">
+              <ShieldAlert className="h-3.5 w-3.5 text-amber-600 shrink-0 mt-0.5" />
+              <span>
+                Note: This account has an opening balance without a matching OPENING_BALANCE ledger entry.
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden shadow-2xs">
@@ -382,7 +456,11 @@ export const ManagementMoneyScreen: React.FC = () => {
             <span>Transaction History ({ledgerRows.length})</span>
             <span className="text-[10px] font-normal text-slate-500">Opening + In - Out = Closing</span>
           </div>
-          {ledgerRows.length === 0 ? (
+          {accountHistoryState.loading ? (
+            <div className="p-8 text-center text-xs text-slate-500">Loading ledger from PostgreSQL...</div>
+          ) : accountHistoryState.error ? (
+            <div className="p-6 text-center text-xs text-rose-700">{accountHistoryState.error}</div>
+          ) : ledgerRows.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-400">
               No transactions recorded on this account yet.
             </div>
@@ -823,6 +901,12 @@ export const ManagementMoneyScreen: React.FC = () => {
                       </div>
                       <button
                         type="button"
+                        disabled={(req as any).requestedById === session?.user.id}
+                        title={
+                          (req as any).requestedById === session?.user.id
+                            ? 'Requester cannot review their own reversal request'
+                            : 'Review reversal request'
+                        }
                         onClick={() => {
                           setActiveReversalRequest(req);
                           setReviewDecision('APPROVED');
@@ -830,9 +914,9 @@ export const ManagementMoneyScreen: React.FC = () => {
                           setReviewError(null);
                           setReviewModalOpen(true);
                         }}
-                        className="px-2.5 py-1.5 rounded-lg bg-orange-500 text-white font-semibold text-[11px] cursor-pointer"
+                        className="px-2.5 py-1.5 rounded-lg bg-orange-500 text-white font-semibold text-[11px] cursor-pointer disabled:bg-slate-300 disabled:cursor-not-allowed"
                       >
-                        Review
+                        {(req as any).requestedById === session?.user.id ? 'Awaiting Peer' : 'Review'}
                       </button>
                     </div>
                   ))}

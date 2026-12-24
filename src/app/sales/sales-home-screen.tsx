@@ -45,9 +45,6 @@ export const SalesHomeScreen: React.FC<SalesHomeScreenProps> = ({ onNavigateTab 
   const userId = session?.user.id || 'usr-sales-001';
   const branchId = session?.assignedBranch || '';
 
-  const [salesState, setSalesState] = useState<SalesCounterState>(() =>
-    salesMockService.getState(branchId)
-  );
   const [recentInvoices, setRecentInvoices] = useState<SalesInvoice[]>([]);
   const [recentMoneyTxns, setRecentMoneyTxns] = useState<MoneyServiceTransaction[]>([]);
   const [recentLoadTxns, setRecentLoadTxns] = useState<EasyLoadTransaction[]>([]);
@@ -178,8 +175,8 @@ export const SalesHomeScreen: React.FC<SalesHomeScreenProps> = ({ onNavigateTab 
     return [
       {
         id: 'cash',
-        title: 'Expected Cash',
-        amount: activeShift ? shiftMockService.getShiftExpectedCashBreakdown(activeShift.id).expectedCash : 0,
+        title: 'Opening Cash',
+        amount: activeShift ? Number(activeShift.openingBalances?.cash ?? 0) : 0,
         accountLabel: 'Physical Till Drawer',
         icon: <Banknote className="h-4 w-4 text-emerald-600" strokeWidth={1.75} />,
         bg: 'bg-white border-emerald-200/80',
@@ -256,6 +253,29 @@ export const SalesHomeScreen: React.FC<SalesHomeScreenProps> = ({ onNavigateTab 
   ];
 
   // Live combined read-only Recent Counter Activity feed (canonical sources)
+  const todayKey = new Date().toISOString().slice(0, 10);
+  const todayInvoicesLive = recentInvoices.filter(
+    (inv) => inv.status !== 'REVERSED' && String(inv.createdAt || '').slice(0, 10) === todayKey
+  );
+  const todayMoneyLive = recentMoneyTxns.filter(
+    (t) => t.status === 'POSTED' && String(t.createdAt || '').slice(0, 10) === todayKey
+  );
+  const todayLoadLive = recentLoadTxns.filter(
+    (l) => l.status !== 'REVERSED' && String(l.createdAt || '').slice(0, 10) === todayKey
+  );
+  const salesState = {
+    todayActivity: {
+      todaySales: todayInvoicesLive.reduce((s, i) => s + Number(i.grandTotal || 0), 0),
+      salesInvoiceCount: todayInvoicesLive.length,
+      moneyServicesAmount: todayMoneyLive.reduce((s, t) => s + Number(t.serviceAmount || 0), 0),
+      moneyServicesCount: todayMoneyLive.length,
+      easyLoadAmount: todayLoadLive.reduce((s, l) => s + Number(l.faceValue || 0), 0),
+      easyLoadCount: todayLoadLive.length,
+      expensesAmount: 0,
+      expensesCount: 0,
+    },
+  };
+
   const recentCounterActivity = useMemo(() => {
     const saleItems = recentInvoices.map((inv) => ({
       id: `sale-${inv.id}`,
@@ -296,8 +316,13 @@ export const SalesHomeScreen: React.FC<SalesHomeScreenProps> = ({ onNavigateTab 
   }, [recentInvoices, recentMoneyTxns, recentLoadTxns]);
 
   const suggestedCarry = useMemo(
-    () => shiftMockService.getSuggestedOpeningCarry(userId, branchId),
-    [userId, branchId, activeShift, mySettlements]
+    () => ({
+      carryAmount: 0,
+      hasPendingCarry: false,
+      lastClosedAt: undefined as string | undefined,
+      sourceShiftNo: undefined as string | undefined,
+    }),
+    []
   );
 
   const pendingSettlementSummary = useMemo(() => {
@@ -436,8 +461,8 @@ export const SalesHomeScreen: React.FC<SalesHomeScreenProps> = ({ onNavigateTab 
               <p className="text-[11px] text-slate-500">My Cash Custody: <strong>Rs {myCurrentCashCustody.toLocaleString()}</strong></p>
             </div>
             <div className="text-right">
-              <span className="text-[10px] text-slate-400 block font-semibold">Expected Cash</span>
-              <CurrencyText amount={shiftMockService.getShiftExpectedCashBreakdown(activeShift.id).expectedCash} size="md" className="font-semibold text-slate-900" />
+              <span className="text-[10px] text-slate-400 block font-semibold">Cash Custody</span>
+              <CurrencyText amount={myCurrentCashCustody || Number(activeShift.openingBalances?.cash ?? 0)} size="md" className="font-semibold text-slate-900" />
               {pendingSettlementSummary.count > 0 && (
                 <button
                   type="button"

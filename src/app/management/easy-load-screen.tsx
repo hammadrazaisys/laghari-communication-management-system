@@ -46,6 +46,7 @@ import {
   ArrowLeft,
   History,
   FileText,
+  AlertCircle,
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
 import { useToast } from '../../components/ui/toast';
@@ -84,14 +85,26 @@ export const ManagementEasyLoadScreen: React.FC = () => {
   const [loadAccounts, setLoadAccounts] = useState<LoadAccount[]>([]);
   const [vendors, setVendors] = useState<LoadVendor[]>([]);
   const [purchases, setPurchases] = useState<LoadPurchaseRecord[]>([]);
-  const [vendorLedgerEntries, setVendorLedgerEntries] = useState<LoadVendorLedgerEntry[]>([]);
+  const [vendorLedgerEntries, setVendorLedgerEntries] = useState<any[]>([]);
+  const [vendorLedgerSummary, setVendorLedgerSummary] = useState<{
+    openingBalance: number;
+    totalPurchases: number;
+    totalPayments: number;
+    totalReturns: number;
+    closingPayable: number;
+  } | null>(null);
+  const [isLoadingVendorLedger, setIsLoadingVendorLedger] = useState(false);
+  const [vendorLedgerError, setVendorLedgerError] = useState<string | null>(null);
+  const [ledgerRefreshNonce, setLedgerRefreshNonce] = useState(0);
+  const vendorLedgerSectionRef = React.useRef<HTMLDivElement | null>(null);
   const [payAccounts, setPayAccounts] = useState<PaymentAccount[]>([]);
 
   // Detail & Reversal review dialogs
   const [selectedTxn, setSelectedTxn] = useState<EasyLoadTransaction | null>(null);
-  const [reviewModalTxn, setReviewModalTxn] = useState<EasyLoadTransaction | null>(null);
+  const [reviewModalTxn, setReviewModalTxn] = useState<(EasyLoadTransaction & { reversalRequestId?: string }) | null>(null);
   const [reviewAction, setReviewAction] = useState<'APPROVE' | 'REJECT'>('APPROVE');
   const [resolutionNotes, setResolutionNotes] = useState('');
+  const [isProcessingDecision, setIsProcessingDecision] = useState(false);
 
   // Tab 1: Providers & Branch Load Wallet setup
   const [providerFormMode, setProviderFormMode] = useState<'NONE' | 'ADD_PROVIDER' | 'OPENING_WALLET'>('NONE');
@@ -117,6 +130,9 @@ export const ManagementEasyLoadScreen: React.FC = () => {
   const [purPkgId, setPurPkgId] = useState('');
   const [purPkgQty, setPurPkgQty] = useState('');
   const [purPkgUnitCost, setPurPkgUnitCost] = useState('');
+  const [purchaseError, setPurchaseError] = useState<string | null>(null);
+  const [isSubmittingPurchase, setIsSubmittingPurchase] = useState(false);
+  const purchaseIdemKeyRef = React.useRef<string>('');
 
   // Tab 3: Packages
   const [showAddPkgForm, setShowAddPkgForm] = useState(false);
@@ -145,8 +161,12 @@ export const ManagementEasyLoadScreen: React.FC = () => {
   const [payVendorNotes, setPayVendorNotes] = useState('');
   const [retVendorId, setRetVendorId] = useState('');
   const [retProviderId, setRetProviderId] = useState('');
+  const [retLoadAccountId, setRetLoadAccountId] = useState('');
   const [retFaceValue, setRetFaceValue] = useState('');
+  const [retCreditAmount, setRetCreditAmount] = useState('');
   const [retReason, setRetReason] = useState('');
+  const [isPostingReturn, setIsPostingReturn] = useState(false);
+  const retIdemKeyRef = React.useRef<string>('');
 
   const reloadTick = React.useRef(0);
   const [refreshNonce, setRefreshNonce] = useState(0);
@@ -162,30 +182,82 @@ export const ManagementEasyLoadScreen: React.FC = () => {
     Promise.all([
       moneyServicesApiService.listEasyLoadTransactions({ branchId: scope }).catch(() => ({ transactions: [] })),
       moneyServicesApiService.listEasyLoadNetworks().catch(() => ({ networks: [] })),
-      moneyServicesApiService.listEasyLoadPackages().catch(() => ({ packages: [] })),
+      moneyServicesApiService.listEasyLoadPackages({ branchId: scope }).catch(() => ({ packages: [] })),
       moneyServicesApiService.listEasyLoadVendors(scope).catch(() => ({ vendors: [] })),
       moneyServicesApiService.listEasyLoadPurchases({ branchId: scope }).catch(() => ({ purchases: [] })),
       accountApiService.listAccounts(scope).catch(() => ({ accounts: [] })),
     ]).then(([txnRes, netRes, pkgRes, vendRes, purRes, accRes]) => {
       if (!active) return;
-      const nextTxns = (txnRes.transactions || []).map((t) => ({
-        id: t.id,
-        transactionNo: t.txnNo || t.id,
-        providerId: t.networkId,
-        providerName: t.network?.name || '',
-        branchId: t.branchId,
-        branchName: t.branchId,
-        customerMobile: t.customerPhone || '',
-        faceValue: Number(t.loadAmount || 0),
-        customerCharged: Number(t.customerPaid || 0),
-        paidAmount: Number(t.customerPaid || 0),
-        commissionEarned: Number(t.commission || 0),
-        officialReference: t.providerRef || undefined,
-        status: t.status === 'POSTED' ? 'SUCCESS' : t.status,
-        userId: t.userId,
-        createdAt: t.createdAt,
-        postedAt: t.createdAt,
-      })) as unknown as EasyLoadTransaction[];
+      const nextTxns = (txnRes.transactions || []).map((t) => {
+        const faceValue = Number(t.loadAmount || 0);
+        const customerCharged = Number(t.customerPaid || 0);
+        const isUnitStockPkg = t.saleType === 'PACKAGE' && t.stockMode === 'UNIT_STOCK';
+        const costBasis =
+          t.costBasisSnapshot !== null && t.costBasisSnapshot !== undefined
+            ? Number(t.costBasisSnapshot)
+            : faceValue;
+        const grossMargin =
+          t.grossMargin !== null && t.grossMargin !== undefined
+            ? Number(t.grossMargin)
+            : isUnitStockPkg
+            ? Math.round((customerCharged - costBasis) * 100) / 100
+            : Math.max(0, Math.round((customerCharged - faceValue) * 100) / 100);
+        const serviceFee = isUnitStockPkg
+          ? 0
+          : t.serviceFee !== undefined
+          ? Number(t.serviceFee)
+          : Math.max(0, Math.round((customerCharged - faceValue) * 100) / 100);
+        return {
+          id: t.id,
+          transactionNo: t.txnNo || t.id,
+          saleType: t.saleType === 'PACKAGE' ? 'PACKAGE' : 'LOAD',
+          stockMode: t.stockMode ?? null,
+          packageId: t.packageId || undefined,
+          packageName: t.packageName || undefined,
+          packageQuantity: t.packageQuantity ?? undefined,
+          providerId: t.networkId,
+          providerName: t.network?.name || '',
+          loadAccountId: t.walletAccountId || '',
+          loadAccountName: isUnitStockPkg
+            ? 'Package Inventory (Unit Stock)'
+            : t.walletAccountName || t.walletAccountId || '',
+          collectionAccountId: t.cashAccountId || '',
+          collectionAccountName: t.cashAccountName || (t.cashAccountId ? t.cashAccountId : 'None linked'),
+          customerName: 'Walk-In',
+          customerMobile: t.customerPhone || '',
+          faceValue,
+          costBasisSnapshot: costBasis,
+          customerCharged,
+          acquisitionMargin: 0,
+          surchargeAmount: isUnitStockPkg ? 0 : serviceFee,
+          serviceFee,
+          marginProfit: grossMargin,
+          providerCommission: Number(t.providerCommission ?? t.commission ?? 0),
+          taxAmount: 0,
+          paidAmount: customerCharged,
+          outstandingAmount: 0,
+          refundedAmount: 0,
+          paymentStatus: 'PAID',
+          officialReference: t.providerRef || '',
+          status: t.status === 'POSTED' ? 'SUCCESS' : t.status,
+          reversalStatus:
+            t.status === 'REVERSED'
+              ? 'REVERSED'
+              : t.reversalStatus || 'NONE',
+          reversalReason: t.reversalReason || t.reversalRequest?.reason || undefined,
+          reversalRequestId: t.reversalRequest?.id,
+          branchId: t.branchId,
+          branchName: t.branchName || t.branchId,
+          counterId: '',
+          counterName: t.counterName || '',
+          shiftId: t.shiftId || '',
+          userId: t.userId,
+          userName: t.userName || 'Unavailable',
+          userRole: t.userRole || '',
+          createdAt: t.createdAt,
+          postedAt: t.createdAt,
+        };
+      }) as unknown as (EasyLoadTransaction & { reversalRequestId?: string })[];
       const nextProvs = (netRes.networks || []).map((n) => ({
         id: n.id,
         name: n.name,
@@ -194,22 +266,42 @@ export const ManagementEasyLoadScreen: React.FC = () => {
         commissionRate: Number(n.commissionRate || 0),
         defaultPrefixes: [],
       })) as unknown as LoadProvider[];
-      const nextPkgs = (pkgRes.packages || []).map((p) => ({
-        id: p.id,
-        providerId: p.networkId,
-        providerName: p.network?.name || '',
-        name: p.name,
-        code: p.code,
-        packageType: p.packageType || 'HYBRID',
-        faceValue: Number(p.faceValue || 0),
-        defaultCost: Number(p.defaultCost || 0),
-        defaultSellingPrice: Number(p.defaultSalePrice || 0),
-        validityDays: p.validityDays ?? undefined,
-        status: p.status,
-      })) as unknown as LoadPackage[];
+      const nextPkgs = (pkgRes.packages || []).map((p) => {
+        const availQty = Number(p.availableQuantity ?? 0);
+        const defaultCost = Number(p.defaultCost || 0);
+        return {
+          id: p.id,
+          providerId: p.networkId,
+          providerName: p.network?.name || '',
+          name: p.name,
+          packageName: p.name,
+          code: p.code,
+          packageCode: p.code,
+          packageType: p.packageType || 'HYBRID',
+          faceValue: Number(p.faceValue || 0),
+          defaultCost,
+          purchaseCost: defaultCost,
+          defaultSellingPrice: Number(p.defaultSalePrice || 0),
+          validityDays: p.validityDays ?? undefined,
+          tracksQuantity: true,
+          availableQuantity: availQty,
+          reconciliation: p.reconciliation || {
+            openingQty: 0,
+            purchasedQty: 0,
+            soldQty: 0,
+            returnedQty: 0,
+            adjustmentQty: 0,
+            movementCount: 0,
+            lastMovementAt: null,
+            actualAvailableQty: availQty,
+          },
+          status: p.status,
+        };
+      }) as unknown as LoadPackage[];
       const nextVendors = (vendRes.vendors || []).map((v) => ({
         id: v.id,
         vendorCode: v.code,
+        vendorName: v.name,
         name: v.name,
         phone: v.phone || '',
         email: v.email || undefined,
@@ -219,29 +311,37 @@ export const ManagementEasyLoadScreen: React.FC = () => {
         payableBalance: Number(v.payableBalance || 0),
         status: v.status || 'ACTIVE',
       })) as unknown as LoadVendor[];
-      const nextPurch = (purRes.purchases || []).map((p) => ({
-        id: p.id,
-        purchaseNo: p.purchaseNo || p.id,
-        branchId: p.branchId,
-        branchName: p.branchId,
-        vendorId: p.vendorId,
-        vendorName: p.vendor?.name || '',
-        providerId: p.networkId,
-        providerName: p.network?.name || '',
-        loadAccountId: p.walletAccountId,
-        loadAccountName: p.walletAccountId,
-        faceValue: Number(p.faceValue || 0),
-        purchaseCost: Number(p.purchaseCost || 0),
-        unitCostFactor: Number(p.faceValue || 0) > 0 ? Number(p.purchaseCost || 0) / Number(p.faceValue || 1) : 1,
-        paidAmount: Number(p.paidAmount || 0),
-        creditPayable: Number(p.creditPayable || 0),
-        paymentStatus: p.paymentStatus || 'PAID',
-        reference: p.reference || undefined,
-        actorUserId: p.actorUserId || '',
-        actorUserName: p.actorUserId || '',
-        timestamp: p.createdAt,
-        createdAt: p.createdAt,
-      })) as LoadPurchaseRecord[];
+      const nextPurch = (purRes.purchases || []).map((p) => {
+        const isPkg = Boolean(p.packageId) || p.purchaseType === 'PACKAGE';
+        return {
+          id: p.id,
+          purchaseNo: p.purchaseNo || p.id,
+          purchaseType: isPkg ? 'PACKAGE' : 'LOAD',
+          packageId: p.packageId || undefined,
+          packageName: p.package?.name || undefined,
+          packageQuantity: p.packageQuantity ?? undefined,
+          branchId: p.branchId,
+          branchName: p.branchName || branchNameFor(p.branchId),
+          vendorId: p.vendorId,
+          vendorName: p.vendor?.name || '',
+          providerId: p.networkId,
+          providerName: p.network?.name || '',
+          loadAccountId: p.walletAccountId || '',
+          loadAccountName: p.walletAccountName || '',
+          paymentAccountName: p.paymentAccountName || undefined,
+          faceValue: Number(p.faceValue || 0),
+          purchaseCost: Number(p.purchaseCost || 0),
+          unitCostFactor: Number(p.faceValue || 0) > 0 ? Number(p.purchaseCost || 0) / Number(p.faceValue || 1) : 1,
+          paidAmount: Number(p.paidAmount || 0),
+          creditPayable: Number(p.creditPayable || 0),
+          paymentStatus: p.paymentStatus || 'PAID',
+          reference: p.reference || undefined,
+          actorUserId: p.actorUserId || '',
+          actorUserName: p.actorUserName || p.actorUserId || '',
+          timestamp: p.createdAt,
+          createdAt: p.createdAt,
+        };
+      }) as LoadPurchaseRecord[];
       const allAccs = (accRes.accounts || []).map((a) => mapApiPaymentAccount(a));
       const nextAccs = allAccs
         .filter((a) => a.type === 'LOAD_WALLET')
@@ -267,36 +367,41 @@ export const ManagementEasyLoadScreen: React.FC = () => {
       setPurchases(nextPurch);
       setPayAccounts(nextPayAccs);
 
-      if (!purVendorId && nextVendors[0]) setPurVendorId(nextVendors[0].id);
-      if (!payVendorId && nextVendors[0]) setPayVendorId(nextVendors[0].id);
-      if (!retVendorId && nextVendors[0]) setRetVendorId(nextVendors[0].id);
-      if (!selectedVendorId && nextVendors[0]) setSelectedVendorId(nextVendors[0].id);
-      if (!purProviderId && nextProvs[0]) setPurProviderId(nextProvs[0].id);
-      if (!pkgProviderId && nextProvs[0]) setPkgProviderId(nextProvs[0].id);
-      if (!retProviderId && nextProvs[0]) setRetProviderId(nextProvs[0].id);
-      if (!openingProviderId && nextProvs[0]) setOpeningProviderId(nextProvs[0].id);
-      if (!purPayAccId && nextPayAccs[0]) setPurPayAccId(nextPayAccs[0].id);
-      if (!payVendorAccId && nextPayAccs[0]) setPayVendorAccId(nextPayAccs[0].id);
+      if (nextVendors[0]) {
+        const defaultVendorId = nextVendors[0].id;
+        setPurVendorId((prev) => (prev && nextVendors.some((v) => v.id === prev) ? prev : defaultVendorId));
+        setPayVendorId((prev) => (prev && nextVendors.some((v) => v.id === prev) ? prev : defaultVendorId));
+        setRetVendorId((prev) => (prev && nextVendors.some((v) => v.id === prev) ? prev : defaultVendorId));
+        setSelectedVendorId((prev) => (prev && nextVendors.some((v) => v.id === prev) ? prev : defaultVendorId));
+      } else {
+        setPurVendorId('');
+        setPayVendorId('');
+        setRetVendorId('');
+        setSelectedVendorId('');
+      }
+      if (nextProvs[0]) {
+        const defaultProvId = nextProvs[0].id;
+        setPurProviderId((prev) => (prev && nextProvs.some((p) => p.id === prev) ? prev : defaultProvId));
+        setPkgProviderId((prev) => (prev && nextProvs.some((p) => p.id === prev) ? prev : defaultProvId));
+        setRetProviderId((prev) => (prev && nextProvs.some((p) => p.id === prev) ? prev : defaultProvId));
+        setOpeningProviderId((prev) => (prev && nextProvs.some((p) => p.id === prev) ? prev : defaultProvId));
+      }
+      if (nextPayAccs[0]) {
+        const defaultPayAccId = nextPayAccs[0].id;
+        setPurPayAccId((prev) => (prev && nextPayAccs.some((a) => a.id === prev) ? prev : defaultPayAccId));
+        setPayVendorAccId((prev) => (prev && nextPayAccs.some((a) => a.id === prev) ? prev : defaultPayAccId));
+      }
+      if (nextAccs[0]) {
+        const defaultLoadAccId = nextAccs[0].id;
+        setRetLoadAccountId((prev) => (prev && nextAccs.some((a) => a.id === prev) ? prev : defaultLoadAccId));
+      } else {
+        setRetLoadAccountId('');
+      }
     });
     return () => {
       active = false;
     };
-  }, [
-    session?.token,
-    refreshNonce,
-    branchFilter,
-    actionBranchId,
-    purVendorId,
-    payVendorId,
-    retVendorId,
-    selectedVendorId,
-    purProviderId,
-    pkgProviderId,
-    retProviderId,
-    openingProviderId,
-    purPayAccId,
-    payVendorAccId,
-  ]);
+  }, [session?.token, refreshNonce, branchFilter, actionBranchId]);
 
   const branchNameFor = (bId: string) =>
     branches.find((b) => b.id === bId)?.name || bId || '-';
@@ -340,22 +445,64 @@ export const ManagementEasyLoadScreen: React.FC = () => {
     [vendors, selectedVendorId]
   );
 
+  // Fetch live PostgreSQL ledger whenever selected vendor or branch changes
+  useEffect(() => {
+    if (!session?.token || !selectedVendor?.id) {
+      setVendorLedgerEntries([]);
+      setVendorLedgerSummary(null);
+      setVendorLedgerError(null);
+      setIsLoadingVendorLedger(false);
+      return;
+    }
+    let active = true;
+    setIsLoadingVendorLedger(true);
+    setVendorLedgerError(null);
+    const scope = branchFilter && branchFilter !== 'ALL' ? branchFilter : undefined;
+    moneyServicesApiService
+      .getEasyLoadVendorLedger(selectedVendor.id, scope)
+      .then((res) => {
+        if (!active) return;
+        setVendorLedgerEntries(res.entries || []);
+        setVendorLedgerSummary({
+          openingBalance: Number((res.summary as any)?.openingBalance ?? (selectedVendor as any).openingBalance ?? 0),
+          totalPurchases: Number(res.summary?.totalPurchases ?? 0),
+          totalPayments: Number(res.summary?.totalPayments ?? 0),
+          totalReturns: Number((res.summary as any)?.totalReturns ?? 0),
+          closingPayable: Number(res.summary?.closingPayable ?? 0),
+        });
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        setVendorLedgerEntries([]);
+        setVendorLedgerSummary(null);
+        setVendorLedgerError(err instanceof Error ? err.message : 'Failed to load vendor ledger.');
+      })
+      .finally(() => {
+        if (active) setIsLoadingVendorLedger(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [session?.token, selectedVendor?.id, branchFilter, refreshNonce, ledgerRefreshNonce]);
+
+  const handleViewVendorLedger = (vendorId: string) => {
+    setSelectedVendorId(vendorId);
+    setLedgerRefreshNonce((n) => n + 1);
+    requestAnimationFrame(() => {
+      vendorLedgerSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
+
   const selectedVendorSummary = useMemo(() => {
     if (!selectedVendor) return null;
-    const entries = vendorLedgerEntries.filter((e) => e.vendorId === selectedVendor.id);
-    const creditPurchasesCost = entries
-      .filter((e) => (e.entryType as string).includes('PURCHASE'))
-      .reduce((s, e) => s + Number((e as any).creditAmount || (e as any).debitAmount || (e as any).amount || 0), 0);
-    const vendorPayments = entries
-      .filter((e) => (e.entryType as string).includes('PAYMENT'))
-      .reduce((s, e) => s + Number((e as any).debitAmount || (e as any).creditAmount || (e as any).amount || 0), 0);
-    const vendorReturnsCredits = entries
-      .filter((e) => (e.entryType as string).includes('RETURN'))
-      .reduce((s, e) => s + Number((e as any).debitAmount || (e as any).creditAmount || (e as any).amount || 0), 0);
-    const openingPayable = Number((selectedVendor as any).openingBalance || 0);
-    const closingBalance = Number(
-      (selectedVendor as any).payableBalance ?? openingPayable + creditPurchasesCost - vendorPayments - vendorReturnsCredits
-    );
+    const entries = vendorLedgerEntries;
+    const openingPayable =
+      vendorLedgerSummary?.openingBalance ?? Number((selectedVendor as any).openingBalance || 0);
+    const creditPurchasesCost = vendorLedgerSummary?.totalPurchases ?? 0;
+    const vendorPayments = vendorLedgerSummary?.totalPayments ?? 0;
+    const vendorReturnsCredits = vendorLedgerSummary?.totalReturns ?? 0;
+    const closingBalance =
+      vendorLedgerSummary?.closingPayable ?? Number((selectedVendor as any).payableBalance || 0);
     return {
       vendorId: selectedVendor.id,
       openingPayable,
@@ -366,7 +513,7 @@ export const ManagementEasyLoadScreen: React.FC = () => {
       closingBalance,
       entries,
     };
-  }, [selectedVendor, vendorLedgerEntries]);
+  }, [selectedVendor, vendorLedgerEntries, vendorLedgerSummary]);
 
   const providerFilteredPackages = useMemo(
     () => packages.filter((p) => p.status === 'ACTIVE' && (!purProviderId || p.providerId === purProviderId)),
@@ -401,7 +548,7 @@ export const ManagementEasyLoadScreen: React.FC = () => {
     }
   };
 
-  const handleInitializeOpeningLoad = (e: React.FormEvent) => {
+  const handleInitializeOpeningLoad = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canManage) {
       toast.error('Only Super Admin or Admin can initialize load balances.');
@@ -415,95 +562,183 @@ export const ManagementEasyLoadScreen: React.FC = () => {
       toast.error('Select a provider first.');
       return;
     }
+    const prov = providers.find((p) => p.id === openingProviderId);
     const face = Math.max(0, Number(openingLoadAmount) || 0);
-    const cost = openingCostAmount.trim() ? Math.max(0, Number(openingCostAmount) || 0) : face;
-    const res = loadAccountMockService.ensureBranchLoadWallet(openingProviderId, actionBranchId, [], {
-      openingLoadBalance: face,
-      openingCostValue: cost,
-      openingDate: openingDate || todayIsoDate(),
-      status: openingStatus,
-      actorUserId: session?.user.id,
-      actorUserName: session?.user.fullName,
-      actorRole: session?.user.role,
-    });
-    if (!res.success) {
-      toast.error(res.error || 'Unable to setup branch load account.');
+    const existing = loadAccounts.find(
+      (a) => a.providerId === openingProviderId && a.branchId === actionBranchId
+    );
+    if (existing) {
+      toast.error(`A load wallet already exists for ${prov?.name || 'this provider'} in this branch.`);
       return;
     }
-    toast.success(
-      `Branch Load Account initialized (${res.loadAccount?.providerName}: Rs ${face.toLocaleString()}).`
-    );
-    setOpeningLoadAmount('');
-    setOpeningCostAmount('');
-    setProviderFormMode('NONE');
+    try {
+      await accountApiService.createAccount({
+        name: `${prov?.name || 'Easy Load'} Load Wallet`,
+        type: 'LOAD_WALLET',
+        provider: prov?.name || 'Easy Load',
+        accountNumber: `LW-${(prov?.providerCode || 'EL').toUpperCase()}-${Date.now().toString().slice(-5)}`,
+        branchId: actionBranchId,
+        openingBalance: face,
+        status: openingStatus,
+        notes: openingDate ? `Opening Date: ${openingDate}` : undefined,
+      });
+      toast.success(`Branch Load Account created (${prov?.name || 'Provider'}: Rs ${face.toLocaleString()}).`);
+      setOpeningLoadAmount('');
+      setOpeningCostAmount('');
+      setProviderFormMode('NONE');
+      reloadFromApi();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Unable to setup branch load account.');
+    }
   };
 
   const handleRecordPurchase = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingPurchase) return;
+    setPurchaseError(null);
+
     if (!canManage) {
-      toast.error('Sales users cannot record load or package purchases.');
+      const msg = 'Sales users cannot record load or package purchases.';
+      setPurchaseError(msg);
+      toast.error(msg);
       return;
     }
     if (!actionBranchId || actionBranchId === 'ALL') {
-      toast.error('Select a concrete branch before recording a purchase.');
+      const msg = 'Select a concrete branch before recording a purchase.';
+      setPurchaseError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (!purProviderId) {
+      setPurchaseError('Please select a network provider.');
+      return;
+    }
+    if (!purVendorId) {
+      setPurchaseError('Please select an active Easy Load vendor.');
       return;
     }
 
-    const wallet = loadAccounts[0];
-    if (!wallet) {
-      toast.error('No Easy Load Wallet account found in this branch. Create a LOAD_WALLET account first.');
-      return;
-    }
+    if (purchaseMode === 'LOAD') {
+      const wallet = loadAccounts[0];
+      if (!wallet) {
+        const msg = 'No Easy Load Wallet account found in this branch. Create a LOAD_WALLET account first.';
+        setPurchaseError(msg);
+        toast.error(msg);
+        return;
+      }
+      const faceVal = Number(purFaceValue);
+      const costVal = Number(purCost);
+      if (!Number.isFinite(faceVal) || faceVal <= 0) {
+        setPurchaseError('Enter a valid Face Value Added greater than zero.');
+        return;
+      }
+      if (!Number.isFinite(costVal) || costVal <= 0) {
+        setPurchaseError('Enter a valid Actual Purchase Cost greater than zero.');
+        return;
+      }
+      const paidVal = purPaid.trim() === '' ? costVal : Number(purPaid);
+      if (!Number.isFinite(paidVal) || paidVal < 0 || paidVal > costVal) {
+        setPurchaseError('Paid amount must be between Rs 0 and the Actual Purchase Cost.');
+        return;
+      }
+      if (paidVal > 0 && !purPayAccId) {
+        setPurchaseError('Select a payment source account for upfront payment.');
+        return;
+      }
 
-    try {
-      if (purchaseMode === 'LOAD') {
-        const costVal = Number(purCost) || 0;
-        const paidVal = purPaid.trim() === '' ? costVal : Number(purPaid) || 0;
+      if (!purchaseIdemKeyRef.current) {
+        purchaseIdemKeyRef.current = `elp-load-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+      }
+      setIsSubmittingPurchase(true);
+      try {
         const res = await moneyServicesApiService.postEasyLoadPurchase({
           branchId: actionBranchId,
           vendorId: purVendorId,
           networkId: purProviderId,
           walletAccountId: wallet.id,
-          faceValue: Number(purFaceValue) || 0,
+          faceValue: faceVal,
           purchaseCost: costVal,
           paidAmount: paidVal,
           paymentAccountId: paidVal > 0 ? purPayAccId : undefined,
           reference: purRef.trim() || undefined,
+          idempotencyKey: purchaseIdemKeyRef.current,
         });
         toast.success(`Load Purchase ${res.purchase?.purchaseNo} saved to database!`);
+        purchaseIdemKeyRef.current = '';
         setPurFaceValue('');
         setPurCost('');
         setPurPaid('');
         setPurRef('');
         reloadFromApi();
-        return;
+        setLedgerRefreshNonce((n) => n + 1);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Failed to record load purchase.';
+        setPurchaseError(msg);
+        toast.error(msg);
+      } finally {
+        setIsSubmittingPurchase(false);
       }
+      return;
+    }
 
-      const qty = Math.floor(Number(purPkgQty) || 0);
-      const unitCost = Number(purPkgUnitCost) || 0;
-      const totalCost = Math.round(qty * unitCost * 100) / 100;
-      const paidVal = purPaid.trim() === '' ? totalCost : Number(purPaid) || 0;
+    // PACKAGE INVENTORY PURCHASE (never touches monetary LOAD_WALLET)
+    if (!purPkgId) {
+      setPurchaseError('Please select an active telecom package.');
+      return;
+    }
+    const qtyNum = Number(purPkgQty);
+    if (!Number.isInteger(qtyNum) || qtyNum <= 0) {
+      setPurchaseError('Package quantity must be a positive whole number (e.g. 10).');
+      return;
+    }
+    const unitCost = Number(purPkgUnitCost);
+    if (!Number.isFinite(unitCost) || unitCost <= 0) {
+      setPurchaseError('Cost / Unit must be greater than zero.');
+      return;
+    }
+    const totalCost = Math.round(qtyNum * unitCost * 100) / 100;
+    const paidVal = purPaid.trim() === '' ? 0 : Number(purPaid);
+    if (!Number.isFinite(paidVal) || paidVal < 0 || paidVal > totalCost) {
+      setPurchaseError(`Paid amount must be between Rs 0 and Total Cost (Rs ${totalCost.toLocaleString()}).`);
+      return;
+    }
+    if (paidVal > 0 && !purPayAccId) {
+      setPurchaseError('Select a payment source account for upfront payment.');
+      return;
+    }
+
+    if (!purchaseIdemKeyRef.current) {
+      purchaseIdemKeyRef.current = `elp-pkg-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    }
+    setIsSubmittingPurchase(true);
+    try {
       const res = await moneyServicesApiService.postEasyLoadPurchase({
         branchId: actionBranchId,
         vendorId: purVendorId,
         networkId: purProviderId,
-        walletAccountId: wallet.id,
-        packageId: purPkgId || undefined,
-        packageQuantity: qty,
-        faceValue: totalCost,
+        packageId: purPkgId,
+        packageQuantity: qtyNum,
+        unitCost,
         purchaseCost: totalCost,
         paidAmount: paidVal,
         paymentAccountId: paidVal > 0 ? purPayAccId : undefined,
         reference: purRef.trim() || undefined,
+        idempotencyKey: purchaseIdemKeyRef.current,
       });
-      toast.success(`Package Purchase ${res.purchase?.purchaseNo} (+${qty} units) saved to database!`);
+      toast.success(`Package Purchase ${res.purchase?.purchaseNo} (+${qtyNum} units) saved to database!`);
+      purchaseIdemKeyRef.current = '';
       setPurPkgQty('');
       setPurPkgUnitCost('');
       setPurPaid('');
       setPurRef('');
       reloadFromApi();
+      setLedgerRefreshNonce((n) => n + 1);
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : 'Failed to record purchase.');
+      const msg = err instanceof Error ? err.message : 'Failed to record package purchase.';
+      setPurchaseError(msg);
+      toast.error(msg);
+    } finally {
+      setIsSubmittingPurchase(false);
     }
   };
 
@@ -555,7 +790,12 @@ export const ManagementEasyLoadScreen: React.FC = () => {
         openingBalance: Math.max(0, Number(newVendorOpenBal) || 0),
       });
       toast.success(`Vendor "${res.vendor?.name || newVendorName}" saved to database.`);
-      if (res.vendor?.id) setSelectedVendorId(res.vendor.id);
+      if (res.vendor?.id) {
+        setSelectedVendorId(res.vendor.id);
+        setPurVendorId(res.vendor.id);
+        setPayVendorId(res.vendor.id);
+        setRetVendorId(res.vendor.id);
+      }
       setNewVendorName('');
       setNewVendorPhone('');
       setNewVendorAddress('');
@@ -601,75 +841,107 @@ export const ManagementEasyLoadScreen: React.FC = () => {
 
   const handleVendorReturn = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isPostingReturn) return;
     if (!actionBranchId || actionBranchId === 'ALL') {
       toast.error('Select a concrete branch before recording a vendor return.');
       return;
     }
-    const amt = Number(retFaceValue) || 0;
-    if (amt <= 0) {
-      toast.error('Enter a valid return amount.');
+    if (!retLoadAccountId) {
+      toast.error('Select a Load Wallet account to deduct the returned load from.');
       return;
     }
+    const faceVal = Number(retFaceValue) || 0;
+    if (faceVal <= 0) {
+      toast.error('Enter a valid returned load face value.');
+      return;
+    }
+    const creditVal = retCreditAmount.trim() !== '' ? Number(retCreditAmount) || 0 : faceVal;
+    if (creditVal <= 0) {
+      toast.error('Enter a valid vendor credit amount.');
+      return;
+    }
+    if (!retIdemKeyRef.current) {
+      retIdemKeyRef.current = `elvr-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    }
+    setIsPostingReturn(true);
     try {
       await moneyServicesApiService.postEasyLoadVendorReturn(retVendorId, {
         branchId: actionBranchId,
-        amount: amt,
+        walletAccountId: retLoadAccountId,
+        networkId: retProviderId || undefined,
+        faceValue: faceVal,
+        creditAmount: creditVal,
+        amount: creditVal,
         reason: retReason.trim() || 'Vendor load return',
+        idempotencyKey: retIdemKeyRef.current,
       });
-      toast.success(`Returned Rs ${amt.toLocaleString()} to vendor (saved to database).`);
+      toast.success(
+        `Returned Rs ${faceVal.toLocaleString()} load (vendor credit Rs ${creditVal.toLocaleString()}).`
+      );
+      retIdemKeyRef.current = '';
       setRetFaceValue('');
+      setRetCreditAmount('');
       setRetReason('');
       setSelectedVendorId(retVendorId);
       setVendorActionMode('NONE');
       reloadFromApi();
+      setLedgerRefreshNonce((n) => n + 1);
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : 'Vendor return failed.');
+    } finally {
+      setIsPostingReturn(false);
     }
   };
 
-  const formatLedgerEntryType = (entryType: LoadVendorLedgerEntry['entryType']) => {
+  const formatLedgerEntryType = (entryType: string) => {
     switch (entryType) {
       case 'OPENING_BALANCE':
         return 'Opening Balance';
+      case 'PURCHASE':
       case 'CREDIT_LOAD_PURCHASE':
         return 'Purchase';
+      case 'PAYMENT':
       case 'VENDOR_PAYMENT':
         return 'Vendor Payment';
+      case 'RETURN':
       case 'VENDOR_RETURN':
         return 'Return / Credit';
       case 'APPROVED_ADJUSTMENT':
         return 'Adjustment';
       default:
-        return 'Transaction';
+        return entryType || 'Transaction';
     }
   };
 
-  const handleExecuteReversalDecision = () => {
-    if (!reviewModalTxn || !session?.user) return;
-    if (reviewAction === 'APPROVE') {
-      const res = easyLoadMockService.approveReversal(
-        reviewModalTxn.id,
-        { id: session.user.id, fullName: session.user.fullName, role: session.user.role },
-        resolutionNotes.trim() || undefined
-      );
-      if (!res.success) {
-        toast.error(res.error || 'Failed to approve reversal.');
-        return;
-      }
-      toast.success(`Reversed ${reviewModalTxn.transactionNo}`);
-    } else {
-      const res = easyLoadMockService.rejectReversal(
-        reviewModalTxn.id,
-        resolutionNotes.trim() || 'Rejected by supervisor'
-      );
-      if (!res.success) {
-        toast.error(res.error || 'Failed to reject reversal.');
-        return;
-      }
-      toast.success(`Rejected reversal for ${reviewModalTxn.transactionNo}`);
+  const handleExecuteReversalDecision = async () => {
+    if (!reviewModalTxn || !session?.user || isProcessingDecision) return;
+    const requestId = reviewModalTxn.reversalRequestId;
+    if (!requestId) {
+      toast.error('Reversal request record ID not found. Please refresh and try again.');
+      return;
     }
-    setReviewModalTxn(null);
-    setResolutionNotes('');
+
+    setIsProcessingDecision(true);
+    try {
+      if (reviewAction === 'APPROVE') {
+        await moneyServicesApiService.approveEasyLoadReversalRequest(requestId, {
+          resolutionNotes: resolutionNotes.trim() || undefined,
+        });
+        toast.success(`Reversed ${reviewModalTxn.transactionNo}`);
+      } else {
+        await moneyServicesApiService.rejectEasyLoadReversalRequest(requestId, {
+          resolutionNotes: resolutionNotes.trim() || 'Rejected by supervisor',
+        });
+        toast.success(`Rejected reversal for ${reviewModalTxn.transactionNo}`);
+      }
+      setReviewModalTxn(null);
+      setResolutionNotes('');
+      reloadFromApi();
+    } catch (err: any) {
+      toast.error(err?.message || `Failed to ${reviewAction === 'APPROVE' ? 'approve' : 'reject'} reversal.`);
+    } finally {
+      setIsProcessingDecision(false);
+    }
   };
 
   const tabs: Array<{ id: ManagementEasyLoadTab; label: string }> = [
@@ -689,8 +961,53 @@ export const ManagementEasyLoadScreen: React.FC = () => {
     Math.round((Math.floor(Number(purPkgQty) || 0) * (Number(purPkgUnitCost) || 0)) * 100) / 100;
   const pkgPayablePreview = Math.max(
     0,
-    pkgTotalCostPreview - (purPaid.trim() === '' ? pkgTotalCostPreview : Number(purPaid) || 0)
+    pkgTotalCostPreview - (purPaid.trim() === '' ? 0 : Math.min(pkgTotalCostPreview, Math.max(0, Number(purPaid) || 0)))
   );
+
+  const computeProviderPackageSummary = (providerId: string) => {
+    const provPkgs = packages.filter((pkg) => pkg.providerId === providerId);
+    const active = provPkgs.filter((pkg) => pkg.status === 'ACTIVE');
+    const items = provPkgs.map((pkg: any) => ({
+      id: pkg.id,
+      packageId: pkg.id,
+      packageName: pkg.name || pkg.packageName,
+      defaultSellingPrice: Number(pkg.defaultSellingPrice ?? pkg.defaultSalePrice ?? 0),
+      tracksQuantity: pkg.stockMode === 'UNIT_STOCK' || Boolean(pkg.tracksQuantity),
+      availableQuantity: Number(pkg.availableQuantity ?? pkg.stockQty ?? 0),
+      status: pkg.status || 'ACTIVE',
+    }));
+    const totalAvailableUnits = items
+      .filter((i) => i.tracksQuantity)
+      .reduce((s, i) => s + i.availableQuantity, 0);
+    return {
+      packages: items,
+      activeCount: active.length,
+      totalAvailableUnits,
+    };
+  };
+
+  const computeProviderVendorPayable = (providerId: string) => {
+    const relatedVendorIds = new Set(
+      purchases.filter((pur) => pur.providerId === providerId).map((pur) => pur.vendorId)
+    );
+    const matchedVendors = vendors
+      .filter((v) => relatedVendorIds.has(v.id))
+      .map((v: any) => {
+        const pay = Math.round(Math.max(0, Number(v.payableBalance ?? v.currentPayable ?? 0)) * 100) / 100;
+        return {
+          vendorId: v.id,
+          vendorName: v.vendorName || v.name || v.id,
+          payable: pay,
+          attributablePayable: pay,
+        };
+      });
+    const totalPayable = matchedVendors.reduce((s, v) => s + v.payable, 0);
+    return {
+      vendors: matchedVendors,
+      totalPayable: Math.round(totalPayable * 100) / 100,
+      vendorCount: relatedVendorIds.size,
+    };
+  };
 
   const selectedProviderDetail = selectedProviderDetailId
     ? providers.find((p) => p.id === selectedProviderDetailId) || null
@@ -699,14 +1016,8 @@ export const ManagementEasyLoadScreen: React.FC = () => {
   if (selectedProviderDetail) {
     const provAccounts = loadAccounts.filter((a) => a.providerId === selectedProviderDetail.id);
     const easyLoadBalance = provAccounts.reduce((s, a) => s + a.currentBalance, 0);
-    const pkgSummary = loadPackageMockService.getProviderPackageSummary(
-      selectedProviderDetail.id,
-      branchFilter
-    );
-    const vendorPayableSummary = loadVendorLedgerMockService.getProviderRelatedVendorPayable(
-      selectedProviderDetail.id,
-      branchFilter
-    );
+    const pkgSummary = computeProviderPackageSummary(selectedProviderDetail.id);
+    const vendorPayableSummary = computeProviderVendorPayable(selectedProviderDetail.id);
     const recentPurchases = purchases
       .filter((p) => p.providerId === selectedProviderDetail.id)
       .slice(0, 5);
@@ -1160,15 +1471,11 @@ export const ManagementEasyLoadScreen: React.FC = () => {
               {providers.map((p) => {
                 const provAccounts = loadAccounts.filter((a) => a.providerId === p.id);
                 const easyLoadBalance = provAccounts.reduce((s, a) => s + a.currentBalance, 0);
-                const pkgSummary = loadPackageMockService.getProviderPackageSummary(
-                  p.id,
-                  branchFilter
-                );
+                const pkgSummary = computeProviderPackageSummary(p.id);
                 const activePkgs = pkgSummary.packages.filter((item) => item.status === 'ACTIVE');
                 const previewItems = activePkgs.slice(0, 3);
                 const extraPkgCount = Math.max(0, activePkgs.length - previewItems.length);
-                const vendorPayableSummary =
-                  loadVendorLedgerMockService.getProviderRelatedVendorPayable(p.id, branchFilter);
+                const vendorPayableSummary = computeProviderVendorPayable(p.id);
 
                 return (
                   <div
@@ -1305,18 +1612,27 @@ export const ManagementEasyLoadScreen: React.FC = () => {
         <div className="space-y-3.5">
           {canManage && (
             <form
+              noValidate
               onSubmit={handleRecordPurchase}
               className="p-4 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-3 text-xs"
             >
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
                   <Plus className="h-4 w-4 text-orange-600" />
-                  <span>Record Load Purchase / Top-Up ({actionBranchId || 'Select Branch'})</span>
+                  <span>
+                    {purchaseMode === 'PACKAGE'
+                      ? `Record Package Stock Purchase (${branchNameFor(actionBranchId) || 'Select Branch'})`
+                      : `Record Load Purchase / Top-Up (${branchNameFor(actionBranchId) || 'Select Branch'})`}
+                  </span>
                 </h3>
                 <div className="flex bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[11px]">
                   <button
                     type="button"
-                    onClick={() => setPurchaseMode('LOAD')}
+                    onClick={() => {
+                      purchaseIdemKeyRef.current = '';
+                      setPurchaseError(null);
+                      setPurchaseMode('LOAD');
+                    }}
                     className={cn(
                       'px-2.5 py-1 rounded-md font-semibold cursor-pointer',
                       purchaseMode === 'LOAD' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
@@ -1326,7 +1642,11 @@ export const ManagementEasyLoadScreen: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setPurchaseMode('PACKAGE')}
+                    onClick={() => {
+                      purchaseIdemKeyRef.current = '';
+                      setPurchaseError(null);
+                      setPurchaseMode('PACKAGE');
+                    }}
                     className={cn(
                       'px-2.5 py-1 rounded-md font-semibold cursor-pointer',
                       purchaseMode === 'PACKAGE' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
@@ -1336,6 +1656,13 @@ export const ManagementEasyLoadScreen: React.FC = () => {
                   </button>
                 </div>
               </div>
+
+              {purchaseError && (
+                <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-[11px] font-semibold flex items-start gap-2">
+                  <AlertCircle className="h-3.5 w-3.5 text-red-600 shrink-0 mt-0.5" />
+                  <span>{purchaseError}</span>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
@@ -1365,12 +1692,16 @@ export const ManagementEasyLoadScreen: React.FC = () => {
                     onChange={(e) => setPurVendorId(e.target.value)}
                     className="w-full h-9 px-2.5 rounded-xl border border-slate-300 bg-white"
                   >
-                    <option value="">-- Select Vendor --</option>
+                    <option value="">
+                      {vendors.filter((v) => v.status === 'ACTIVE').length === 0
+                        ? '-- No active vendors found --'
+                        : '-- Select Vendor --'}
+                    </option>
                     {vendors
                       .filter((v) => v.status === 'ACTIVE')
                       .map((v) => (
                         <option key={v.id} value={v.id}>
-                          {v.vendorName}
+                          {v.vendorName || (v as any).name}
                         </option>
                       ))}
                   </select>
@@ -1414,17 +1745,21 @@ export const ManagementEasyLoadScreen: React.FC = () => {
                       <select
                         value={purPkgId}
                         onChange={(e) => {
+                          purchaseIdemKeyRef.current = '';
+                          setPurchaseError(null);
                           setPurPkgId(e.target.value);
                           const match = packages.find((p) => p.id === e.target.value);
-                          if (match?.purchaseCost) setPurPkgUnitCost(String(match.purchaseCost));
+                          const defCost = (match as any)?.purchaseCost ?? (match as any)?.defaultCost;
+                          if (defCost && Number(defCost) > 0) {
+                            setPurPkgUnitCost(String(defCost));
+                          }
                         }}
-                        required
                         className="w-full h-9 px-2.5 rounded-xl border border-slate-300 bg-white"
                       >
                         <option value="">-- Select Package --</option>
                         {providerFilteredPackages.map((pkg) => (
                           <option key={pkg.id} value={pkg.id}>
-                            {pkg.packageName} (Sale Rs {pkg.defaultSellingPrice})
+                            {pkg.packageName || (pkg as any).name} (Sale Rs {pkg.defaultSellingPrice})
                           </option>
                         ))}
                       </select>
@@ -1434,10 +1769,14 @@ export const ManagementEasyLoadScreen: React.FC = () => {
                         <label className="font-semibold text-slate-700 block mb-1">Qty</label>
                         <input
                           type="number"
-                          required
                           min={1}
+                          step={1}
                           value={purPkgQty}
-                          onChange={(e) => setPurPkgQty(e.target.value)}
+                          onChange={(e) => {
+                            purchaseIdemKeyRef.current = '';
+                            setPurchaseError(null);
+                            setPurPkgQty(e.target.value);
+                          }}
                           placeholder="10"
                           className="w-full h-9 px-2.5 rounded-xl border border-slate-300"
                         />
@@ -1448,11 +1787,15 @@ export const ManagementEasyLoadScreen: React.FC = () => {
                         </label>
                         <input
                           type="number"
-                          required
-                          min={1}
+                          min={0.01}
+                          step="0.01"
                           value={purPkgUnitCost}
-                          onChange={(e) => setPurPkgUnitCost(e.target.value)}
-                          placeholder="950"
+                          onChange={(e) => {
+                            purchaseIdemKeyRef.current = '';
+                            setPurchaseError(null);
+                            setPurPkgUnitCost(e.target.value);
+                          }}
+                          placeholder="90"
                           className="w-full h-9 px-2.5 rounded-xl border border-slate-300"
                         />
                       </div>
@@ -1467,9 +1810,14 @@ export const ManagementEasyLoadScreen: React.FC = () => {
                   <input
                     type="number"
                     min={0}
+                    step="0.01"
                     value={purPaid}
-                    onChange={(e) => setPurPaid(e.target.value)}
-                    placeholder={purchaseMode === 'LOAD' ? purCost || '98000' : String(pkgTotalCostPreview)}
+                    onChange={(e) => {
+                      purchaseIdemKeyRef.current = '';
+                      setPurchaseError(null);
+                      setPurPaid(e.target.value);
+                    }}
+                    placeholder={purchaseMode === 'LOAD' ? purCost || '98000' : '0 (full credit)'}
                     className="w-full h-9 px-2.5 rounded-xl border border-slate-300"
                   />
                 </div>
@@ -1491,8 +1839,9 @@ export const ManagementEasyLoadScreen: React.FC = () => {
 
               <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 text-[11px] flex flex-wrap items-center justify-between gap-2">
                 <span className="text-slate-600">
-                  {purchaseMode === 'PACKAGE' ? `Total Cost: Rs ${pkgTotalCostPreview.toLocaleString()} · ` : ''}
-                  Purchase ≠ Operating Expense
+                  {purchaseMode === 'PACKAGE'
+                    ? `Total Cost: Rs ${pkgTotalCostPreview.toLocaleString()} · Adds units to Package Inventory (Easy Load wallet unchanged)`
+                    : 'Purchase ≠ Operating Expense'}
                 </span>
                 <span className="text-slate-700 tabular-nums">
                   Remaining Vendor Payable (from Cost):{' '}
@@ -1505,15 +1854,23 @@ export const ManagementEasyLoadScreen: React.FC = () => {
               <input
                 type="text"
                 value={purRef}
-                onChange={(e) => setPurRef(e.target.value)}
+                onChange={(e) => {
+                  purchaseIdemKeyRef.current = '';
+                  setPurRef(e.target.value);
+                }}
                 placeholder="Optional vendor invoice / transfer ref..."
                 className="w-full h-9 px-3 rounded-xl border border-slate-300"
               />
               <button
                 type="submit"
-                className="w-full h-10 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold cursor-pointer"
+                disabled={isSubmittingPurchase}
+                className="w-full h-10 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold cursor-pointer disabled:opacity-50"
               >
-                {purchaseMode === 'LOAD' ? 'Post Load Refill Purchase' : 'Post Package Purchase'}
+                {isSubmittingPurchase
+                  ? 'Posting...'
+                  : purchaseMode === 'LOAD'
+                  ? 'Post Load Refill Purchase'
+                  : 'Post Package Purchase'}
               </button>
             </form>
           )}
@@ -1681,11 +2038,15 @@ export const ManagementEasyLoadScreen: React.FC = () => {
           ) : (
             <div className="space-y-2">
               {packages.map((pkg) => {
-                const availQty = loadPackageMockService.getAvailableQuantity(pkg.id, branchFilter);
-                const recon = loadPackageMockService.getPackageStockReconciliation(
-                  pkg.id,
-                  branchFilter
-                );
+                const availQty = Number((pkg as any).availableQuantity ?? 0);
+                const recon = (pkg as any).reconciliation || {
+                  openingQty: 0,
+                  purchasedQty: 0,
+                  soldQty: 0,
+                  returnedQty: 0,
+                  adjustmentQty: 0,
+                  actualAvailableQty: availQty,
+                };
                 return (
                   <div
                     key={pkg.id}
@@ -1843,7 +2204,7 @@ export const ManagementEasyLoadScreen: React.FC = () => {
                           {new Date(t.postedAt || t.createdAt).toLocaleString()} · {t.collectionAccountName}
                         </p>
                         <p className="text-[10px] text-slate-400">
-                          {t.userName} · {t.branchName} · Ref: {t.officialReference}
+                          {t.userName} · {t.branchName} · Ref: {t.officialReference || 'Not provided'}
                         </p>
                       </div>
 
@@ -2024,10 +2385,8 @@ export const ManagementEasyLoadScreen: React.FC = () => {
                 >
                   {vendors.map((v) => (
                     <option key={v.id} value={v.id}>
-                      {v.vendorName} (Bal: Rs{' '}
-                      {loadVendorLedgerMockService
-                        .getVendorBalance(v.id, branchFilter)
-                        .toLocaleString()}
+                      {v.vendorName || (v as any).name} (Bal: Rs{' '}
+                      {Number((v as any).payableBalance || 0).toLocaleString()}
                       )
                     </option>
                   ))}
@@ -2084,21 +2443,27 @@ export const ManagementEasyLoadScreen: React.FC = () => {
               <h4 className="font-semibold text-slate-900">
                 Vendor Load Return (Reduces Load Balance &amp; Vendor Payable)
               </h4>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
                 <select
                   value={retVendorId}
-                  onChange={(e) => setRetVendorId(e.target.value)}
+                  onChange={(e) => {
+                    retIdemKeyRef.current = '';
+                    setRetVendorId(e.target.value);
+                  }}
                   className="h-9 px-2 rounded-xl border border-slate-300 bg-white"
                 >
                   {vendors.map((v) => (
                     <option key={v.id} value={v.id}>
-                      {v.vendorName}
+                      {v.vendorName || (v as any).name}
                     </option>
                   ))}
                 </select>
                 <select
                   value={retProviderId}
-                  onChange={(e) => setRetProviderId(e.target.value)}
+                  onChange={(e) => {
+                    retIdemKeyRef.current = '';
+                    setRetProviderId(e.target.value);
+                  }}
                   className="h-9 px-2 rounded-xl border border-slate-300 bg-white"
                 >
                   {providers.map((p) => (
@@ -2107,30 +2472,73 @@ export const ManagementEasyLoadScreen: React.FC = () => {
                     </option>
                   ))}
                 </select>
+                <select
+                  value={retLoadAccountId}
+                  onChange={(e) => {
+                    retIdemKeyRef.current = '';
+                    setRetLoadAccountId(e.target.value);
+                  }}
+                  required
+                  className="h-9 px-2 rounded-xl border border-slate-300 bg-white"
+                >
+                  <option value="">
+                    {loadAccounts.length === 0 ? '-- No Load Wallet --' : '-- Load Wallet --'}
+                  </option>
+                  {loadAccounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name} (Avail: Rs {acc.currentBalance.toLocaleString()})
+                    </option>
+                  ))}
+                </select>
                 <input
                   type="number"
                   required
                   min={1}
+                  step="0.01"
                   value={retFaceValue}
-                  onChange={(e) => setRetFaceValue(e.target.value)}
+                  onChange={(e) => {
+                    retIdemKeyRef.current = '';
+                    setRetFaceValue(e.target.value);
+                  }}
                   placeholder="Returned Face Value (Rs)"
                   className="h-9 px-2.5 rounded-xl border border-slate-300"
                 />
               </div>
-              <div className="flex gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  type="number"
+                  min={1}
+                  step="0.01"
+                  value={retCreditAmount}
+                  onChange={(e) => {
+                    retIdemKeyRef.current = '';
+                    setRetCreditAmount(e.target.value);
+                  }}
+                  placeholder="Vendor Credit / Cost (optional)"
+                  className="h-9 px-2.5 rounded-xl border border-slate-300"
+                />
                 <input
                   type="text"
                   required
                   value={retReason}
-                  onChange={(e) => setRetReason(e.target.value)}
+                  onChange={(e) => {
+                    retIdemKeyRef.current = '';
+                    setRetReason(e.target.value);
+                  }}
                   placeholder="Return Reason"
-                  className="flex-1 h-9 px-2.5 rounded-xl border border-slate-300"
+                  className="h-9 px-2.5 rounded-xl border border-slate-300 sm:col-span-2"
                 />
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] text-slate-500">
+                  Leave Vendor Credit blank to match face value, or enter actual discounted purchase cost. Cash/Bank/JazzCash wallets are unchanged.
+                </span>
                 <button
                   type="submit"
-                  className="px-4 h-9 rounded-xl bg-orange-500 text-white font-semibold cursor-pointer"
+                  disabled={isPostingReturn || loadAccounts.length === 0}
+                  className="px-4 h-9 rounded-xl bg-orange-500 text-white font-semibold cursor-pointer shrink-0 disabled:opacity-50"
                 >
-                  Post Return
+                  {isPostingReturn ? 'Posting...' : 'Post Return'}
                 </button>
               </div>
             </form>
@@ -2151,16 +2559,16 @@ export const ManagementEasyLoadScreen: React.FC = () => {
                   <button
                     key={v.id}
                     type="button"
-                    onClick={() => setSelectedVendorId(v.id)}
+                    onClick={() => handleViewVendorLedger(v.id)}
                     className={cn(
                       'w-full text-left p-3.5 rounded-xl bg-white border flex items-center justify-between text-xs cursor-pointer transition-all',
                       isSelected
-                        ? 'border-orange-500 ring-1 ring-orange-500/40'
+                        ? 'border-orange-500 bg-orange-50/30 ring-1 ring-orange-500/40'
                         : 'border-slate-200 hover:border-slate-300'
                     )}
                   >
                     <div>
-                      <span className="font-semibold text-slate-900 block">{v.vendorName}</span>
+                      <span className="font-semibold text-slate-900 block">{v.vendorName || (v as any).name}</span>
                       <span className="text-[10px] text-slate-400 font-mono">
                         {v.phone} · {v.branchId ? branchNameFor(v.branchId) : 'Multi-Branch'} · {v.status}
                       </span>
@@ -2176,8 +2584,13 @@ export const ManagementEasyLoadScreen: React.FC = () => {
                           ? `Payable Rs ${bal.toLocaleString()}`
                           : `Advance Rs ${Math.abs(bal).toLocaleString()}`}
                       </span>
-                      <span className="text-[10px] text-orange-600 font-semibold">
-                        View Ledger &rarr;
+                      <span
+                        className={cn(
+                          'text-[10px] font-semibold inline-flex items-center gap-1',
+                          isSelected ? 'text-orange-700' : 'text-orange-600'
+                        )}
+                      >
+                        {isSelected ? 'Viewing Ledger ✓' : 'View Ledger →'}
                       </span>
                     </div>
                   </button>
@@ -2188,12 +2601,15 @@ export const ManagementEasyLoadScreen: React.FC = () => {
 
           {/* Selected Vendor Detailed Ledger Statement */}
           {selectedVendor && selectedVendorSummary && (
-            <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-3">
+            <div
+              ref={vendorLedgerSectionRef}
+              className="p-4 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-3 scroll-mt-4"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
                 <div>
                   <h4 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
                     <FileText className="h-4 w-4 text-orange-600" />
-                    <span>{selectedVendor.vendorName} — Vendor Ledger</span>
+                    <span>{selectedVendor.vendorName || (selectedVendor as any).name} — Vendor Ledger</span>
                   </h4>
                   <p className="text-[10px] text-slate-500">
                     {branchFilter === 'ALL' ? 'All Branches' : branchNameFor(branchFilter)} ·{' '}
@@ -2245,52 +2661,75 @@ export const ManagementEasyLoadScreen: React.FC = () => {
                 </div>
               </div>
 
-              {selectedVendorSummary.entries.length === 0 ? (
+              {isLoadingVendorLedger ? (
+                <div className="py-6 text-center text-xs text-slate-500">
+                  Loading vendor ledger from database...
+                </div>
+              ) : vendorLedgerError ? (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs flex items-center justify-between gap-2">
+                  <span>{vendorLedgerError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setLedgerRefreshNonce((n) => n + 1)}
+                    className="px-2.5 py-1 rounded-lg bg-white border border-red-200 text-red-700 font-semibold text-[11px] cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : selectedVendorSummary.entries.length === 0 ? (
                 <div className="py-6 text-center text-xs text-slate-400">
                   <History className="h-6 w-6 text-slate-300 mx-auto mb-1" />
                   No ledger entries for this vendor yet.
                 </div>
               ) : (
                 <div className="divide-y divide-slate-100">
-                  {selectedVendorSummary.entries.map((entry) => (
-                    <div
-                      key={entry.id}
-                      className="py-2.5 flex items-start justify-between gap-2 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-semibold text-slate-900">
-                            {formatLedgerEntryType(entry.entryType)}
-                          </span>
-                          <span className="font-mono text-[10px] text-slate-500">
-                            {entry.reference}
+                  {selectedVendorSummary.entries.map((entry: any) => {
+                    const debitVal = Number(entry.debit || 0);
+                    const creditVal = Number(entry.credit || 0);
+                    const ts = entry.createdAt || entry.timestamp;
+                    const ref = entry.referenceNo || entry.reference || '—';
+                    return (
+                      <div
+                        key={entry.id}
+                        className="py-2.5 flex items-start justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-semibold text-slate-900">
+                              {formatLedgerEntryType(entry.entryType)}
+                            </span>
+                            <span className="font-mono text-[10px] text-slate-500">
+                              {ref}
+                            </span>
+                          </div>
+                          {entry.description && (
+                            <p className="text-[10.5px] text-slate-600 mt-0.5">
+                              {entry.description}
+                            </p>
+                          )}
+                          <p className="text-[10px] text-slate-400 mt-0.5">
+                            {ts ? new Date(ts).toLocaleString('en-PK') : '—'}
+                            {entry.actorUserName ? ` · ${entry.actorUserName}` : ''}
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0 font-mono">
+                          {debitVal > 0 && (
+                            <span className="block font-semibold text-rose-700">
+                              Payable +Rs {debitVal.toLocaleString()}
+                            </span>
+                          )}
+                          {creditVal > 0 && (
+                            <span className="block font-semibold text-emerald-700">
+                              Paid/Cr -Rs {creditVal.toLocaleString()}
+                            </span>
+                          )}
+                          <span className="text-[10px] text-slate-500 block">
+                            Bal: Rs {Number(entry.runningBalance || 0).toLocaleString()}
                           </span>
                         </div>
-                        <p className="text-[10.5px] text-slate-500 mt-0.5">
-                          {new Date(entry.timestamp).toLocaleDateString()}
-                          {entry.actorUserName ? ` · ${entry.actorUserName}` : ''}
-                          {entry.providerId
-                            ? ` · ${providers.find((p) => p.id === entry.providerId)?.name || entry.providerId}`
-                            : ''}
-                        </p>
                       </div>
-                      <div className="text-right shrink-0 font-mono">
-                        {entry.credit > 0 && (
-                          <span className="block font-semibold text-rose-700">
-                            Credit +Rs {entry.credit.toLocaleString()}
-                          </span>
-                        )}
-                        {entry.debit > 0 && (
-                          <span className="block font-semibold text-emerald-700">
-                            Debit -Rs {entry.debit.toLocaleString()}
-                          </span>
-                        )}
-                        <span className="text-[10px] text-slate-500 block">
-                          Bal: Rs {entry.runningBalance.toLocaleString()}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -2421,13 +2860,18 @@ export const ManagementEasyLoadScreen: React.FC = () => {
               </button>
               <button
                 type="button"
+                disabled={isProcessingDecision}
                 onClick={handleExecuteReversalDecision}
                 className={cn(
-                  'flex-1 h-10 rounded-xl font-semibold text-xs text-white cursor-pointer',
+                  'flex-1 h-10 rounded-xl font-semibold text-xs text-white cursor-pointer disabled:opacity-50',
                   reviewAction === 'APPROVE' ? 'bg-red-600' : 'bg-slate-800'
                 )}
               >
-                {reviewAction === 'APPROVE' ? 'Confirm Reversal' : 'Confirm Rejection'}
+                {isProcessingDecision
+                  ? 'Processing...'
+                  : reviewAction === 'APPROVE'
+                  ? 'Confirm Reversal'
+                  : 'Confirm Rejection'}
               </button>
             </div>
           </div>

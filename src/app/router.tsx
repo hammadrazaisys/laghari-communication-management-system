@@ -53,13 +53,65 @@ import { InterBranchCashTransferWorkflowPage } from '../components/accounts/inte
 import { FullCashBreakdownPage } from '../components/accounts/full-cash-breakdown-modal';
 import { SalesSettlementSubmitPage } from './sales/sales-settlement-submit-page';
 import { SalesShiftClosePage } from './sales/sales-shift-close-page';
-import { productMockService } from '../services/inventory/productMockService';
-import { purchaseMockService } from '../services/purchases/purchaseMockService';
-import { supplierMockService } from '../services/purchases/supplierMockService';
-import { customerMockService } from '../services/customer/customerMockService';
-import { salesMockService } from '../services/sales/salesMockService';
-import { moneyServiceMockService } from '../services/moneyService/moneyServiceMockService';
+import { LiveEntityLoader } from '../components/ui/live-entity-loader';
+import { salesApiService } from '../services/sales/salesApiService';
+import { inventoryApiService } from '../services/inventory/inventoryApiService';
+import { purchaseApiService } from '../services/purchases/purchaseApiService';
+import { mapApiPurchase, mapApiSalesInvoice, mapApiSupplier } from '../services/api/domainMappers';
 import { moneyServiceDraftService } from '../services/moneyService/moneyServiceDraftService';
+
+const fetchLiveCustomer = async (id: string) => {
+  const res = await salesApiService.getCustomer(id);
+  const c = res?.customer;
+  if (!c) return null;
+  return {
+    id: c.id,
+    customerCode: c.customerCode || c.id,
+    name: c.name,
+    mobile: c.mobile || '',
+    email: c.email || undefined,
+    address: c.address || undefined,
+    customerType: c.customerType || 'RETAIL',
+    openingBalance: Number(c.openingBalance || 0),
+    status: c.status || 'ACTIVE',
+    notes: c.notes || undefined,
+    branchId: c.branchId || undefined,
+    createdAt: c.createdAt || new Date().toISOString(),
+    createdBy: c.createdById || 'System',
+  } as any;
+};
+
+const fetchLiveInvoice = async (id: string) => {
+  const res = await salesApiService.getSale(id);
+  return res?.sale ? mapApiSalesInvoice(res.sale) : null;
+};
+
+const fetchLiveProduct = async (id: string) => {
+  const res = await inventoryApiService.getProductById(id);
+  const p = res?.product;
+  if (!p) return null;
+  return {
+    ...p,
+    categoryName: p.category?.name || p.categoryName || '',
+    brandName: p.brand?.name || p.brandName || '',
+    unitName: p.unit?.name || p.unitName || '',
+    unitShortName: p.unit?.shortName || p.unitShortName || '',
+    defaultSalePrice: Number(p.defaultSellingPrice ?? p.defaultSalePrice ?? 0),
+    defaultSellingPrice: Number(p.defaultSellingPrice ?? p.defaultSalePrice ?? 0),
+    defaultPurchaseCost: Number(p.defaultPurchaseCost ?? 0),
+    productType: p.productType || 'ACCESSORY',
+  } as any;
+};
+
+const fetchLivePurchase = async (id: string) => {
+  const res = await purchaseApiService.getPurchase(id);
+  return res?.purchase ? mapApiPurchase(res.purchase) : null;
+};
+
+const fetchLiveSupplier = async (id: string) => {
+  const res = await purchaseApiService.getSupplier(id);
+  return res?.supplier ? mapApiSupplier(res.supplier) : null;
+};
 import { MoneyServiceTransactionType } from '../types/moneyService';
 import { ReportingCenterScreen } from './management/reporting-center-screen';
 import { SalesReportsScreen } from './sales/sales-reports-screen';
@@ -426,24 +478,34 @@ export const AppRouter: React.FC = () => {
                     const customerId = queryParams.get('customerId');
                     const invoiceId = queryParams.get('invoiceId');
                     content = (
-                        <CollectPaymentWorkflowPage
-                            customer={customerId ? customerMockService.getCustomerById(customerId) : undefined}
-                            initialInvoiceId={invoiceId || undefined}
-                            branchId={
-                                session.user.role === 'SUPER_ADMIN'
-                                    ? currentBranchId !== 'ALL'
-                                        ? currentBranchId
-                                        : ''
-                                    : session.assignedBranch || ''
-                            }
-                            actorUser={{
-                                id: session.user.id,
-                                fullName: session.user.fullName,
-                                role: session.user.role,
-                            }}
-                            onClose={() => navigateSales('history')}
-                            onSuccess={() => navigateSales('history')}
-                        />
+                        <LiveEntityLoader
+                            entityId={customerId}
+                            fetcher={fetchLiveCustomer}
+                            label="Customer"
+                            allowNullWhenNoId={true}
+                            onBack={() => navigateSales('history')}
+                        >
+                            {(cust) => (
+                                <CollectPaymentWorkflowPage
+                                    customer={cust || undefined}
+                                    initialInvoiceId={invoiceId || undefined}
+                                    branchId={
+                                        session.user.role === 'SUPER_ADMIN'
+                                            ? currentBranchId !== 'ALL'
+                                                ? currentBranchId
+                                                : ''
+                                            : session.assignedBranch || ''
+                                    }
+                                    actorUser={{
+                                        id: session.user.id,
+                                        fullName: session.user.fullName,
+                                        role: session.user.role,
+                                    }}
+                                    onClose={() => navigateSales('history')}
+                                    onSuccess={() => navigateSales('history')}
+                                />
+                            )}
+                        </LiveEntityLoader>
                     );
                     break;
                 }
@@ -484,7 +546,7 @@ export const AppRouter: React.FC = () => {
                                 : 'history';
                     content = (
                         <InvoiceDetailPage
-                            invoice={salesMockService.getInvoiceById(invId) || null}
+                            invoice={null}
                             invoiceId={invId}
                             onClose={() => navigateSales(backTarget)}
                             onInitiateReturn={(inv) => navigateSales(`void?invoiceId=${encodeURIComponent(inv.id)}`)}
@@ -495,13 +557,22 @@ export const AppRouter: React.FC = () => {
                 case 'sales-customer-detail': {
                     const custId = decodeURIComponent(hashParts[3] || '');
                     content = (
-                        <CustomerDetailPage
-                            customer={customerMockService.getCustomerById(custId) || null}
-                            onClose={() => navigateSales('history')}
-                            onSelectInvoice={(invId) =>
-                                navigateSales(`invoices/${encodeURIComponent(invId)}?from=customer&customerId=${encodeURIComponent(custId)}`)
-                            }
-                        />
+                        <LiveEntityLoader
+                            entityId={custId}
+                            fetcher={fetchLiveCustomer}
+                            label="Customer"
+                            onBack={() => navigateSales('history')}
+                        >
+                            {(cust) => (
+                                <CustomerDetailPage
+                                    customer={cust}
+                                    onClose={() => navigateSales('history')}
+                                    onSelectInvoice={(invId) =>
+                                        navigateSales(`invoices/${encodeURIComponent(invId)}?from=customer&customerId=${encodeURIComponent(custId)}`)
+                                    }
+                                />
+                            )}
+                        </LiveEntityLoader>
                     );
                     break;
                 }
@@ -515,7 +586,7 @@ export const AppRouter: React.FC = () => {
                             transaction={null}
                             transactionId={txnId}
                             onClose={() => navigateSales(backTarget)}
-                            canRequestReversal={false}
+                            canRequestReversal={true}
                         />
                     );
                     break;
@@ -595,24 +666,34 @@ export const AppRouter: React.FC = () => {
                     const customerId = queryParams.get('customerId');
                     const invoiceId = queryParams.get('invoiceId');
                     managementContent = (
-                        <CollectPaymentWorkflowPage
-                            customer={customerId ? customerMockService.getCustomerById(customerId) : undefined}
-                            initialInvoiceId={invoiceId || undefined}
-                            branchId={
-                                session.user.role === 'SUPER_ADMIN'
-                                    ? currentBranchId !== 'ALL'
-                                        ? currentBranchId
-                                        : ''
-                                    : session.assignedBranch || ''
-                            }
-                            actorUser={{
-                                id: session.user.id,
-                                fullName: session.user.fullName,
-                                role: session.user.role,
-                            }}
-                            onClose={() => navigateManagement('sales')}
-                            onSuccess={() => navigateManagement('sales')}
-                        />
+                        <LiveEntityLoader
+                            entityId={customerId}
+                            fetcher={fetchLiveCustomer}
+                            label="Customer"
+                            allowNullWhenNoId={true}
+                            onBack={() => navigateManagement('sales')}
+                        >
+                            {(cust) => (
+                                <CollectPaymentWorkflowPage
+                                    customer={cust || undefined}
+                                    initialInvoiceId={invoiceId || undefined}
+                                    branchId={
+                                        session.user.role === 'SUPER_ADMIN'
+                                            ? currentBranchId !== 'ALL'
+                                                ? currentBranchId
+                                                : ''
+                                            : session.assignedBranch || ''
+                                    }
+                                    actorUser={{
+                                        id: session.user.id,
+                                        fullName: session.user.fullName,
+                                        role: session.user.role,
+                                    }}
+                                    onClose={() => navigateManagement('sales')}
+                                    onSuccess={() => navigateManagement('sales')}
+                                />
+                            )}
+                        </LiveEntityLoader>
                     );
                 } else if (initialSubTab === 'invoice-detail') {
                     const invId = decodeURIComponent(hashParts[4] || '');
@@ -628,7 +709,7 @@ export const AppRouter: React.FC = () => {
                                 : 'sales';
                     managementContent = (
                         <InvoiceDetailPage
-                            invoice={salesMockService.getInvoiceById(invId) || null}
+                            invoice={null}
                             invoiceId={invId}
                             onClose={() => navigateManagement(backTarget)}
                             onInitiateReturn={(inv) =>
@@ -639,15 +720,24 @@ export const AppRouter: React.FC = () => {
                 } else if (initialSubTab === 'customer-detail') {
                     const custId = decodeURIComponent(hashParts[4] || '');
                     managementContent = (
-                        <CustomerDetailPage
-                            customer={customerMockService.getCustomerById(custId) || null}
-                            onClose={() => navigateManagement('sales?tab=customers')}
-                            onSelectInvoice={(invId) =>
-                                navigateManagement(
-                                    `sales/invoices/${encodeURIComponent(invId)}?from=customer&customerId=${encodeURIComponent(custId)}`
-                                )
-                            }
-                        />
+                        <LiveEntityLoader
+                            entityId={custId}
+                            fetcher={fetchLiveCustomer}
+                            label="Customer"
+                            onBack={() => navigateManagement('sales?tab=customers')}
+                        >
+                            {(cust) => (
+                                <CustomerDetailPage
+                                    customer={cust}
+                                    onClose={() => navigateManagement('sales?tab=customers')}
+                                    onSelectInvoice={(invId) =>
+                                        navigateManagement(
+                                            `sales/invoices/${encodeURIComponent(invId)}?from=customer&customerId=${encodeURIComponent(custId)}`
+                                        )
+                                    }
+                                />
+                            )}
+                        </LiveEntityLoader>
                     );
                 } else {
                     managementContent = (
@@ -780,11 +870,21 @@ export const AppRouter: React.FC = () => {
                 } else if (initialSubTab === 'adjustment') {
                     const productId = queryParams.get('productId');
                     managementContent = (
-                        <StockAdjustmentWorkflowPage
-                            initialProduct={productId ? productMockService.getProductById(productId) : null}
-                            onClose={() => navigateManagement('inventory')}
-                            onSuccess={() => navigateManagement('inventory')}
-                        />
+                        <LiveEntityLoader
+                            entityId={productId}
+                            fetcher={fetchLiveProduct}
+                            label="Product"
+                            allowNullWhenNoId={true}
+                            onBack={() => navigateManagement('inventory')}
+                        >
+                            {(prod) => (
+                                <StockAdjustmentWorkflowPage
+                                    initialProduct={prod}
+                                    onClose={() => navigateManagement('inventory')}
+                                    onSuccess={() => navigateManagement('inventory')}
+                                />
+                            )}
+                        </LiveEntityLoader>
                     );
                 } else if (initialSubTab === 'ledger') {
                     const prodId = queryParams.get('productId') || undefined;
@@ -808,19 +908,27 @@ export const AppRouter: React.FC = () => {
                     );
                 } else if (initialSubTab === 'product-detail') {
                     const prodId = decodeURIComponent(hashParts[4] || queryParams.get('productId') || '');
-                    const product = productMockService.getProductById(prodId) || null;
                     managementContent = (
-                        <ProductDetailPage
-                            product={product}
-                            onClose={() => navigateManagement('inventory')}
-                            onActionClick={(actionType, prod) => {
-                                if (actionType === 'ADJUST') {
-                                    navigateManagement(`inventory/adjustment?productId=${encodeURIComponent(prod.id)}`);
-                                } else {
-                                    navigateManagement('inventory/transfer');
-                                }
-                            }}
-                        />
+                        <LiveEntityLoader
+                            entityId={prodId}
+                            fetcher={fetchLiveProduct}
+                            label="Product"
+                            onBack={() => navigateManagement('inventory')}
+                        >
+                            {(product) => (
+                                <ProductDetailPage
+                                    product={product}
+                                    onClose={() => navigateManagement('inventory')}
+                                    onActionClick={(actionType, prod) => {
+                                        if (actionType === 'ADJUST') {
+                                            navigateManagement(`inventory/adjustment?productId=${encodeURIComponent(prod.id)}`);
+                                        } else {
+                                            navigateManagement('inventory/transfer');
+                                        }
+                                    }}
+                                />
+                            )}
+                        </LiveEntityLoader>
                     );
                 } else {
                     managementContent = (
@@ -844,33 +952,59 @@ export const AppRouter: React.FC = () => {
                     const purchaseId = queryParams.get('purchaseId');
                     const returnBackTarget = queryParams.get('from') === 'inventory' ? 'inventory' : 'purchases';
                     managementContent = (
-                        <PurchaseReturnWorkflowPage
-                            initialPurchase={purchaseId ? purchaseMockService.getPurchaseById(purchaseId) : null}
-                            onClose={() => navigateManagement(returnBackTarget)}
-                            onSuccess={() => navigateManagement(returnBackTarget)}
-                        />
+                        <LiveEntityLoader
+                            entityId={purchaseId}
+                            fetcher={fetchLivePurchase}
+                            label="Purchase"
+                            allowNullWhenNoId={true}
+                            onBack={() => navigateManagement(returnBackTarget)}
+                        >
+                            {(pur) => (
+                                <PurchaseReturnWorkflowPage
+                                    initialPurchase={pur}
+                                    onClose={() => navigateManagement(returnBackTarget)}
+                                    onSuccess={() => navigateManagement(returnBackTarget)}
+                                />
+                            )}
+                        </LiveEntityLoader>
                     );
                 } else if (initialSubTab === 'pay-supplier') {
                     const supplierId = queryParams.get('supplierId');
                     managementContent = (
-                        <PaySupplierWorkflowPage
-                            supplier={supplierId ? supplierMockService.getSupplierById(supplierId) : null}
-                            onClose={() => navigateManagement('purchases')}
-                            onSuccess={() => navigateManagement('purchases')}
-                        />
+                        <LiveEntityLoader
+                            entityId={supplierId}
+                            fetcher={fetchLiveSupplier}
+                            label="Supplier"
+                            allowNullWhenNoId={true}
+                            onBack={() => navigateManagement('purchases')}
+                        >
+                            {(sup) => (
+                                <PaySupplierWorkflowPage
+                                    supplier={sup}
+                                    onClose={() => navigateManagement('purchases')}
+                                    onSuccess={() => navigateManagement('purchases')}
+                                />
+                            )}
+                        </LiveEntityLoader>
                     );
                 } else if (initialSubTab === 'supplier-new' || initialSubTab === 'supplier-edit') {
                     const supplierId = queryParams.get('supplierId');
                     managementContent = (
-                        <SupplierFormWorkflowPage
-                            supplier={
-                                initialSubTab === 'supplier-edit' && supplierId
-                                    ? supplierMockService.getSupplierById(supplierId)
-                                    : null
-                            }
-                            onClose={() => navigateManagement('purchases?tab=suppliers')}
-                            onSuccess={() => navigateManagement('purchases?tab=suppliers')}
-                        />
+                        <LiveEntityLoader
+                            entityId={initialSubTab === 'supplier-edit' ? supplierId : null}
+                            fetcher={fetchLiveSupplier}
+                            label="Supplier"
+                            allowNullWhenNoId={initialSubTab === 'supplier-new'}
+                            onBack={() => navigateManagement('purchases?tab=suppliers')}
+                        >
+                            {(sup) => (
+                                <SupplierFormWorkflowPage
+                                    supplier={sup}
+                                    onClose={() => navigateManagement('purchases?tab=suppliers')}
+                                    onSuccess={() => navigateManagement('purchases?tab=suppliers')}
+                                />
+                            )}
+                        </LiveEntityLoader>
                     );
                 } else if (initialSubTab === 'supplier-detail') {
                     const supId = decodeURIComponent(hashParts[4] || '');
@@ -889,31 +1023,53 @@ export const AppRouter: React.FC = () => {
                     );
                 } else if (initialSubTab === 'supplier-statement') {
                     const supId = decodeURIComponent(hashParts[4] || '');
-                    const sup = supplierMockService.getSupplierById(supId) || null;
                     managementContent = (
-                        <SupplierStatementPage
-                            supplier={sup}
-                            onClose={() =>
+                        <LiveEntityLoader
+                            entityId={supId}
+                            fetcher={fetchLiveSupplier}
+                            label="Supplier"
+                            onBack={() =>
                                 navigateManagement(
                                     supId
                                         ? `purchases/suppliers/${encodeURIComponent(supId)}`
                                         : 'purchases?tab=suppliers'
                                 )
                             }
-                        />
+                        >
+                            {(sup) => (
+                                <SupplierStatementPage
+                                    supplier={sup}
+                                    onClose={() =>
+                                        navigateManagement(
+                                            supId
+                                                ? `purchases/suppliers/${encodeURIComponent(supId)}`
+                                                : 'purchases?tab=suppliers'
+                                        )
+                                    }
+                                />
+                            )}
+                        </LiveEntityLoader>
                     );
                 } else if (initialSubTab === 'purchase-detail') {
                     const purId = decodeURIComponent(hashParts[3] || '');
-                    const pur = purchaseMockService.getPurchaseById(purId) || null;
                     const fromNotifications = queryParams.get('from') === 'notifications';
                     managementContent = (
-                        <PurchaseDetailPage
-                            purchase={pur}
-                            onClose={() => navigateManagement(fromNotifications ? 'notifications' : 'purchases')}
-                            onInitiateReturn={(p) =>
-                                navigateManagement(`purchases/return?purchaseId=${encodeURIComponent(p.id)}&from=purchases`)
-                            }
-                        />
+                        <LiveEntityLoader
+                            entityId={purId}
+                            fetcher={fetchLivePurchase}
+                            label="Purchase"
+                            onBack={() => navigateManagement(fromNotifications ? 'notifications' : 'purchases')}
+                        >
+                            {(pur) => (
+                                <PurchaseDetailPage
+                                    purchase={pur}
+                                    onClose={() => navigateManagement(fromNotifications ? 'notifications' : 'purchases')}
+                                    onInitiateReturn={(p) =>
+                                        navigateManagement(`purchases/return?purchaseId=${encodeURIComponent(p.id)}&from=purchases`)
+                                    }
+                                />
+                            )}
+                        </LiveEntityLoader>
                     );
                 } else {
                     const purTab = queryParams.get('tab') as

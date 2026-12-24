@@ -138,6 +138,7 @@ export const accountService = {
       accountNumber: string;
       accountHolder?: string;
       branchId: string;
+      masterAccountId?: string | null;
       openingBalance: number;
       custodyTier?: any;
       isManagementVault?: boolean;
@@ -159,6 +160,24 @@ export const accountService = {
       );
     }
 
+    const masterAccountId = data.masterAccountId?.trim() || null;
+    if (masterAccountId) {
+      if (auth.role !== 'SUPER_ADMIN') {
+        throw new AppError(
+          403,
+          'Only Super Admin can link a payment account to a shared master account.',
+          'FORBIDDEN'
+        );
+      }
+      if (data.type === 'PHYSICAL_CASH' || data.type === 'LOAD_WALLET') {
+        throw new AppError(
+          400,
+          'Shared multi-branch master accounts are only allowed for external digital/bank accounts.',
+          'INVALID_SHARED_ACCOUNT_TYPE'
+        );
+      }
+    }
+
     const openBal = roundMoney(data.openingBalance);
     const resolvedTier =
       data.type === 'PHYSICAL_CASH'
@@ -174,6 +193,7 @@ export const accountService = {
           accountNumber: data.accountNumber.trim(),
           accountHolder: data.accountHolder?.trim(),
           branchId,
+          masterAccountId,
           openingBalance: openBal,
           currentBalance: openBal,
           custodyTier: resolvedTier,
@@ -220,6 +240,39 @@ export const accountService = {
     const existing = await prisma.paymentAccount.findUnique({ where: { id } });
     if (!existing) throw new AppError(404, 'Payment account not found.', 'NOT_FOUND');
     resolveOperationalBranch(auth, existing.branchId, true);
+
+    const effectiveType = data.type || existing.type;
+    if (data.masterAccountId !== undefined) {
+      if (auth.role !== 'SUPER_ADMIN') {
+        throw new AppError(
+          403,
+          'Only Super Admin can modify shared master account links.',
+          'FORBIDDEN'
+        );
+      }
+      const normalizedMasterId =
+        typeof data.masterAccountId === 'string' ? data.masterAccountId.trim() || null : null;
+      if (
+        normalizedMasterId &&
+        (effectiveType === 'PHYSICAL_CASH' || effectiveType === 'LOAD_WALLET')
+      ) {
+        throw new AppError(
+          400,
+          'Shared multi-branch master accounts are only allowed for external digital/bank accounts.',
+          'INVALID_SHARED_ACCOUNT_TYPE'
+        );
+      }
+      data.masterAccountId = normalizedMasterId;
+    } else if (
+      existing.masterAccountId &&
+      (effectiveType === 'PHYSICAL_CASH' || effectiveType === 'LOAD_WALLET')
+    ) {
+      throw new AppError(
+        400,
+        'Clear shared master account link before converting to Physical Cash or Load Wallet.',
+        'INVALID_SHARED_ACCOUNT_TYPE'
+      );
+    }
 
     if (Array.isArray(data.assignedUserIds) && data.assignedUserIds.length > 0) {
       const uniqueIds = Array.from(new Set(data.assignedUserIds as string[]));
@@ -494,5 +547,308 @@ export const accountService = {
       totalPhysicalCash,
       accounts: cashAccounts,
     };
+  },
+
+  async listSharedMasters(auth: AuthContext) {
+    const scopeBranch = resolveOperationalBranch(auth, undefined, false);
+    const allShared = await prisma.paymentAccount.findMany({
+      where: {
+        masterAccountId: { not: null },
+        type: { notIn: ['PHYSICAL_CASH', 'LOAD_WALLET'] },
+      },
+      include: { branch: { select: { id: true, name: true, code: true } } },
+      orderBy: [{ masterAccountId: 'asc' }, { createdAt: 'asc' }],
+    });
+
+    const grouped = new Map<
+      string,
+      {
+        masterAccountId: string;
+        accountName: string;
+        provider: string;
+        accountNumber: string;
+        type: string;
+        companyTotalBalance: number;
+        slices: Array<{
+          accountId: string;
+          accountName: string;
+          branchId: string;
+          branchName: string;
+          branchCode: string;
+          status: string;
+          currentBalance: number;
+        }>;
+      }
+    >();
+
+    for (const acc of allShared) {
+      const mId = acc.masterAccountId!;
+      let entry = grouped.get(mId);
+      if (!entry) {
+        entry = {
+          masterAccountId: mId,
+          accountName: acc.name,
+          provider: acc.provider,
+          accountNumber: acc.accountNumber,
+          type: acc.type,
+          companyTotalBalance: 0,
+          slices: [],
+        };
+        grouped.set(mId, entry);
+      }
+      entry.companyTotalBalance = roundMoney(entry.companyTotalBalance + acc.currentBalance);
+      if (scopeBranch === 'ALL' || acc.branchId === scopeBranch) {
+        entry.slices.push({
+          accountId: acc.id,
+          accountName: acc.name,
+          branchId: acc.branchId,
+          branchName: acc.branch?.name || acc.branchId,
+          branchCode: acc.branch?.code || '',
+          status: acc.status,
+          currentBalance: roundMoney(acc.currentBalance),
+        });
+      }
+    }
+
+    return Array.from(grouped.values()).filter((g) => scopeBranch === 'ALL' || g.slices.length > 0);
+  },
+
+  async listSharedAllocationTransfers(auth: AuthContext, masterAccountId?: string) {
+    if (auth.role !== 'SUPER_ADMIN') {
+      throw new AppError(403, 'Only Super Admin can view cross-branch shared allocation history.', 'FORBIDDEN');
+    }
+    const rows = await prisma.sharedAccountAllocationTransfer.findMany({
+      where: masterAccountId ? { masterAccountId } : undefined,
+      orderBy: { createdAt: 'desc' },
+      take: 200,
+    });
+    const accIds = Array.from(new Set(rows.flatMap((r) => [r.fromAccountId, r.toAccountId])));
+    const brIds = Array.from(new Set(rows.flatMap((r) => [r.fromBranchId, r.toBranchId])));
+    const userIds = Array.from(new Set(rows.map((r) => r.actorUserId).filter(Boolean)));
+    const [accs, brs, users] = await Promise.all([
+      accIds.length ? prisma.paymentAccount.findMany({ where: { id: { in: accIds } }, select: { id: true, name: true } }) : [],
+      brIds.length ? prisma.branch.findMany({ where: { id: { in: brIds } }, select: { id: true, name: true, code: true } }) : [],
+      userIds.length ? prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, fullName: true } }) : [],
+    ]);
+    const accMap = new Map(accs.map((a) => [a.id, a.name]));
+    const brMap = new Map(brs.map((b) => [b.id, b.name]));
+    const uMap = new Map(users.map((u) => [u.id, u.fullName]));
+
+    return rows.map((r) => ({
+      ...r,
+      fromAccountName: accMap.get(r.fromAccountId) || r.fromAccountId,
+      toAccountName: accMap.get(r.toAccountId) || r.toAccountId,
+      fromBranchName: brMap.get(r.fromBranchId) || r.fromBranchId,
+      toBranchName: brMap.get(r.toBranchId) || r.toBranchId,
+      actorUserName: uMap.get(r.actorUserId) || r.actorUserId,
+    }));
+  },
+
+  async executeSharedAllocationTransfer(
+    auth: AuthContext,
+    data: {
+      masterAccountId: string;
+      fromAccountId: string;
+      toAccountId: string;
+      amount: number;
+      reference?: string;
+      notes?: string;
+      idempotencyKey?: string;
+    }
+  ) {
+    if (auth.role !== 'SUPER_ADMIN') {
+      throw new AppError(403, 'Only Super Admin can reallocate shared external account balances across branches.', 'FORBIDDEN');
+    }
+    if (data.fromAccountId === data.toAccountId) {
+      throw new AppError(400, 'Source and destination branch slices cannot be the same.', 'SAME_ACCOUNT');
+    }
+    const amount = roundMoney(data.amount);
+    if (amount <= 0) {
+      throw new AppError(400, 'Allocation transfer amount must be greater than zero.', 'INVALID_AMOUNT');
+    }
+
+    if (data.idempotencyKey) {
+      const existing = await prisma.sharedAccountAllocationTransfer.findUnique({
+        where: { idempotencyKey: data.idempotencyKey },
+      });
+      if (existing) return existing;
+    }
+
+    const reference = (data.reference || `SHAL-${Date.now()}-${Math.floor(Math.random() * 1000)}`)
+      .trim()
+      .toUpperCase();
+    const sortedIds = [data.fromAccountId, data.toAccountId].sort();
+
+    return prisma.$transaction(async (tx) => {
+      if (typeof tx.$queryRaw === 'function') {
+        for (const id of sortedIds) {
+          await tx.$queryRaw`SELECT id FROM "PaymentAccount" WHERE id = ${id} FOR UPDATE`;
+        }
+      }
+
+      const [fromAcc, toAcc] = await Promise.all([
+        tx.paymentAccount.findUnique({ where: { id: data.fromAccountId } }),
+        tx.paymentAccount.findUnique({ where: { id: data.toAccountId } }),
+      ]);
+      if (!fromAcc || fromAcc.status !== 'ACTIVE') {
+        throw new AppError(404, 'Active source branch slice account not found.', 'SOURCE_ACCOUNT_NOT_FOUND');
+      }
+      if (!toAcc || toAcc.status !== 'ACTIVE') {
+        throw new AppError(404, 'Active destination branch slice account not found.', 'DEST_ACCOUNT_NOT_FOUND');
+      }
+      if (fromAcc.type === 'PHYSICAL_CASH' || toAcc.type === 'PHYSICAL_CASH') {
+        throw new AppError(400, 'Physical cash cannot use shared external allocation transfers.', 'INVALID_ACCOUNT_TYPE');
+      }
+      if (!fromAcc.masterAccountId || fromAcc.masterAccountId !== data.masterAccountId || toAcc.masterAccountId !== data.masterAccountId) {
+        throw new AppError(400, 'Both branch slices must belong to the exact same shared master account.', 'MASTER_ACCOUNT_MISMATCH');
+      }
+      if (fromAcc.currentBalance < amount) {
+        throw new AppError(
+          400,
+          `Insufficient allocation balance in ${fromAcc.name}. Available: Rs ${fromAcc.currentBalance.toLocaleString()}, Required: Rs ${amount.toLocaleString()}`,
+          'INSUFFICIENT_BALANCE'
+        );
+      }
+
+      const debitEntry = await this.postLedgerMovementTx(tx, {
+        accountId: fromAcc.id,
+        branchId: fromAcc.branchId,
+        entryType: 'TRANSFER_OUT',
+        sourceModule: 'SHARED_ALLOCATION',
+        sourceId: reference,
+        referenceNo: reference,
+        description: `Shared master allocation out to ${toAcc.name} (${reference})`,
+        direction: 'OUT',
+        amount,
+        actorUserId: auth.userId,
+        idempotencyKey: `shalloc-out:${reference}`,
+      });
+
+      const creditEntry = await this.postLedgerMovementTx(tx, {
+        accountId: toAcc.id,
+        branchId: toAcc.branchId,
+        entryType: 'TRANSFER_IN',
+        sourceModule: 'SHARED_ALLOCATION',
+        sourceId: reference,
+        referenceNo: reference,
+        description: `Shared master allocation in from ${fromAcc.name} (${reference})`,
+        direction: 'IN',
+        amount,
+        actorUserId: auth.userId,
+        idempotencyKey: `shalloc-in:${reference}`,
+      });
+
+      const transfer = await tx.sharedAccountAllocationTransfer.create({
+        data: {
+          reference,
+          masterAccountId: data.masterAccountId,
+          fromAccountId: fromAcc.id,
+          toAccountId: toAcc.id,
+          fromBranchId: fromAcc.branchId,
+          toBranchId: toAcc.branchId,
+          amount,
+          notes: data.notes?.trim() || null,
+          status: 'COMPLETED',
+          idempotencyKey: data.idempotencyKey || null,
+          actorUserId: auth.userId,
+          debitLedgerEntryId: debitEntry.id,
+          creditLedgerEntryId: creditEntry.id,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          actorUserId: auth.userId,
+          branchId: null,
+          action: 'SHARED_ALLOCATION_TRANSFERRED',
+          entityType: 'SHARED_ACCOUNT_ALLOCATION',
+          entityId: transfer.id,
+          details: {
+            reference,
+            masterAccountId: data.masterAccountId,
+            fromAccountId: fromAcc.id,
+            toAccountId: toAcc.id,
+            fromBranchId: fromAcc.branchId,
+            toBranchId: toAcc.branchId,
+            amount,
+          },
+        },
+      });
+
+      return transfer;
+    });
+  },
+
+  async reverseSharedAllocationTransfer(auth: AuthContext, transferId: string, reason: string) {
+    if (auth.role !== 'SUPER_ADMIN') {
+      throw new AppError(403, 'Only Super Admin can reverse shared external account allocations.', 'FORBIDDEN');
+    }
+    return prisma.$transaction(async (tx) => {
+      const claim = await tx.sharedAccountAllocationTransfer.updateMany({
+        where: { id: transferId, status: 'COMPLETED' },
+        data: {
+          status: 'REVERSED',
+          reversedById: auth.userId,
+          reversalReason: reason.trim(),
+          reversedAt: new Date(),
+        },
+      });
+      if (claim.count === 0) {
+        const exists = await tx.sharedAccountAllocationTransfer.findUnique({ where: { id: transferId } });
+        if (!exists) throw new AppError(404, 'Shared allocation transfer not found.', 'NOT_FOUND');
+        throw new AppError(409, 'Shared allocation transfer is already reversed.', 'ALREADY_REVERSED');
+      }
+
+      const transfer = await tx.sharedAccountAllocationTransfer.findUniqueOrThrow({ where: { id: transferId } });
+      const sortedIds = [transfer.fromAccountId, transfer.toAccountId].sort();
+      if (typeof tx.$queryRaw === 'function') {
+        for (const id of sortedIds) {
+          await tx.$queryRaw`SELECT id FROM "PaymentAccount" WHERE id = ${id} FOR UPDATE`;
+        }
+      }
+
+      await this.postLedgerMovementTx(tx, {
+        accountId: transfer.toAccountId,
+        branchId: transfer.toBranchId,
+        entryType: 'REVERSAL',
+        sourceModule: 'SHARED_ALLOCATION_REVERSAL',
+        sourceId: transfer.id,
+        referenceNo: `REV-${transfer.reference}`,
+        description: `Reversal of ${transfer.reference}: ${reason.trim()}`,
+        direction: 'OUT',
+        amount: transfer.amount,
+        actorUserId: auth.userId,
+        idempotencyKey: `shalloc-rev-out:${transfer.id}`,
+        reversalOfId: transfer.creditLedgerEntryId || undefined,
+      });
+
+      await this.postLedgerMovementTx(tx, {
+        accountId: transfer.fromAccountId,
+        branchId: transfer.fromBranchId,
+        entryType: 'REVERSAL',
+        sourceModule: 'SHARED_ALLOCATION_REVERSAL',
+        sourceId: transfer.id,
+        referenceNo: `REV-${transfer.reference}`,
+        description: `Reversal of ${transfer.reference}: ${reason.trim()}`,
+        direction: 'IN',
+        amount: transfer.amount,
+        actorUserId: auth.userId,
+        idempotencyKey: `shalloc-rev-in:${transfer.id}`,
+        reversalOfId: transfer.debitLedgerEntryId || undefined,
+      });
+
+      await tx.auditLog.create({
+        data: {
+          actorUserId: auth.userId,
+          branchId: null,
+          action: 'SHARED_ALLOCATION_REVERSED',
+          entityType: 'SHARED_ACCOUNT_ALLOCATION',
+          entityId: transfer.id,
+          details: { reference: transfer.reference, reason: reason.trim() },
+        },
+      });
+
+      return transfer;
+    });
   },
 };

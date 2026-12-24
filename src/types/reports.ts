@@ -91,8 +91,12 @@ export interface IncomeStatementReport {
   moneyServiceFeeIncome: number;
   easyLoadServiceFeeIncome: number;
   providerCommissionIncome: number;
+  easyLoadPurchaseDiscounts?: number;
+  easyLoadVendorReturnLosses?: number;
+  easyLoadNetLoadAdjustment?: number;
   otherApprovedOperatingIncome: number;
   totalServiceIncome: number;
+  totalIncome?: number;
   totalOperatingIncome: number;
   operatingExpenses: number;
   operatingProfit: number;

@@ -7,7 +7,9 @@ import {
   createCustomerSchema,
   createSaleReturnSchema,
   createSaleSchema,
+  createSaleVoidRequestSchema,
   idParamSchema,
+  reviewSaleVoidRequestSchema,
   salesQuerySchema,
   startShiftSchema,
   updateCustomerSchema,
@@ -29,9 +31,13 @@ salesRouter.post('/customers/collect', validateBody(collectCustomerPaymentSchema
 salesRouter.get('/shifts/active', validateQuery(salesQuerySchema), salesController.getActiveShift);
 salesRouter.post('/shifts/start', validateBody(startShiftSchema), salesController.startShift);
 
-// Sales & Returns
+// Sales, Returns & Void Approval Requests
 salesRouter.get('/returns', validateQuery(salesQuerySchema), salesController.listSaleReturns);
 salesRouter.post('/returns', validateBody(createSaleReturnSchema), salesController.postSaleReturn);
+salesRouter.get('/void-requests', validateQuery(salesQuerySchema), salesController.listVoidRequests);
+salesRouter.post('/void-requests', validateBody(createSaleVoidRequestSchema), salesController.createVoidRequest);
+salesRouter.post('/void-requests/:id/approve', validateParams(idParamSchema), validateBody(reviewSaleVoidRequestSchema), salesController.approveVoidRequest);
+salesRouter.post('/void-requests/:id/reject', validateParams(idParamSchema), validateBody(reviewSaleVoidRequestSchema), salesController.rejectVoidRequest);
 salesRouter.get('/', validateQuery(salesQuerySchema), salesController.listSales);
 salesRouter.get('/:id', validateParams(idParamSchema), salesController.getSale);
 salesRouter.post('/', validateBody(createSaleSchema), salesController.postSale);

@@ -8,8 +8,19 @@ export const moneyServiceQuerySchema = Joi.object({
   branchId: Joi.string().trim().min(1).optional(),
   providerId: Joi.string().trim().min(1).optional(),
   serviceType: Joi.string().valid('SEND_MONEY', 'CASH_OUT', 'OTHER_SERVICE').optional(),
-  status: Joi.string().valid('ACTIVE', 'INACTIVE', 'DRAFT', 'CONFIRMED', 'POSTED', 'REVERSED', 'CANCELLED').optional(),
+  status: Joi.string().valid('ACTIVE', 'INACTIVE', 'DRAFT', 'CONFIRMED', 'POSTED', 'REVERSED', 'CANCELLED', 'REQUESTED', 'APPROVED', 'REJECTED').optional(),
   search: Joi.string().trim().max(100).optional(),
+});
+
+export const createMoneyServiceReversalRequestSchema = Joi.object({
+  transactionId: Joi.string().trim().min(1).required(),
+  shiftId: Joi.string().trim().min(1).allow(null, '').optional(),
+  reason: Joi.string().trim().min(3).max(255).required(),
+  idempotencyKey: Joi.string().trim().min(4).max(120).optional(),
+});
+
+export const reviewMoneyServiceReversalRequestSchema = Joi.object({
+  resolutionNotes: Joi.string().trim().max(255).allow('', null).optional(),
 });
 
 export const createProviderSchema = Joi.object({
@@ -128,15 +139,19 @@ export const createEasyLoadNetworkSchema = Joi.object({
 
 export const postEasyLoadSchema = Joi.object({
   branchId: Joi.string().trim().min(1).required(),
-  shiftId: Joi.string().trim().min(1).optional(),
+  shiftId: Joi.string().trim().min(1).allow(null, '').optional(),
   networkId: Joi.string().trim().min(1).required(),
-  walletAccountId: Joi.string().trim().min(1).required(),
-  cashAccountId: Joi.string().trim().min(1).optional(),
+  saleType: Joi.string().valid('LOAD', 'PACKAGE').optional(),
+  stockMode: Joi.string().valid('UNIT_STOCK', 'PROVIDER_LOAD').optional(),
+  packageId: Joi.string().trim().min(1).allow(null, '').optional(),
+  packageQuantity: Joi.number().integer().positive().allow(null).optional(),
+  walletAccountId: Joi.string().trim().min(1).allow(null, '').optional(),
+  cashAccountId: Joi.string().trim().min(1).allow(null, '').optional(),
   customerPhone: Joi.string().trim().min(7).max(20).required(),
-  loadAmount: Joi.number().positive().required(),
+  loadAmount: Joi.number().positive().allow(null).optional(),
   customerPaid: Joi.number().positive().required(),
-  providerRef: Joi.string().trim().max(80).optional(),
-  idempotencyKey: Joi.string().trim().max(100).optional(),
+  providerRef: Joi.string().trim().max(80).allow(null, '').optional(),
+  idempotencyKey: Joi.string().trim().max(120).allow(null, '').optional(),
 });
 
 export const aiExtractReceiptSchema = Joi.object({
