@@ -22,12 +22,7 @@ import {
   Supplier,
 } from '../../types/purchases';
 import { Product } from '../../types/inventory';
-import { supplierMockService } from '../../services/purchases/supplierMockService';
-import { productMockService } from '../../services/inventory/productMockService';
-import { paymentAccountMockService } from '../../services/account/paymentAccountMockService';
 import { purchaseCalculationService } from '../../services/purchases/purchaseCalculationService';
-import { purchaseMockService } from '../../services/purchases/purchaseMockService';
-import { inventoryDeviceMockService } from '../../services/inventory/inventoryDeviceMockService';
 import { useBranch } from '../../store/branchContext';
 import { useAuth } from '../../store/authContext';
 import { BranchGateBanner } from '../ui/branch-gate-banner';
@@ -109,12 +104,15 @@ export const NewPurchaseModal: React.FC<NewPurchaseModalProps> = ({
             imeiTracking: Boolean(p.imeiTracked ?? p.imeiTracking),
           })) as Product[];
         const activeAccs = (accRes?.accounts || [])
-          .filter((a: any) => !a.status || a.status === 'ACTIVE')
+          .filter((a: any) => (!a.status || a.status === 'ACTIVE') && a.type !== 'LOAD_WALLET')
           .map((a: any) => mapApiPaymentAccount(a));
 
         setSuppliers(activeSups);
         setProducts(activeProds);
         setAccounts(activeAccs);
+        setSelectedAccountId((prev) =>
+          prev && activeAccs.some((a) => a.id === prev) ? prev : activeAccs[0]?.id || ''
+        );
 
         if (activeSups[0]?.id) {
           setSelectedSupplierId((prev) =>
@@ -173,10 +171,14 @@ export const NewPurchaseModal: React.FC<NewPurchaseModalProps> = ({
     },
   ]);
 
-  // Step 3: Payment
+  // Step 3: Payment & Totals Adjustments
+  const [discountInput, setDiscountInput] = useState('0');
+  const [taxInput, setTaxInput] = useState('0');
+  const [chargesInput, setChargesInput] = useState('0');
   const [paymentMode, setPaymentMode] = useState<PurchasePaymentMode>('CREDIT');
   const [paidAmountInput, setPaidAmountInput] = useState('0');
-  const [selectedAccountId, setSelectedAccountId] = useState(accounts[0]?.id || '');
+  const [selectedAccountId, setSelectedAccountId] = useState('');
+  const [idempotencyKey] = useState(() => `pur-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
 
   // Step 4: Preview State
   const [showPreviewModal, setShowPreviewModal] = useState(false);
@@ -184,14 +186,20 @@ export const NewPurchaseModal: React.FC<NewPurchaseModalProps> = ({
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  const discountVal = Math.max(0, Number(discountInput) || 0);
+  const taxVal = Math.max(0, Number(taxInput) || 0);
+  const chargesVal = Math.max(0, Number(chargesInput) || 0);
+  const rawSubtotal = items.reduce((s, it) => s + (Number(it.lineTotal) || 0), 0);
+  const rawGrandTotal = Math.max(0, rawSubtotal - discountVal + taxVal + chargesVal);
+
   // Live Calculations
   const calculatedTotals = purchaseCalculationService.calculatePurchaseTotals(
     items,
-    0,
-    0,
-    0,
+    discountVal,
+    taxVal,
+    chargesVal,
     paymentMode === 'CASH' || paymentMode === 'ONLINE'
-      ? items.reduce((s, it) => s + it.lineTotal, 0)
+      ? rawGrandTotal
       : paymentMode === 'CREDIT'
       ? 0
       : Number(paidAmountInput) || 0
@@ -347,38 +355,45 @@ export const NewPurchaseModal: React.FC<NewPurchaseModalProps> = ({
       return;
     }
 
-    // Validate IMEI entries
+    // Validate IMEI entries (uniqueness enforced authoritatively by backend/PostgreSQL)
+    const localImeis = new Set<string>();
     for (const it of items) {
       const prod = products.find((p) => p.id === it.productId);
       if (prod?.imeiTracking && it.devices) {
         for (let i = 0; i < it.devices.length; i++) {
           const dev = it.devices[i];
-          if (!dev.imei1 || dev.imei1.trim().length < 8) {
-            setFormError(`Please enter a valid IMEI 1 (min 8 digits) for ${it.productName} (#${i + 1}).`);
+          const clean = String(dev.imei1 || '').trim();
+          if (!clean || clean.length < 6) {
+            setFormError(`Please enter a valid IMEI 1 (min 6 digits) for ${it.productName} (#${i + 1}).`);
             return;
           }
-          if (inventoryDeviceMockService.isImeiRegistered(dev.imei1)) {
-            setFormError(`IMEI "${dev.imei1}" is already registered in inventory.`);
+          if (localImeis.has(clean)) {
+            setFormError(`Duplicate IMEI "${clean}" entered in this purchase.`);
             return;
           }
+          localImeis.add(clean);
         }
       }
     }
 
-    // Validate payment accounts
+    // Validate payment accounts against live fetched branch accounts (zero MockService!)
     if (paymentMode === 'CASH' || paymentMode === 'ONLINE' || paymentMode === 'PARTIAL') {
       if (!selectedAccountId) {
         setFormError('Please select a payment account.');
         return;
       }
-      const acc = paymentAccountMockService.getAccountById(selectedAccountId);
+      const acc = accounts.find((a) => a.id === selectedAccountId);
       const paidNum =
         paymentMode === 'PARTIAL'
-          ? Number(paidAmountInput)
+          ? Number(paidAmountInput) || 0
           : calculatedTotals.grandTotal;
 
       if (!acc) {
-        setFormError('Selected account not found.');
+        setFormError('Selected payment account is not available for this branch.');
+        return;
+      }
+      if (paidNum <= 0) {
+        setFormError('Paid amount must be greater than zero.');
         return;
       }
       if (acc.currentBalance < paidNum) {
@@ -409,15 +424,19 @@ export const NewPurchaseModal: React.FC<NewPurchaseModalProps> = ({
         supplierInvoiceNo: supplierInvoiceNo.trim() || undefined,
         purchaseDate: new Date(purchaseDate).toISOString(),
         branchId: selectedBranchId,
+        discountAmount: discountVal,
+        taxAmount: taxVal,
+        additionalCharges: chargesVal,
         paidAmount: paid,
         paymentMethod:
-          paymentMode === 'CREDIT'
+          paymentMode === 'CREDIT' || paid === 0
             ? 'CREDIT'
             : paymentMode === 'CASH'
             ? 'CASH'
             : 'ONLINE_ACCOUNT',
         ...(paid > 0 && selectedAccountId ? { paymentAccountId: selectedAccountId } : {}),
         ...(notes.trim() ? { notes: notes.trim() } : {}),
+        idempotencyKey,
         lines: items.map((it) => ({
           productId: it.productId,
           quantity: Number(it.quantity) || 1,
@@ -535,7 +554,7 @@ export const NewPurchaseModal: React.FC<NewPurchaseModalProps> = ({
               </span>
             </div>
 
-            <FormField label="Supplier *" required>
+            <FormField label="Supplier" required>
               <select
                 value={selectedSupplierId}
                 onChange={(e) => setSelectedSupplierId(e.target.value)}
@@ -551,7 +570,7 @@ export const NewPurchaseModal: React.FC<NewPurchaseModalProps> = ({
             </FormField>
 
             <div className="grid grid-cols-2 gap-2">
-              <FormField label="Supplier Invoice No *" required>
+              <FormField label="Supplier Invoice No" required>
                 <Input
                   value={supplierInvoiceNo}
                   onChange={(e) => setSupplierInvoiceNo(e.target.value)}
@@ -561,7 +580,7 @@ export const NewPurchaseModal: React.FC<NewPurchaseModalProps> = ({
                 />
               </FormField>
 
-              <FormField label="Invoice Date *" required>
+              <FormField label="Invoice Date" required>
                 <Input
                   type="date"
                   value={purchaseDate}
@@ -572,15 +591,16 @@ export const NewPurchaseModal: React.FC<NewPurchaseModalProps> = ({
               </FormField>
             </div>
 
-            <FormField label="Receiving Branch *" required>
+            <FormField label="Receiving Branch" required>
               <select
                 value={selectedBranchId}
                 onChange={(e) => setSelectedBranchId(e.target.value)}
                 className="w-full h-10 px-3 text-xs bg-slate-50 border border-slate-200 rounded-lg font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-orange-500"
               >
+                <option value="">Select branch...</option>
                 {branches.map((b) => (
                   <option key={b.id} value={b.id}>
-                    {b.name} ({b.id})
+                    {b.name}{b.code ? ` (${b.code})` : ''}
                   </option>
                 ))}
               </select>
@@ -795,13 +815,47 @@ export const NewPurchaseModal: React.FC<NewPurchaseModalProps> = ({
               </div>
             )}
 
+            {/* DISCOUNT, TAX & ADDITIONAL CHARGES (BUG-PUR-11) */}
+            <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100">
+              <FormField label="Discount (Rs)">
+                <Input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={discountInput}
+                  onChange={(e) => setDiscountInput(e.target.value)}
+                  className="text-xs font-semibold"
+                />
+              </FormField>
+              <FormField label="Tax (Rs)">
+                <Input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={taxInput}
+                  onChange={(e) => setTaxInput(e.target.value)}
+                  className="text-xs font-semibold"
+                />
+              </FormField>
+              <FormField label="Other Charges">
+                <Input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={chargesInput}
+                  onChange={(e) => setChargesInput(e.target.value)}
+                  className="text-xs font-semibold"
+                />
+              </FormField>
+            </div>
+
             {/* PARTIAL AMOUNT INPUT */}
             {paymentMode === 'PARTIAL' && (
-              <FormField label="Immediate Down Payment Amount (Rs) *" required>
+              <FormField label="Immediate Down Payment Amount (Rs)" required>
                 <Input
                   type="number"
                   min="1"
-                  max={calculatedTotals.grandTotal - 1}
+                  max={Math.max(1, calculatedTotals.grandTotal - 1)}
                   value={paidAmountInput}
                   onChange={(e) => setPaidAmountInput(e.target.value)}
                   className="text-xs font-semibold"

@@ -13,11 +13,6 @@ import {
   PurchaseReturn,
   SupplierLedgerEntry,
 } from '../../types/purchases';
-import { supplierMockService } from '../../services/purchases/supplierMockService';
-import { supplierLedgerMockService } from '../../services/purchases/supplierLedgerMockService';
-import { purchaseMockService } from '../../services/purchases/purchaseMockService';
-import { supplierPaymentMockService } from '../../services/purchases/supplierPaymentMockService';
-import { purchaseReturnMockService } from '../../services/purchases/purchaseReturnMockService';
 import { useBranch } from '../../store/branchContext';
 import { useAuth } from '../../store/authContext';
 import { CurrencyText } from '../ui/currency-text';
@@ -81,6 +76,7 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
   const [adjAmount, setAdjAmount] = useState('');
   const [adjReason, setAdjReason] = useState('');
   const [adjError, setAdjError] = useState<string | null>(null);
+  const [adjSaving, setAdjSaving] = useState(false);
 
   const refreshAll = async () => {
     if (!supplierId) return;
@@ -91,9 +87,9 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
       const [supRes, purRes, payRes, retRes, ledgRes] = await Promise.all([
         purchaseApiService.getSupplier(supplierId),
         purchaseApiService.listPurchases(branchScope),
-        purchaseApiService.listSupplierPayments(branchScope).catch(() => ({ payments: [] })),
-        purchaseApiService.listPurchaseReturns(branchScope).catch(() => ({ returns: [] })),
-        purchaseApiService.getSupplierLedger(supplierId, branchScope).catch(() => ({ entries: [], closingBalance: 0 })),
+        purchaseApiService.listSupplierPayments(branchScope),
+        purchaseApiService.listPurchaseReturns(branchScope),
+        purchaseApiService.getSupplierLedger(supplierId, branchScope),
       ]);
 
       if (supRes?.supplier) {
@@ -119,7 +115,7 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
       const mappedLedger = (ledgRes?.entries || []).map((e: any) => {
         const credit = Number(e.credit || 0);
         const debit = Number(e.debit || 0);
-        running += credit - debit;
+        running = Math.round((running + credit - debit) * 100) / 100;
         return {
           id: e.id,
           supplierId: e.supplierId || supplierId,
@@ -127,11 +123,12 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
           entryType: e.entryType,
           reference: e.referenceNo || e.reference || '',
           description: e.description || '',
+          notes: e.description || '',
           debit,
           credit,
-          runningBalance: running,
+          runningBalance: e.runningBalance ?? running,
           createdAt: e.createdAt,
-          userName: e.actorUser?.fullName || e.actorUserId || '',
+          userName: e.actorUserName || 'Authorized User',
         };
       });
       setLedgerEntries(mappedLedger as any);
@@ -139,7 +136,7 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
       const closingBal =
         ledgRes?.closingBalance !== undefined
           ? Number(ledgRes.closingBalance)
-          : supPurchases.reduce((sum, p) => sum + Number(p.outstandingAmount || 0), 0);
+          : running;
       setCurrentBalance(closingBal);
     } catch (err: any) {
       setLoadError(err?.message || 'Failed to load supplier details.');
@@ -201,7 +198,7 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
   const totalReturnsAmount = returns.reduce((sum, r) => sum + r.totalReturnValue, 0);
   const lastTxnDate = ledgerEntries[0]?.createdAt || supplier.createdAt;
 
-  const handlePostAdjustment = (e: React.FormEvent) => {
+  const handlePostAdjustment = async (e: React.FormEvent) => {
     e.preventDefault();
     setAdjError(null);
     const num = Number(adjAmount);
@@ -209,27 +206,34 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
       setAdjError('Please enter a valid adjustment amount.');
       return;
     }
-    if (!adjReason.trim()) {
-      setAdjError('Reason is mandatory for audited ledger adjustments.');
+    if (adjReason.trim().length < 3) {
+      setAdjError('Reason is mandatory for audited ledger adjustments (min 3 characters).');
+      return;
+    }
+    const targetBranch =
+      (supplier as any)?.branchId ||
+      (currentBranchId !== 'ALL' ? currentBranchId : session?.assignedBranch || '');
+    if (!targetBranch) {
+      setAdjError('Select a concrete branch before posting a ledger adjustment.');
       return;
     }
 
+    setAdjSaving(true);
     try {
-      supplierLedgerMockService.addManualAdjustment(
-        supplier.id,
-        adjType,
-        num,
-        adjReason.trim(),
-        currentBranchId !== 'ALL' ? currentBranchId : '',
-        session?.user.id || 'Admin',
-        session?.user.fullName || 'Admin'
-      );
+      await purchaseApiService.addSupplierAdjustment(supplier.id, {
+        branchId: targetBranch,
+        adjustmentType: adjType,
+        amount: num,
+        reason: adjReason.trim(),
+      });
       setAdjOpen(false);
       setAdjAmount('');
       setAdjReason('');
-      refreshAll();
+      await refreshAll();
     } catch (err: any) {
-      setAdjError(err.message || 'Failed to post adjustment.');
+      setAdjError(err?.message || 'Failed to post adjustment.');
+    } finally {
+      setAdjSaving(false);
     }
   };
 
@@ -348,15 +352,15 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
                 </div>
               </div>
 
-              {/* 4 PRIMARY QUICK ACTIONS (Part A) */}
-              <div className="grid grid-cols-2 gap-2">
+              {/* 3 PRIMARY QUICK ACTIONS (Pay Supplier sits in footer to avoid duplicate CTA — BUG-PUR-12) */}
+              <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"
                   onClick={() => {
                     onClose();
                     onNewPurchaseClick?.(supplier.id);
                   }}
-                  className="p-3 rounded-xl bg-orange-500 text-white font-semibold text-xs hover:bg-orange-600 active:scale-98 transition-all flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+                  className="p-2.5 rounded-xl bg-orange-500 text-white font-semibold text-xs hover:bg-orange-600 transition-all flex flex-col items-center justify-center gap-1 shadow-sm cursor-pointer"
                 >
                   <ShoppingCart className="h-4 w-4" />
                   <span>New Purchase</span>
@@ -366,26 +370,12 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
                   type="button"
                   onClick={() => {
                     onClose();
-                    if (typeof window !== 'undefined') {
-                      window.location.hash = `#/management/purchases/pay-supplier?supplierId=${encodeURIComponent(supplier.id)}`;
-                    }
-                  }}
-                  className="p-3 rounded-xl bg-emerald-600 text-white font-semibold text-xs hover:bg-emerald-700 active:scale-98 transition-all flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
-                >
-                  <CreditCard className="h-4 w-4" />
-                  <span>Pay Supplier</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
                     onPurchaseReturnClick?.(supplier.id);
                   }}
-                  className="p-3 rounded-xl bg-white border border-slate-200 text-slate-700 font-semibold text-xs hover:bg-slate-50 active:scale-98 transition-all flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
+                  className="p-2.5 rounded-xl bg-white border border-slate-200 text-slate-700 font-semibold text-xs hover:bg-slate-50 transition-all flex flex-col items-center justify-center gap-1 shadow-2xs cursor-pointer"
                 >
                   <RotateCcw className="h-4 w-4 text-rose-600" />
-                  <span>Purchase Return</span>
+                  <span>Return</span>
                 </button>
 
                 <button
@@ -396,10 +386,10 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
                       window.location.hash = `#/management/purchases/suppliers/${encodeURIComponent(supplier.id)}/statement`;
                     }
                   }}
-                  className="p-3 rounded-xl bg-white border border-slate-200 text-slate-700 font-semibold text-xs hover:bg-slate-50 active:scale-98 transition-all flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
+                  className="p-2.5 rounded-xl bg-white border border-slate-200 text-slate-700 font-semibold text-xs hover:bg-slate-50 transition-all flex flex-col items-center justify-center gap-1 shadow-2xs cursor-pointer"
                 >
                   <FileSpreadsheet className="h-4 w-4 text-slate-600" />
-                  <span>View Statement</span>
+                  <span>Statement</span>
                 </button>
               </div>
 
@@ -873,10 +863,11 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
                   </div>
                 </FormField>
 
-                <FormField label="Adjustment Amount (Rs) *" required>
+                <FormField label="Adjustment Amount (Rs)" required>
                   <Input
                     type="number"
                     min="1"
+                    step="0.01"
                     placeholder="e.g. 5000"
                     value={adjAmount}
                     onChange={(e) => setAdjAmount(e.target.value)}
@@ -885,7 +876,7 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
                   />
                 </FormField>
 
-                <FormField label="Mandatory Reason Notes *" required>
+                <FormField label="Mandatory Reason Notes" required>
                   <Input
                     placeholder="Audit reason, dispute correction..."
                     value={adjReason}
@@ -900,12 +891,13 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
                     type="button"
                     variant="outline"
                     onClick={() => setAdjOpen(false)}
+                    disabled={adjSaving}
                     className="flex-1 text-xs"
                   >
                     Cancel
                   </Button>
-                  <Button type="submit" className="flex-1 text-xs font-semibold bg-orange-500 text-white">
-                    Post Adjustment
+                  <Button type="submit" disabled={adjSaving} className="flex-1 text-xs font-semibold bg-orange-500 text-white">
+                    {adjSaving ? 'Posting...' : 'Post Adjustment'}
                   </Button>
                 </div>
               </form>

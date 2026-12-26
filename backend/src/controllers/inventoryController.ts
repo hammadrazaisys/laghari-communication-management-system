@@ -155,11 +155,34 @@ export const inventoryController = {
     }
   },
 
+  async bulkImport(req: Request, res: Response, next: NextFunction) {
+    try {
+      const result = await inventoryMasterService.bulkImportProducts(req.auth!, req.body);
+      res.status(201).json({ success: true, result });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async reverseMovement(req: Request, res: Response, next: NextFunction) {
+    try {
+      const reversal = await stockMovementService.reverseMovement(
+        req.auth!,
+        String(req.params.id),
+        req.body.reason
+      );
+      res.status(201).json({ success: true, movement: reversal });
+    } catch (err) {
+      next(err);
+    }
+  },
+
   async getDevices(req: Request, res: Response, next: NextFunction) {
     try {
       const branchId = typeof req.query.branchId === 'string' ? req.query.branchId : undefined;
       const imei = typeof req.query.imei === 'string' ? req.query.imei : undefined;
-      const devices = await stockMovementService.getDevices(req.auth!, branchId, imei);
+      const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+      const devices = await stockMovementService.getDevices(req.auth!, branchId, imei, search);
       res.json({ success: true, devices });
     } catch (err) {
       next(err);

@@ -7,6 +7,7 @@ import {
   createSupplierSchema,
   idParamSchema,
   purchaseReturnSchema,
+  supplierAdjustmentSchema,
   supplierPaymentSchema,
   supplierQuerySchema,
   updateSupplierSchema,
@@ -22,6 +23,7 @@ purchasesRouter.get('/suppliers/:id', validateParams(idParamSchema), purchaseCon
 purchasesRouter.post('/suppliers', requireRole('SUPER_ADMIN', 'ADMIN'), validateBody(createSupplierSchema), purchaseController.createSupplier);
 purchasesRouter.patch('/suppliers/:id', requireRole('SUPER_ADMIN', 'ADMIN'), validateParams(idParamSchema), validateBody(updateSupplierSchema), purchaseController.updateSupplier);
 purchasesRouter.get('/suppliers/:id/ledger', validateParams(idParamSchema), validateQuery(supplierQuerySchema), purchaseController.getSupplierLedger);
+purchasesRouter.post('/suppliers/:id/adjustments', requireRole('SUPER_ADMIN', 'ADMIN'), validateParams(idParamSchema), validateBody(supplierAdjustmentSchema), purchaseController.addSupplierAdjustment);
 
 // Purchases
 purchasesRouter.get('/', validateQuery(supplierQuerySchema), purchaseController.listPurchases);

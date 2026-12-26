@@ -16,11 +16,6 @@ import {
   Purchase,
   PurchaseReturn,
 } from '../../types/purchases';
-import { supplierMockService } from '../../services/purchases/supplierMockService';
-import { supplierLedgerMockService } from '../../services/purchases/supplierLedgerMockService';
-import { purchaseMockService } from '../../services/purchases/purchaseMockService';
-import { purchaseReturnMockService } from '../../services/purchases/purchaseReturnMockService';
-import { supplierPaymentMockService } from '../../services/purchases/supplierPaymentMockService';
 import { purchaseApiService } from '../../services/purchases/purchaseApiService';
 import { mapApiSupplier, mapApiPurchase, mapApiPurchaseReturn } from '../../services/api/domainMappers';
 import { useBranch } from '../../store/branchContext';
@@ -69,10 +64,13 @@ export const PurchasesScreen: React.FC<{
   // Live Data State
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [purchases, setPurchases] = useState<Purchase[]>([]);
+  const [payments, setPayments] = useState<any[]>([]);
   const [returns, setReturns] = useState<PurchaseReturn[]>([]);
   const [totalPayable, setTotalPayable] = useState<number>(0);
   const [supplierBalances, setSupplierBalances] = useState<Record<string, number>>({});
   const [liveLedgerEntries, setLiveLedgerEntries] = useState<any[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
   const [todayPurchasesData, setTodayPurchasesData] = useState<{ count: number; totalAmount: number }>({
     count: 0,
     totalAmount: 0,
@@ -99,16 +97,20 @@ export const PurchasesScreen: React.FC<{
       : 0;
 
   useEffect(() => {
+    let active = true;
+    setLoadError(null);
+    const branchScope = currentBranchId === 'ALL' ? undefined : currentBranchId;
     Promise.all([
-      purchaseApiService.listSuppliers(currentBranchId),
-      purchaseApiService.listPurchases(currentBranchId),
-      purchaseApiService.listPurchaseReturns(currentBranchId),
+      purchaseApiService.listSuppliers(branchScope),
+      purchaseApiService.listPurchases(branchScope),
+      purchaseApiService.listSupplierPayments(branchScope),
+      purchaseApiService.listPurchaseReturns(branchScope),
     ])
-      .then(async ([supRes, purRes, retRes]) => {
+      .then(async ([supRes, purRes, payRes, retRes]) => {
+        if (!active) return;
         const mappedSups = supRes?.suppliers ? supRes.suppliers.map((s) => mapApiSupplier(s)) : [];
-        if (supRes?.suppliers) {
-          setSuppliers(mappedSups);
-        }
+        setSuppliers(mappedSups);
+        setPayments(Array.isArray(payRes?.payments) ? payRes.payments : []);
         if (purRes?.purchases) {
           const mappedPurchases: Purchase[] = purRes.purchases.map((p) => mapApiPurchase(p));
           setPurchases(mappedPurchases);
@@ -128,7 +130,7 @@ export const PurchasesScreen: React.FC<{
           const ledgerResults = await Promise.all(
             mappedSups.map((sup) =>
               purchaseApiService
-                .getSupplierLedger(sup.id, currentBranchId)
+                .getSupplierLedger(sup.id, branchScope)
                 .then((lr) => {
                   const entries = lr?.entries || [];
                   let running = 0;
@@ -147,6 +149,7 @@ export const PurchasesScreen: React.FC<{
                       debit,
                       credit,
                       runningBalance: running,
+                      userName: e.actorUserName || '',
                       createdAt: e.createdAt,
                     };
                   });
@@ -161,6 +164,7 @@ export const PurchasesScreen: React.FC<{
                 .catch(() => [])
             )
           );
+          if (!active) return;
           setSupplierBalances(balanceMap);
           setTotalPayable(totalLedgerPayable);
           const merged = ledgerResults
@@ -173,10 +177,14 @@ export const PurchasesScreen: React.FC<{
           setLiveLedgerEntries([]);
         }
       })
-      .catch(() => {
-        // Never substitute fake supplier/purchase data on API failure
+      .catch((err: any) => {
+        if (!active) return;
+        setLoadError(err?.message || 'Unable to load purchases data from server.');
       });
-  }, [currentBranchId]);
+    return () => {
+      active = false;
+    };
+  }, [currentBranchId, reloadTick]);
 
   // Filtered Suppliers
   const filteredSuppliers = suppliers.filter((s) => {
@@ -234,25 +242,25 @@ export const PurchasesScreen: React.FC<{
     <div className="space-y-4 pb-12 select-none">
       {/* 1. TOP HEADER & CONTEXT */}
       <div className="flex items-center justify-between gap-2">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-900 tracking-tight">Purchases & Vendors</h1>
-          <div className="flex items-center gap-1.5 text-xs text-slate-500 font-medium">
+        <div className="min-w-0 flex-1">
+          <h1 className="text-xl font-semibold text-slate-900 tracking-tight truncate">Purchases & Vendors</h1>
+          <div className="flex items-center gap-1.5 text-xs text-slate-500 font-medium min-w-0">
             <Building2 className="h-3.5 w-3.5 text-orange-600 shrink-0" />
             {canSwitchBranch ? (
               <select
                 value={currentBranchId}
                 onChange={(e) => setCurrentBranch(e.target.value)}
-                className="bg-transparent font-semibold text-slate-800 border-none p-0 cursor-pointer focus:outline-none"
+                className="bg-transparent font-semibold text-slate-800 border-none p-0 cursor-pointer focus:outline-none truncate max-w-full"
               >
                 <option value="ALL">Company-Wide (All Branches)</option>
                 {branches.map((b) => (
                   <option key={b.id} value={b.id}>
-                    {b.name} ({b.id})
+                    {b.name}{b.code ? ` (${b.code})` : ''}
                   </option>
                 ))}
               </select>
             ) : (
-              <span className="font-semibold text-slate-800">
+              <span className="font-semibold text-slate-800 truncate">
                 {branches.find((b) => b.id === currentBranchId)?.name || 'Selected Branch'}
               </span>
             )}
@@ -260,17 +268,26 @@ export const PurchasesScreen: React.FC<{
         </div>
 
         {/* Quick Actions in Header */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           <Button
             size="sm"
             onClick={() => openWorkflow('purchases/new')}
-            className="h-9 px-3 text-xs font-semibold bg-orange-500 hover:bg-orange-600 text-white shadow-2xs gap-1 cursor-pointer"
+            className="h-9 px-3 text-xs font-semibold bg-orange-500 hover:bg-orange-600 text-white shadow-2xs gap-1 cursor-pointer whitespace-nowrap shrink-0"
           >
-            <Plus className="h-4 w-4" />
+            <Plus className="h-4 w-4 shrink-0" />
             <span>New Purchase</span>
           </Button>
         </div>
       </div>
+
+      {loadError && (
+        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center justify-between gap-2">
+          <span>{loadError}</span>
+          <Button size="sm" variant="outline" onClick={() => setReloadTick((t) => t + 1)} className="h-7 text-xs shrink-0">
+            Retry
+          </Button>
+        </div>
+      )}
 
       {/* 2. KPI METRICS CARDS */}
       <div className="grid grid-cols-2 gap-2.5">
@@ -284,7 +301,10 @@ export const PurchasesScreen: React.FC<{
             <CurrencyText amount={totalPayable} size="md" />
           </span>
           <span className="text-[10px] text-amber-700 block mt-0.5">
-            {suppliers.filter((s) => getLiveSupplierBalance(s.id) > 0).length} vendors with credit balance
+            {(() => {
+              const cnt = suppliers.filter((s) => getLiveSupplierBalance(s.id) > 0).length;
+              return `${cnt} ${cnt === 1 ? 'vendor' : 'vendors'} with credit balance`;
+            })()}
           </span>
         </div>
 
@@ -304,12 +324,12 @@ export const PurchasesScreen: React.FC<{
       </div>
 
       {/* 3. FIVE-WAY SEGMENTED TABS (Purchases, Suppliers, Ledger, Payments, Returns) */}
-      <div className="flex rounded-xl bg-slate-100 p-1 border border-slate-200/80 overflow-x-auto no-scrollbar gap-1">
+      <div className="flex rounded-xl bg-slate-100 p-1 pr-2 border border-slate-200/80 overflow-x-auto no-scrollbar gap-1">
         {[
           { id: 'purchases', label: `Purchases (${purchases.length})` },
           { id: 'suppliers', label: `Suppliers (${suppliers.length})` },
           { id: 'ledger', label: 'Supplier Ledger' },
-          { id: 'payments', label: 'Payments' },
+          { id: 'payments', label: `Payments (${payments.length})` },
           { id: 'returns', label: `Product Returns (${returns.length})` },
         ].map((tab) => (
           <button
@@ -343,7 +363,9 @@ export const PurchasesScreen: React.FC<{
                   ? 'Search vendor name, code, phone...'
                   : activeTab === 'ledger'
                     ? 'Search supplier, reference #, type...'
-                    : 'Search return #, voucher, reason...'
+                    : activeTab === 'payments'
+                      ? 'Search payment #, supplier, reference...'
+                      : 'Search return #, voucher, reason...'
             }
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
@@ -709,35 +731,42 @@ export const PurchasesScreen: React.FC<{
       {activeTab === 'payments' && (
         <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden shadow-2xs">
           {(() => {
-            const payments = supplierPaymentMockService
-              .getPaymentsByBranch(currentBranchId)
-              .filter((p) =>
-                !searchQuery.trim()
-                  ? true
-                  : p.supplierName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                  p.paymentNo.toLowerCase().includes(searchQuery.toLowerCase())
-              );
-            if (payments.length === 0) {
+            const q = searchQuery.toLowerCase().trim();
+            const filteredPays = payments.filter((p) => {
+              const supName = String(p.supplier?.name || p.supplierName || '').toLowerCase();
+              return !q
+                ? true
+                : supName.includes(q) ||
+                    String(p.paymentNo || '').toLowerCase().includes(q) ||
+                    String(p.reference || '').toLowerCase().includes(q);
+            });
+            if (filteredPays.length === 0) {
               return (
                 <div className="p-8 text-center text-xs text-slate-400">
                   No supplier payments posted yet.
                 </div>
               );
             }
-            return payments.map((pay) => (
-              <div key={pay.id} className="p-3.5 flex items-center justify-between text-xs hover:bg-slate-50">
-                <div>
-                  <span className="font-medium text-slate-900 block">
-                    {pay.paymentNo} · {pay.supplierName}
+            return filteredPays.map((pay) => (
+              <div
+                key={pay.id}
+                onClick={() => pay.supplierId && openWorkflow(`purchases/suppliers/${encodeURIComponent(pay.supplierId)}`)}
+                className="p-3.5 flex items-center justify-between gap-2 text-xs hover:bg-slate-50 cursor-pointer"
+              >
+                <div className="min-w-0">
+                  <span className="font-semibold text-slate-900 block truncate">
+                    {pay.paymentNo} · {pay.supplier?.name || 'Supplier'}
                   </span>
-                  <span className="text-[10px] text-slate-500 font-mono block">
-                    {pay.paymentAccountName} · {pay.reference} · Paid by {pay.userName}
+                  <span className="text-[10px] text-slate-500 font-mono block truncate">
+                    {pay.paymentAccountName || pay.paymentMethod}
+                    {pay.reference ? ` · ${pay.reference}` : ''}
+                    {pay.paidByName ? ` · Paid by ${pay.paidByName}` : ''}
                   </span>
                   <span className="text-[10px] text-slate-400 font-mono">
-                    {new Date(pay.paymentDate).toLocaleString()}
+                    {new Date(pay.paymentDate || pay.createdAt).toLocaleString()}
                   </span>
                 </div>
-                <CurrencyText amount={pay.amount} size="sm" className="text-slate-700" />
+                <CurrencyText amount={Number(pay.amount || 0)} size="sm" className="text-emerald-700 font-semibold shrink-0" />
               </div>
             ));
           })()}

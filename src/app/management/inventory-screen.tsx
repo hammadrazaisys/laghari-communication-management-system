@@ -106,17 +106,21 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [liveMovements, setLiveMovements] = useState<any[]>([]);
   const [liveCounts, setLiveCounts] = useState<any[]>([]);
   const [liveTransfers, setLiveTransfers] = useState<any[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
 
   const categories = productCategoryMockService.getCategories();
   const brands = brandMockService.getBrands();
 
-  const refreshData = () => {
-    setProducts(productMockService.getProducts());
-    setStocks(inventoryStockService.getAllStocks(currentBranchId));
-    setValuation(inventoryValuationService.getValuationSummary(currentBranchId));
+  const branchLabelById = (id?: string | null) => {
+    if (!id) return '—';
+    const b = branches.find((x) => x.id === id);
+    return b ? `${b.name}${b.code ? ` (${b.code})` : ''}` : 'Branch';
   };
 
   useEffect(() => {
+    let active = true;
+    setLoadError(null);
     Promise.all([
       productCategoryMockService.refreshCategories(),
       brandMockService.refreshBrands(),
@@ -124,12 +128,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       productMockService.refreshProducts(currentBranchId),
       inventoryApiService.getBranchStock(currentBranchId),
       inventoryApiService.getValuation(currentBranchId),
-      inventoryApiService.getDevices(currentBranchId).catch(() => ({ devices: [] })),
-      inventoryApiService.getMovements(currentBranchId).catch(() => ({ movements: [] })),
-      inventoryApiService.getStockCounts(currentBranchId).catch(() => ({ counts: [] })),
-      inventoryApiService.getTransfers(currentBranchId).catch(() => ({ transfers: [] })),
+      inventoryApiService.getDevices(currentBranchId),
+      inventoryApiService.getMovements(currentBranchId),
+      inventoryApiService.getStockCounts(currentBranchId),
+      inventoryApiService.getTransfers(currentBranchId),
     ])
       .then(([, , , apiProducts, stockRes, valRes, devRes, movRes, cntRes, trfRes]) => {
+        if (!active) return;
         setProducts(apiProducts);
         if (Array.isArray(devRes?.devices)) setLiveDevices(devRes.devices);
         if (Array.isArray(movRes?.movements)) setLiveMovements(movRes.movements);
@@ -189,10 +194,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           accessoriesInStockCount: accessoriesStock,
         });
       })
-      .catch(() => {
-        // Keep API-only state without substituting fake inventory
+      .catch((err: any) => {
+        if (!active) return;
+        setLoadError(err?.message || 'Unable to load inventory data from server.');
       });
-  }, [currentBranchId]);
+    return () => {
+      active = false;
+    };
+  }, [currentBranchId, reloadTick]);
 
   // Combined Filtering
   const filteredProducts = products.filter((prod) => {
@@ -264,7 +273,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 <option value="ALL">Company-Wide (All Branches)</option>
                 {branches.map((b) => (
                   <option key={b.id} value={b.id}>
-                    {b.name} ({b.id})
+                    {b.name}{b.code ? ` (${b.code})` : ''}
                   </option>
                 ))}
               </select>
@@ -311,6 +320,21 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       </div>
 
       {/* 2. SUMMARY KPI METRICS CAROUSEL */}
+      {loadError && (
+        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-2">
+          <span className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{loadError}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setReloadTick((t) => t + 1)}
+            className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-semibold text-[11px] cursor-pointer shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      )}
       <div className="relative">
         <div
           onScroll={(e) => {
@@ -402,7 +426,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       </div>
 
       {/* 2B. PROMOTED INVENTORY MODULE TABS */}
-      <div className="flex gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200/80 overflow-x-auto scroll-smooth no-scrollbar">
+      <div className="flex gap-1 bg-slate-100 p-1 pr-2 rounded-xl border border-slate-200/80 overflow-x-auto scroll-smooth no-scrollbar">
         {[
           { id: 'stock', label: 'Stock' },
           { id: 'imei', label: 'IMEI' },
@@ -440,10 +464,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       <Badge variant={d.stockStatus === 'AVAILABLE' || d.status === 'IN_STOCK' ? 'success' : 'default'}>{d.stockStatus || d.status}</Badge>
                     </div>
                     <span className="text-[10px] font-mono text-slate-500 block">
-                      IMEI: {d.imei1 || d.imei} · {d.branchId} · {d.sourceReference || ''}
+                      IMEI: {d.imei1 || d.imei} · {d.branch?.name ? `${d.branch.name}${d.branch.code ? ` (${d.branch.code})` : ''}` : branchLabelById(d.branchId)} · {d.sourceReference || ''}
                     </span>
                   </div>
-                  <CurrencyText amount={Number(d.purchaseCostSnapshot ?? d.costPrice ?? 0)} size="sm" />
+                  <CurrencyText amount={Number(d.acquisitionCost ?? d.purchaseCostSnapshot ?? d.costPrice ?? 0)} size="sm" />
                 </div>
               );
             })}
@@ -472,7 +496,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   <div key={m.id} className="p-3 flex items-center justify-between text-xs hover:bg-slate-50">
                     <div>
                       <span className="font-medium text-slate-900 block">{p?.name || m.product?.name || m.productId} · {m.movementType || m.type}</span>
-                      <span className="text-[10px] font-mono text-slate-500">{m.movementNo || m.id} · {m.sourceReference || m.reference || ''}</span>
+                      <span className="text-[10px] font-mono text-slate-500">
+                        {m.movementNo || m.sourceReference || m.id} · {m.branch?.name ? `${m.branch.name}${m.branch.code ? ` (${m.branch.code})` : ''}` : branchLabelById(m.branchId)} · {m.actorUserName || 'System'}
+                      </span>
                     </div>
                     <div className="text-right tabular-nums">
                       <span className="font-mono font-medium text-slate-900 block">{m.quantity} units</span>
@@ -513,10 +539,12 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               liveCounts.map((c) => (
                 <div key={c.id} className="p-3 flex items-center justify-between text-xs">
                   <div>
-                    <span className="font-mono font-medium text-slate-900">{c.sessionNo || c.id}</span>
-                    <span className="text-[10px] text-slate-500 block">{c.branchId} · Started {new Date(c.startedAt || c.createdAt).toLocaleDateString()}</span>
+                    <span className="font-mono font-medium text-slate-900">{c.product?.name || c.sessionNo || c.id}</span>
+                    <span className="text-[10px] text-slate-500 block">
+                      {c.branch?.name ? `${c.branch.name}${c.branch.code ? ` (${c.branch.code})` : ''}` : branchLabelById(c.branchId)} · Variance {c.variance > 0 ? `+${c.variance}` : c.variance} · {new Date(c.startedAt || c.createdAt).toLocaleDateString()}
+                    </span>
                   </div>
-                  <Badge variant={c.status === 'POSTED' || c.status === 'APPROVED' ? 'success' : 'warning'}>{c.status}</Badge>
+                  <Badge variant={c.status === 'POSTED' || c.status === 'APPROVED' ? 'success' : 'warning'}>{c.status || 'POSTED'}</Badge>
                 </div>
               ))
             )}
@@ -573,8 +601,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 {liveTransfers.map((tr) => (
                   <div key={tr.id} className="p-3 flex items-center justify-between text-xs">
                     <div>
-                      <span className="font-mono font-medium text-slate-900">{tr.transferNo || tr.id}</span>
-                      <span className="text-[10px] text-slate-500 block">{tr.fromBranchId} → {tr.toBranchId}</span>
+                      <span className="font-mono font-medium text-slate-900">{tr.reference || tr.transferNo || tr.id}</span>
+                      <span className="text-[10px] text-slate-500 block">
+                        {tr.fromBranch?.name || branchLabelById(tr.fromBranchId)} → {tr.toBranch?.name || branchLabelById(tr.toBranchId)} · {tr.quantity} unit{tr.quantity === 1 ? '' : 's'}
+                      </span>
                     </div>
                     <Badge variant={tr.status === 'RECEIVED' ? 'success' : 'warning'}>{tr.status}</Badge>
                   </div>

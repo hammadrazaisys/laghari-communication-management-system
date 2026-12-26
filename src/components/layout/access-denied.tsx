@@ -28,7 +28,9 @@ export const AccessDeniedScreen: React.FC<AccessDeniedScreenProps> = ({
   };
 
   const assignedBranchObj = session?.assignedBranch ? getBranchById(session.assignedBranch) : currentBranch;
-  const primaryBranchName = assignedBranchObj?.name || session?.assignedBranch || null;
+  const isGlobalAccess = session?.user.role === 'SUPER_ADMIN' && !session?.assignedBranch;
+  const primaryBranchName = assignedBranchObj?.name || null;
+  const branchCode = assignedBranchObj?.code || null;
 
   return (
     <div className="h-full w-full flex items-center justify-center p-6 overflow-y-auto no-scrollbar">
@@ -65,10 +67,18 @@ export const AccessDeniedScreen: React.FC<AccessDeniedScreenProps> = ({
                 {primaryBranchName ? (
                   <>
                     <span className="font-semibold text-slate-800 block leading-tight">{primaryBranchName}</span>
-                    <span className="text-[10px] text-slate-400 font-mono block leading-tight">{session.assignedBranch}</span>
+                    {branchCode && (
+                      <span className="text-[10px] text-slate-500 font-mono block leading-tight">{branchCode}</span>
+                    )}
                   </>
                 ) : (
-                  <span className="font-semibold text-slate-800">{session.assignedBranch || 'None (Global)'}</span>
+                  <span className="font-semibold text-slate-800">
+                    {isGlobalAccess
+                      ? 'All Branches (Global)'
+                      : session.assignedBranch
+                      ? 'Assigned Branch'
+                      : 'Unassigned'}
+                  </span>
                 )}
               </div>
             </div>

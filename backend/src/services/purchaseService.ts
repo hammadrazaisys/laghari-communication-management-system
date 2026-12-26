@@ -2,9 +2,42 @@ import { prisma } from '../config/prisma.js';
 import { resolveOperationalBranch } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { AuthContext } from '../types/auth.js';
-import { roundMoney } from './supplierService.js';
+import { roundMoney, throwMappedPurchasePrismaError } from './supplierService.js';
 import { stockMovementService } from './stockMovementService.js';
 import { accountService } from './accountService.js';
+
+async function buildUserMap(ids: Array<string | null | undefined>) {
+  const unique = Array.from(new Set(ids.filter((id): id is string => Boolean(id))));
+  if (unique.length === 0) return new Map<string, string>();
+  const users = await prisma.user.findMany({ where: { id: { in: unique } }, select: { id: true, fullName: true } });
+  return new Map(users.map((u) => [u.id, u.fullName]));
+}
+
+async function buildAccountMap(ids: Array<string | null | undefined>) {
+  const unique = Array.from(new Set(ids.filter((id): id is string => Boolean(id))));
+  if (unique.length === 0) return new Map<string, string>();
+  const accs = await prisma.paymentAccount.findMany({ where: { id: { in: unique } }, select: { id: true, name: true } });
+  return new Map(accs.map((a) => [a.id, a.name]));
+}
+
+async function validatePaymentAccount(
+  tx: any,
+  accountId: string,
+  branchId: string,
+  label: string
+) {
+  const account = await tx.paymentAccount.findUnique({ where: { id: accountId } });
+  if (!account || account.status !== 'ACTIVE') {
+    throw new AppError(400, `Active ${label} account not found.`, 'ACCOUNT_NOT_FOUND');
+  }
+  if (account.branchId !== branchId) {
+    throw new AppError(403, `Cross-branch ${label} account is forbidden.`, 'CROSS_BRANCH_FORBIDDEN');
+  }
+  if (account.type === 'LOAD_WALLET') {
+    throw new AppError(400, `Easy Load wallets cannot be used as a ${label} account.`, 'INVALID_ACCOUNT_TYPE');
+  }
+  return account;
+}
 
 export const purchaseService = {
   async createPurchase(
@@ -13,206 +46,231 @@ export const purchaseService = {
       purchaseNo?: string;
       supplierId: string;
       branchId: string;
-      supplierInvoiceNo?: string;
+      supplierInvoiceNo?: string | null;
       purchaseDate?: Date;
       discountAmount: number;
       taxAmount: number;
       additionalCharges: number;
       paidAmount: number;
       paymentMethod?: string;
-      paymentAccountId?: string;
-      notes?: string;
-      idempotencyKey?: string;
+      paymentAccountId?: string | null;
+      notes?: string | null;
+      idempotencyKey?: string | null;
       lines: Array<{
         productId: string;
         quantity: number;
         unitCost: number;
         devices?: Array<{
           imei1: string;
-          imei2?: string;
-          serialNumber?: string;
+          imei2?: string | null;
+          serialNumber?: string | null;
           condition: string;
         }>;
       }>;
     }
   ) {
     const branchId = resolveOperationalBranch(auth, data.branchId, true);
+    const branch = await prisma.branch.findUnique({ where: { id: branchId } });
+    if (!branch || branch.status !== 'ACTIVE') {
+      throw new AppError(400, 'Selected branch must exist and be ACTIVE.', 'INVALID_BRANCH');
+    }
 
-    if (data.idempotencyKey) {
+    const cleanIdem = data.idempotencyKey?.trim() || undefined;
+    if (cleanIdem) {
       const existing = await prisma.purchase.findUnique({
-        where: { idempotencyKey: data.idempotencyKey },
-        include: { lines: true },
+        where: { idempotencyKey: cleanIdem },
+        include: { lines: true, supplier: true },
       });
-      if (existing) return existing;
+      if (existing) {
+        if (existing.branchId !== branchId) {
+          throw new AppError(403, 'Cross-branch idempotency conflict.', 'CROSS_BRANCH_FORBIDDEN');
+        }
+        return existing;
+      }
     }
 
     const supplier = await prisma.supplier.findUnique({ where: { id: data.supplierId } });
     if (!supplier || supplier.status !== 'ACTIVE') {
       throw new AppError(404, 'Active supplier not found.', 'SUPPLIER_NOT_FOUND');
     }
+    // BUG-PUR-04: Reject cross-branch supplier procurement
+    if (supplier.branchId && supplier.branchId !== branchId) {
+      throw new AppError(403, 'Cannot post a purchase against a supplier belonging to another branch.', 'CROSS_BRANCH_FORBIDDEN');
+    }
 
     const purchaseNo = (data.purchaseNo || `PUR-${Date.now()}`).trim().toUpperCase();
     const dupNo = await prisma.purchase.findUnique({ where: { purchaseNo } });
     if (dupNo) throw new AppError(409, `Purchase "${purchaseNo}" already exists.`, 'DUPLICATE_PURCHASE');
 
-    // Server-side calculation
+    // Server-side totals validation
     let subtotal = 0;
     for (const l of data.lines) {
       subtotal = roundMoney(subtotal + l.quantity * l.unitCost);
     }
-    const grandTotal = roundMoney(
-      Math.max(0, subtotal - data.discountAmount + data.taxAmount + data.additionalCharges)
-    );
-    const paidAmount = roundMoney(data.paidAmount);
+    const discountAmount = roundMoney(data.discountAmount || 0);
+    const taxAmount = roundMoney(data.taxAmount || 0);
+    const additionalCharges = roundMoney(data.additionalCharges || 0);
+    if (discountAmount > subtotal) {
+      throw new AppError(400, 'Discount cannot exceed purchase subtotal.', 'INVALID_DISCOUNT');
+    }
+    const grandTotal = roundMoney(Math.max(0, subtotal - discountAmount + taxAmount + additionalCharges));
+    const paidAmount = roundMoney(data.paidAmount || 0);
     if (paidAmount > grandTotal) {
       throw new AppError(400, 'Paid amount cannot exceed Grand Total.', 'OVERPAYMENT');
     }
+
+    // BUG-PUR-01: Mandatory valid payment account whenever paidAmount > 0
+    const cleanPayAccId = data.paymentAccountId?.trim() || null;
+    if (paidAmount > 0 && !cleanPayAccId) {
+      throw new AppError(
+        400,
+        'A valid branch payment account is required when paid amount is greater than zero.',
+        'PAYMENT_ACCOUNT_REQUIRED'
+      );
+    }
+
     const outstandingAmount = roundMoney(grandTotal - paidAmount);
     const paymentStatus =
       paidAmount === 0 ? 'UNPAID' : outstandingAmount === 0 ? 'PAID' : 'PARTIALLY_PAID';
 
-    return prisma.$transaction(async (tx) => {
-      const resolvedLines: Array<{
-        productId: string;
-        quantity: number;
-        unitCost: number;
-        lineTotal: number;
-        deviceIds: string[];
-      }> = [];
-
-      for (const l of data.lines) {
-        const product = await tx.product.findUnique({ where: { id: l.productId } });
-        if (!product || product.status !== 'ACTIVE') {
-          throw new AppError(404, `Active product "${l.productId}" not found.`, 'PRODUCT_NOT_FOUND');
+    try {
+      return await prisma.$transaction(async (tx) => {
+        if (paidAmount > 0 && cleanPayAccId) {
+          await validatePaymentAccount(tx, cleanPayAccId, branchId, 'payment');
         }
 
-        const deviceIds: string[] = [];
-        if (product.imeiTracked) {
-          if (!l.devices || l.devices.length !== l.quantity) {
-            throw new AppError(
-              400,
-              `IMEI-tracked product "${product.name}" requires exact device list matching quantity.`,
-              'IMEI_COUNT_MISMATCH'
-            );
+        const resolvedLines: Array<{
+          productId: string;
+          quantity: number;
+          unitCost: number;
+          lineTotal: number;
+          deviceIds: string[];
+        }> = [];
+
+        for (const l of data.lines) {
+          const product = await tx.product.findUnique({ where: { id: l.productId } });
+          if (!product) {
+            throw new AppError(404, `Product "${l.productId}" not found.`, 'PRODUCT_NOT_FOUND');
           }
-          for (const dev of l.devices) {
-            const dupImei = await tx.inventoryDevice.findUnique({ where: { imei1: dev.imei1.trim() } });
-            if (dupImei) {
-              throw new AppError(409, `Duplicate IMEI "${dev.imei1}" already exists.`, 'DUPLICATE_IMEI');
+          if (product.status !== 'ACTIVE') {
+            throw new AppError(400, `Cannot purchase inactive product "${product.name}".`, 'PRODUCT_INACTIVE');
+          }
+
+          let deviceIds: string[] = [];
+          if (product.imeiTracked) {
+            if (!l.devices || l.devices.length !== l.quantity) {
+              throw new AppError(
+                400,
+                `IMEI-tracked product "${product.name}" requires exact device list matching quantity.`,
+                'IMEI_COUNT_MISMATCH'
+              );
             }
-            const createdDev = await tx.inventoryDevice.create({
-              data: {
-                productId: product.id,
-                branchId,
-                imei1: dev.imei1.trim(),
-                imei2: dev.imei2?.trim(),
-                serialNumber: dev.serialNumber?.trim(),
-                condition: dev.condition,
-                acquisitionCost: l.unitCost,
-                stockStatus: 'AVAILABLE',
-                sourceReference: purchaseNo,
-              },
-            });
-            deviceIds.push(createdDev.id);
+            const createdDevs = await stockMovementService.createDevicesTx(
+              tx,
+              product,
+              branchId,
+              purchaseNo,
+              l.unitCost,
+              l.devices
+            );
+            deviceIds = createdDevs.map((d: any) => d.id);
           }
-        }
 
-        await tx.fifoCostLayer.create({
-          data: {
-            branchId,
+          await tx.fifoCostLayer.create({
+            data: {
+              branchId,
+              productId: product.id,
+              initialQty: l.quantity,
+              remainingQty: l.quantity,
+              unitCost: l.unitCost,
+              sourceType: 'PURCHASE_IN',
+              sourceReference: purchaseNo,
+            },
+          });
+
+          await tx.branchStock.upsert({
+            where: { branchId_productId: { branchId, productId: product.id } },
+            create: { branchId, productId: product.id, quantity: l.quantity },
+            update: { quantity: { increment: l.quantity } },
+          });
+
+          await tx.stockMovement.create({
+            data: {
+              branchId,
+              productId: product.id,
+              movementType: 'PURCHASE_IN',
+              quantity: l.quantity,
+              unitCost: l.unitCost,
+              totalCost: roundMoney(l.quantity * l.unitCost),
+              sourceReference: purchaseNo,
+              actorUserId: auth.userId,
+            },
+          });
+
+          resolvedLines.push({
             productId: product.id,
-            initialQty: l.quantity,
-            remainingQty: l.quantity,
-            unitCost: l.unitCost,
-            sourceType: 'PURCHASE_IN',
-            sourceReference: purchaseNo,
-          },
-        });
-
-        await tx.branchStock.upsert({
-          where: { branchId_productId: { branchId, productId: product.id } },
-          create: { branchId, productId: product.id, quantity: l.quantity },
-          update: { quantity: { increment: l.quantity } },
-        });
-
-        await tx.stockMovement.create({
-          data: {
-            branchId,
-            productId: product.id,
-            movementType: 'PURCHASE_IN',
             quantity: l.quantity,
             unitCost: l.unitCost,
-            totalCost: roundMoney(l.quantity * l.unitCost),
-            sourceReference: purchaseNo,
-            actorUserId: auth.userId,
+            lineTotal: roundMoney(l.quantity * l.unitCost),
+            deviceIds,
+          });
+        }
+
+        const purchase = await tx.purchase.create({
+          data: {
+            purchaseNo,
+            supplierId: supplier.id,
+            branchId,
+            supplierInvoiceNo: data.supplierInvoiceNo?.trim() || null,
+            purchaseDate: data.purchaseDate ?? new Date(),
+            subtotal,
+            discountAmount,
+            taxAmount,
+            additionalCharges,
+            grandTotal,
+            paidAmount,
+            outstandingAmount,
+            paymentStatus,
+            paymentMethod: paidAmount === 0 ? 'CREDIT' : data.paymentMethod || 'CASH',
+            paymentAccountId: paidAmount > 0 ? cleanPayAccId : null,
+            notes: data.notes?.trim() || null,
+            idempotencyKey: cleanIdem,
+            enteredById: auth.userId,
+            lines: { create: resolvedLines },
           },
+          include: { lines: { include: { product: true } }, supplier: true, branch: { select: { id: true, name: true, code: true } } },
         });
 
-        resolvedLines.push({
-          productId: product.id,
-          quantity: l.quantity,
-          unitCost: l.unitCost,
-          lineTotal: roundMoney(l.quantity * l.unitCost),
-          deviceIds,
-        });
-      }
-
-      const purchase = await tx.purchase.create({
-        data: {
-          purchaseNo,
-          supplierId: supplier.id,
-          branchId,
-          supplierInvoiceNo: data.supplierInvoiceNo?.trim(),
-          purchaseDate: data.purchaseDate ?? new Date(),
-          subtotal,
-          discountAmount: roundMoney(data.discountAmount),
-          taxAmount: roundMoney(data.taxAmount),
-          additionalCharges: roundMoney(data.additionalCharges),
-          grandTotal,
-          paidAmount,
-          outstandingAmount,
-          paymentStatus,
-          paymentMethod: data.paymentMethod,
-          paymentAccountId: data.paymentAccountId,
-          notes: data.notes?.trim(),
-          idempotencyKey: data.idempotencyKey,
-          enteredById: auth.userId,
-          lines: { create: resolvedLines },
-        },
-        include: { lines: true },
-      });
-
-      // Supplier Ledger: Credit full grandTotal, Debit immediate paidAmount
-      await tx.supplierLedgerEntry.create({
-        data: {
-          supplierId: supplier.id,
-          branchId,
-          entryType: 'CREDIT_PURCHASE',
-          referenceNo: purchaseNo,
-          description: `Purchase ${purchaseNo}`,
-          credit: grandTotal,
-          debit: 0,
-          actorUserId: auth.userId,
-        },
-      });
-
-      if (paidAmount > 0) {
+        // Supplier Ledger: Credit full grandTotal, Debit immediate paidAmount
         await tx.supplierLedgerEntry.create({
           data: {
             supplierId: supplier.id,
             branchId,
-            entryType: 'SUPPLIER_PAYMENT',
+            entryType: 'CREDIT_PURCHASE',
             referenceNo: purchaseNo,
-            description: `Upfront payment for ${purchaseNo}`,
-            debit: paidAmount,
-            credit: 0,
+            description: `Purchase ${purchaseNo}`,
+            credit: grandTotal,
+            debit: 0,
             actorUserId: auth.userId,
           },
         });
 
-        if (data.paymentAccountId) {
+        if (paidAmount > 0 && cleanPayAccId) {
+          await tx.supplierLedgerEntry.create({
+            data: {
+              supplierId: supplier.id,
+              branchId,
+              entryType: 'SUPPLIER_PAYMENT',
+              referenceNo: purchaseNo,
+              description: `Upfront payment for ${purchaseNo}`,
+              debit: paidAmount,
+              credit: 0,
+              actorUserId: auth.userId,
+            },
+          });
+
           await accountService.postLedgerMovementTx(tx, {
-            accountId: data.paymentAccountId,
+            accountId: cleanPayAccId,
             branchId,
             entryType: 'PURCHASE_PAYMENT',
             sourceModule: 'PURCHASE',
@@ -224,21 +282,32 @@ export const purchaseService = {
             actorUserId: auth.userId,
           });
         }
-      }
 
-      await tx.auditLog.create({
-        data: {
-          actorUserId: auth.userId,
-          branchId,
-          action: 'PURCHASE_POSTED',
-          entityType: 'PURCHASE',
-          entityId: purchase.id,
-          details: { purchaseNo, grandTotal, paidAmount, outstandingAmount },
-        },
+        await tx.auditLog.create({
+          data: {
+            actorUserId: auth.userId,
+            branchId,
+            action: 'PURCHASE_POSTED',
+            entityType: 'PURCHASE',
+            entityId: purchase.id,
+            details: {
+              purchaseNo,
+              grandTotal,
+              discountAmount,
+              taxAmount,
+              additionalCharges,
+              paidAmount,
+              outstandingAmount,
+              paymentAccountId: paidAmount > 0 ? cleanPayAccId : null,
+            },
+          },
+        });
+
+        return purchase;
       });
-
-      return purchase;
-    });
+    } catch (err) {
+      throwMappedPurchasePrismaError(err);
+    }
   },
 
   async recordSupplierPayment(
@@ -248,63 +317,111 @@ export const purchaseService = {
       branchId: string;
       amount: number;
       paymentMethod: string;
-      paymentAccountId?: string;
+      paymentAccountId: string;
+      allowAdvance?: boolean;
       paymentDate?: Date;
-      reference?: string;
-      notes?: string;
-      idempotencyKey?: string;
+      reference?: string | null;
+      notes?: string | null;
+      idempotencyKey?: string | null;
     }
   ) {
     const branchId = resolveOperationalBranch(auth, data.branchId, true);
+    const branch = await prisma.branch.findUnique({ where: { id: branchId } });
+    if (!branch || branch.status !== 'ACTIVE') {
+      throw new AppError(400, 'Selected branch must exist and be ACTIVE.', 'INVALID_BRANCH');
+    }
 
-    if (data.idempotencyKey) {
+    const cleanPayAccId = data.paymentAccountId?.trim();
+    if (!cleanPayAccId) {
+      throw new AppError(400, 'A valid payment account is required for supplier payments.', 'PAYMENT_ACCOUNT_REQUIRED');
+    }
+
+    const cleanIdem = data.idempotencyKey?.trim() || undefined;
+    if (cleanIdem) {
       const existing = await prisma.supplierPayment.findUnique({
-        where: { idempotencyKey: data.idempotencyKey },
+        where: { idempotencyKey: cleanIdem },
       });
-      if (existing) return existing;
+      if (existing) {
+        if (existing.branchId !== branchId) {
+          throw new AppError(403, 'Cross-branch idempotency conflict.', 'CROSS_BRANCH_FORBIDDEN');
+        }
+        return existing;
+      }
     }
 
     const supplier = await prisma.supplier.findUnique({ where: { id: data.supplierId } });
     if (!supplier || supplier.status !== 'ACTIVE') {
       throw new AppError(404, 'Active supplier not found.', 'SUPPLIER_NOT_FOUND');
     }
+    // BUG-PUR-04: Reject cross-branch supplier payments
+    if (supplier.branchId && supplier.branchId !== branchId) {
+      throw new AppError(403, 'Cannot record a payment against a supplier belonging to another branch.', 'CROSS_BRANCH_FORBIDDEN');
+    }
 
     const amount = roundMoney(data.amount);
+    if (amount <= 0) {
+      throw new AppError(400, 'Payment amount must be greater than zero.', 'INVALID_AMOUNT');
+    }
     const paymentNo = `SPAY-${Date.now()}`;
 
-    return prisma.$transaction(async (tx) => {
-      const payment = await tx.supplierPayment.create({
-        data: {
-          paymentNo,
-          supplierId: supplier.id,
-          branchId,
-          amount,
-          paymentMethod: data.paymentMethod,
-          paymentAccountId: data.paymentAccountId,
-          paymentDate: data.paymentDate ?? new Date(),
-          reference: data.reference?.trim(),
-          notes: data.notes?.trim(),
-          idempotencyKey: data.idempotencyKey,
-          paidById: auth.userId,
-        },
-      });
+    try {
+      return await prisma.$transaction(async (tx) => {
+        // Lock supplier row to serialize concurrent payable / advance checks
+        await tx.$queryRaw`SELECT id FROM "Supplier" WHERE id = ${supplier.id} FOR UPDATE`;
+        await validatePaymentAccount(tx, cleanPayAccId, branchId, 'payment');
 
-      await tx.supplierLedgerEntry.create({
-        data: {
-          supplierId: supplier.id,
-          branchId,
-          entryType: 'SUPPLIER_PAYMENT',
-          referenceNo: paymentNo,
-          description: `Supplier payment ${paymentNo}`,
-          debit: amount,
-          credit: 0,
-          actorUserId: auth.userId,
-        },
-      });
+        // BUG-PUR-05: Compute canonical branch payable before payment & require explicit advance authorization
+        const ledgerAgg = await tx.supplierLedgerEntry.aggregate({
+          where: { supplierId: supplier.id, branchId },
+          _sum: { credit: true, debit: true },
+        });
+        const closingPayable = roundMoney(
+          Number(ledgerAgg._sum.credit || 0) - Number(ledgerAgg._sum.debit || 0)
+        );
+        const maxWithoutAdvance = Math.max(0, closingPayable);
+        if (amount > maxWithoutAdvance && !data.allowAdvance) {
+          throw new AppError(
+            400,
+            `Payment (Rs ${amount.toLocaleString()}) exceeds open payable (Rs ${maxWithoutAdvance.toLocaleString()}). Explicit advance authorization is required.`,
+            'ADVANCE_NOT_AUTHORIZED'
+          );
+        }
 
-      if (data.paymentAccountId) {
+        const payment = await tx.supplierPayment.create({
+          data: {
+            paymentNo,
+            supplierId: supplier.id,
+            branchId,
+            amount,
+            paymentMethod: data.paymentMethod,
+            paymentAccountId: cleanPayAccId,
+            paymentDate: data.paymentDate ?? new Date(),
+            reference: data.reference?.trim() || null,
+            notes: data.notes?.trim() || null,
+            idempotencyKey: cleanIdem,
+            paidById: auth.userId,
+          },
+          include: { supplier: true },
+        });
+
+        await tx.supplierLedgerEntry.create({
+          data: {
+            supplierId: supplier.id,
+            branchId,
+            entryType: 'SUPPLIER_PAYMENT',
+            referenceNo: paymentNo,
+            description:
+              amount > maxWithoutAdvance
+                ? `Supplier payment / advance ${paymentNo}`
+                : `Supplier payment ${paymentNo}`,
+            debit: amount,
+            credit: 0,
+            actorUserId: auth.userId,
+          },
+        });
+
         await accountService.postLedgerMovementTx(tx, {
-          accountId: data.paymentAccountId,
+          accountId: cleanPayAccId,
           branchId,
           entryType: 'SUPPLIER_PAYMENT',
           sourceModule: 'SUPPLIER_PAYMENT',
@@ -315,21 +432,29 @@ export const purchaseService = {
           amount,
           actorUserId: auth.userId,
         });
-      }
 
-      await tx.auditLog.create({
-        data: {
-          actorUserId: auth.userId,
-          branchId,
-          action: 'SUPPLIER_PAYMENT_POSTED',
-          entityType: 'SUPPLIER_PAYMENT',
-          entityId: payment.id,
-          details: { paymentNo, amount },
-        },
+        await tx.auditLog.create({
+          data: {
+            actorUserId: auth.userId,
+            branchId,
+            action: 'SUPPLIER_PAYMENT_POSTED',
+            entityType: 'SUPPLIER_PAYMENT',
+            entityId: payment.id,
+            details: {
+              paymentNo,
+              amount,
+              paymentAccountId: cleanPayAccId,
+              isAdvance: amount > maxWithoutAdvance,
+              payableBefore: closingPayable,
+            },
+          },
+        });
+
+        return payment;
       });
-
-      return payment;
-    });
+    } catch (err) {
+      throwMappedPurchasePrismaError(err);
+    }
   },
 
   async postPurchaseReturn(
@@ -339,9 +464,9 @@ export const purchaseService = {
       branchId: string;
       refundAmount: number;
       refundMethod?: string;
-      refundAccountId?: string;
+      refundAccountId?: string | null;
       reason: string;
-      idempotencyKey?: string;
+      idempotencyKey?: string | null;
       lines: Array<{
         productId: string;
         quantity: number;
@@ -350,153 +475,273 @@ export const purchaseService = {
     }
   ) {
     const branchId = resolveOperationalBranch(auth, data.branchId, true);
-
-    if (data.idempotencyKey) {
-      const existing = await prisma.purchaseReturn.findUnique({
-        where: { idempotencyKey: data.idempotencyKey },
-        include: { lines: true },
-      });
-      if (existing) return existing;
+    const branch = await prisma.branch.findUnique({ where: { id: branchId } });
+    if (!branch || branch.status !== 'ACTIVE') {
+      throw new AppError(400, 'Selected branch must exist and be ACTIVE.', 'INVALID_BRANCH');
     }
 
-    const purchase = await prisma.purchase.findUnique({
-      where: { id: data.purchaseId },
-      include: { lines: true, returns: { include: { lines: true } } },
-    });
-    if (!purchase || purchase.branchId !== branchId) {
-      throw new AppError(404, 'Purchase not found in this branch.', 'PURCHASE_NOT_FOUND');
+    const cleanIdem = data.idempotencyKey?.trim() || undefined;
+    if (cleanIdem) {
+      const existing = await prisma.purchaseReturn.findUnique({
+        where: { idempotencyKey: cleanIdem },
+        include: { lines: { include: { product: true } }, supplier: true, purchase: true },
+      });
+      if (existing) {
+        if (existing.branchId !== branchId) {
+          throw new AppError(403, 'Cross-branch idempotency conflict.', 'CROSS_BRANCH_FORBIDDEN');
+        }
+        return existing;
+      }
+    }
+
+    const refundAmount = roundMoney(data.refundAmount || 0);
+    if (refundAmount < 0) {
+      throw new AppError(400, 'Refund amount cannot be negative.', 'INVALID_REFUND_AMOUNT');
+    }
+    const cleanRefundAccId = data.refundAccountId?.trim() || null;
+    if (refundAmount > 0 && !cleanRefundAccId) {
+      throw new AppError(
+        400,
+        'A valid receiving account is required when refund amount is greater than zero.',
+        'PAYMENT_ACCOUNT_REQUIRED'
+      );
     }
 
     const returnNo = `PRET-${Date.now()}`;
 
-    return prisma.$transaction(async (tx) => {
-      let totalReturnVal = 0;
-      const resolvedLines: Array<{
-        productId: string;
-        quantity: number;
-        unitCost: number;
-        lineTotal: number;
-        deviceIds: string[];
-      }> = [];
+    try {
+      return await prisma.$transaction(async (tx) => {
+        // Lock purchase row to prevent concurrent over-returns
+        await tx.$queryRaw`SELECT id FROM "Purchase" WHERE id = ${data.purchaseId} FOR UPDATE`;
 
-      for (const reqLine of data.lines) {
-        const origLine = purchase.lines.find((l) => l.productId === reqLine.productId);
-        if (!origLine) {
-          throw new AppError(400, `Product "${reqLine.productId}" not in original purchase.`, 'INVALID_RETURN_PRODUCT');
-        }
-        const alreadyReturned = purchase.returns
-          .flatMap((r) => r.lines)
-          .filter((rl) => rl.productId === reqLine.productId)
-          .reduce((s, rl) => s + rl.quantity, 0);
-
-        if (reqLine.quantity > origLine.quantity - alreadyReturned) {
-          throw new AppError(400, 'Return quantity exceeds remaining purchased quantity.', 'EXCESS_RETURN_QTY');
-        }
-
-        const stock = await tx.branchStock.findUnique({
-          where: { branchId_productId: { branchId, productId: reqLine.productId } },
+        const purchase = await tx.purchase.findUnique({
+          where: { id: data.purchaseId },
+          include: { lines: true, returns: { include: { lines: true } } },
         });
-        if (!stock || stock.quantity < reqLine.quantity) {
-          throw new AppError(400, 'Insufficient branch stock for purchase return.', 'INSUFFICIENT_STOCK');
+        if (!purchase) {
+          throw new AppError(404, 'Purchase not found.', 'PURCHASE_NOT_FOUND');
+        }
+        // BUG-PUR-04: Reject cross-branch purchase returns
+        resolveOperationalBranch(auth, purchase.branchId, true);
+        if (purchase.branchId !== branchId) {
+          throw new AppError(403, 'Purchase belongs to another branch.', 'CROSS_BRANCH_FORBIDDEN');
         }
 
-        if (reqLine.deviceIds && reqLine.deviceIds.length > 0) {
-          if (reqLine.deviceIds.length !== reqLine.quantity) {
-            throw new AppError(400, 'Device count must match return quantity.', 'IMEI_COUNT_MISMATCH');
-          }
-          const devs = await tx.inventoryDevice.findMany({
-            where: { id: { in: reqLine.deviceIds }, branchId, stockStatus: 'AVAILABLE' },
-          });
-          if (devs.length !== reqLine.quantity) {
-            throw new AppError(400, 'One or more devices are not AVAILABLE for return.', 'DEVICE_UNAVAILABLE');
-          }
-          await tx.inventoryDevice.updateMany({
-            where: { id: { in: reqLine.deviceIds } },
-            data: { stockStatus: 'RETURNED_TO_SUPPLIER' },
-          });
+        // Lock supplier row before payable-first refund check
+        await tx.$queryRaw`SELECT id FROM "Supplier" WHERE id = ${purchase.supplierId} FOR UPDATE`;
+
+        if (refundAmount > 0 && cleanRefundAccId) {
+          await validatePaymentAccount(tx, cleanRefundAccId, branchId, 'refund');
         }
 
-        await stockMovementService.consumeFifoLayersTx(tx, branchId, reqLine.productId, reqLine.quantity);
+        // Aggregate requested quantities per productId so duplicate lines in one payload cannot bypass qty cap
+        const qtyByProd = new Map<string, number>();
+        for (const reqLine of data.lines) {
+          qtyByProd.set(reqLine.productId, (qtyByProd.get(reqLine.productId) || 0) + reqLine.quantity);
+        }
 
-        await tx.branchStock.update({
-          where: { branchId_productId: { branchId, productId: reqLine.productId } },
-          data: { quantity: { decrement: reqLine.quantity } },
-        });
+        let totalReturnVal = 0;
+        const resolvedLines: Array<{
+          productId: string;
+          quantity: number;
+          unitCost: number;
+          lineTotal: number;
+          deviceIds: string[];
+        }> = [];
 
-        const lineTotal = roundMoney(reqLine.quantity * origLine.unitCost);
-        totalReturnVal = roundMoney(totalReturnVal + lineTotal);
+        for (const [prodId, totalReqQty] of qtyByProd.entries()) {
+          const origLines = purchase.lines.filter((l) => l.productId === prodId);
+          if (origLines.length === 0) {
+            throw new AppError(400, `Product "${prodId}" not in original purchase.`, 'INVALID_RETURN_PRODUCT');
+          }
+          const origTotalQty = origLines.reduce((s, l) => s + l.quantity, 0);
+          const alreadyReturned = purchase.returns
+            .flatMap((r) => r.lines)
+            .filter((rl) => rl.productId === prodId)
+            .reduce((s, rl) => s + rl.quantity, 0);
 
-        await tx.stockMovement.create({
-          data: {
+          if (totalReqQty > origTotalQty - alreadyReturned) {
+            throw new AppError(400, 'Return quantity exceeds remaining purchased quantity.', 'EXCESS_RETURN_QTY');
+          }
+        }
+
+        for (const reqLine of data.lines) {
+          const origLine = purchase.lines.find((l) => l.productId === reqLine.productId)!;
+          const product = await tx.product.findUnique({ where: { id: reqLine.productId } });
+          if (!product) {
+            throw new AppError(404, `Product "${reqLine.productId}" not found.`, 'PRODUCT_NOT_FOUND');
+          }
+
+          await tx.$queryRaw`
+            SELECT quantity FROM "BranchStock"
+            WHERE "branchId" = ${branchId} AND "productId" = ${reqLine.productId}
+            FOR UPDATE
+          `;
+          const stock = await tx.branchStock.findUnique({
+            where: { branchId_productId: { branchId, productId: reqLine.productId } },
+          });
+          if (!stock || stock.quantity < reqLine.quantity) {
+            throw new AppError(400, 'Insufficient branch stock for purchase return.', 'INSUFFICIENT_STOCK');
+          }
+
+          let selectedDeviceIds: string[] = [];
+          let lineTotal = roundMoney(reqLine.quantity * origLine.unitCost);
+
+          // BUG-PUR-07: Require exact AVAILABLE originating deviceIds for IMEI-tracked returns
+          if (product.imeiTracked) {
+            const devIds = Array.from(new Set(reqLine.deviceIds || []));
+            if (!reqLine.deviceIds || devIds.length !== reqLine.quantity || reqLine.deviceIds.length !== reqLine.quantity) {
+              throw new AppError(
+                400,
+                `IMEI-tracked product "${product.name}" requires exact unique deviceIds matching return quantity.`,
+                'IMEI_COUNT_MISMATCH'
+              );
+            }
+            const purchDevIds = new Set(
+              purchase.lines.filter((l) => l.productId === reqLine.productId).flatMap((l) => l.deviceIds || [])
+            );
+            const devs = await tx.inventoryDevice.findMany({
+              where: {
+                id: { in: devIds },
+                productId: product.id,
+                branchId,
+                stockStatus: 'AVAILABLE',
+              },
+            });
+            if (devs.length !== reqLine.quantity) {
+              throw new AppError(400, 'One or more devices are not AVAILABLE for return.', 'DEVICE_UNAVAILABLE');
+            }
+            for (const d of devs) {
+              if (!purchDevIds.has(d.id) && d.sourceReference !== purchase.purchaseNo) {
+                throw new AppError(
+                  400,
+                  `Device IMEI "${d.imei1}" does not belong to purchase ${purchase.purchaseNo}.`,
+                  'DEVICE_PURCHASE_MISMATCH'
+                );
+              }
+            }
+            await tx.inventoryDevice.updateMany({
+              where: { id: { in: devIds } },
+              data: { stockStatus: 'RETURNED_TO_SUPPLIER' },
+            });
+            selectedDeviceIds = devIds;
+            lineTotal = roundMoney(devs.reduce((s, d) => s + Number(d.acquisitionCost || 0), 0));
+          }
+
+          // BUG-REP-03: Consume originating PURCHASE_IN FIFO layer first instead of oldest unrelated layer
+          const consumedFifoCost = await stockMovementService.consumeFifoFromSourceTx(
+            tx,
             branchId,
+            reqLine.productId,
+            reqLine.quantity,
+            'PURCHASE_IN',
+            purchase.purchaseNo
+          );
+
+          await tx.branchStock.update({
+            where: { branchId_productId: { branchId, productId: reqLine.productId } },
+            data: { quantity: { decrement: reqLine.quantity } },
+          });
+
+          const effectiveLineCost = lineTotal > 0 ? lineTotal : consumedFifoCost;
+          const effectiveUnitCost = reqLine.quantity > 0 ? roundMoney(effectiveLineCost / reqLine.quantity) : origLine.unitCost;
+          totalReturnVal = roundMoney(totalReturnVal + effectiveLineCost);
+
+          await tx.stockMovement.create({
+            data: {
+              branchId,
+              productId: reqLine.productId,
+              movementType: 'PURCHASE_RETURN_OUT',
+              quantity: reqLine.quantity,
+              unitCost: effectiveUnitCost,
+              totalCost: effectiveLineCost,
+              sourceReference: returnNo,
+              reason: data.reason.trim(),
+              actorUserId: auth.userId,
+            },
+          });
+
+          resolvedLines.push({
             productId: reqLine.productId,
-            movementType: 'PURCHASE_RETURN_OUT',
             quantity: reqLine.quantity,
-            unitCost: origLine.unitCost,
-            totalCost: lineTotal,
-            sourceReference: returnNo,
-            reason: data.reason,
+            unitCost: effectiveUnitCost,
+            lineTotal: effectiveLineCost,
+            deviceIds: selectedDeviceIds,
+          });
+        }
+
+        // BUG-PUR-02: Enforce refund cap (never > return value AND payable-first against open supplier payable!)
+        if (refundAmount > totalReturnVal) {
+          throw new AppError(
+            400,
+            `Refund amount (Rs ${refundAmount.toLocaleString()}) cannot exceed return value (Rs ${totalReturnVal.toLocaleString()}).`,
+            'EXCESS_REFUND_AMOUNT'
+          );
+        }
+
+        const ledgerAgg = await tx.supplierLedgerEntry.aggregate({
+          where: { supplierId: purchase.supplierId, branchId },
+          _sum: { credit: true, debit: true },
+        });
+        const supplierPayableBefore = roundMoney(
+          Number(ledgerAgg._sum.credit || 0) - Number(ledgerAgg._sum.debit || 0)
+        );
+        const maxRefundable = Math.max(0, roundMoney(totalReturnVal - Math.max(0, supplierPayableBefore)));
+        if (refundAmount > maxRefundable) {
+          throw new AppError(
+            400,
+            `Refund amount (Rs ${refundAmount.toLocaleString()}) exceeds refundable excess above open supplier payable (max cash refund: Rs ${maxRefundable.toLocaleString()}). Apply the return against unpaid payable first.`,
+            'EXCESS_REFUND_AMOUNT'
+          );
+        }
+
+        const ret = await tx.purchaseReturn.create({
+          data: {
+            returnNo,
+            purchaseId: purchase.id,
+            supplierId: purchase.supplierId,
+            branchId,
+            totalReturnVal,
+            refundAmount,
+            refundMethod: refundAmount > 0 ? data.refundMethod || 'CASH' : null,
+            refundAccountId: refundAmount > 0 ? cleanRefundAccId : null,
+            reason: data.reason.trim(),
+            idempotencyKey: cleanIdem,
             actorUserId: auth.userId,
+            lines: { create: resolvedLines },
           },
+          include: { lines: { include: { product: true } }, supplier: true, purchase: true },
         });
 
-        resolvedLines.push({
-          productId: reqLine.productId,
-          quantity: reqLine.quantity,
-          unitCost: origLine.unitCost,
-          lineTotal,
-          deviceIds: reqLine.deviceIds || [],
-        });
-      }
-
-      const ret = await tx.purchaseReturn.create({
-        data: {
-          returnNo,
-          purchaseId: purchase.id,
-          supplierId: purchase.supplierId,
-          branchId,
-          totalReturnVal,
-          refundAmount: roundMoney(data.refundAmount),
-          refundMethod: data.refundMethod,
-          refundAccountId: data.refundAccountId,
-          reason: data.reason,
-          idempotencyKey: data.idempotencyKey,
-          actorUserId: auth.userId,
-          lines: { create: resolvedLines },
-        },
-        include: { lines: true },
-      });
-
-      await tx.supplierLedgerEntry.create({
-        data: {
-          supplierId: purchase.supplierId,
-          branchId,
-          entryType: 'PURCHASE_RETURN',
-          referenceNo: returnNo,
-          description: `Purchase return ${returnNo}`,
-          debit: totalReturnVal,
-          credit: 0,
-          actorUserId: auth.userId,
-        },
-      });
-
-      if (data.refundAmount > 0) {
         await tx.supplierLedgerEntry.create({
           data: {
             supplierId: purchase.supplierId,
             branchId,
-            entryType: 'PURCHASE_REFUND',
+            entryType: 'PURCHASE_RETURN',
             referenceNo: returnNo,
-            description: `Supplier refund for ${returnNo}`,
-            credit: roundMoney(data.refundAmount),
-            debit: 0,
+            description: `Purchase return ${returnNo} (${purchase.purchaseNo})`,
+            debit: totalReturnVal,
+            credit: 0,
             actorUserId: auth.userId,
           },
         });
 
-        if (data.refundAccountId) {
+        if (refundAmount > 0 && cleanRefundAccId) {
+          await tx.supplierLedgerEntry.create({
+            data: {
+              supplierId: purchase.supplierId,
+              branchId,
+              entryType: 'PURCHASE_REFUND',
+              referenceNo: returnNo,
+              description: `Supplier refund for ${returnNo}`,
+              credit: refundAmount,
+              debit: 0,
+              actorUserId: auth.userId,
+            },
+          });
+
           await accountService.postLedgerMovementTx(tx, {
-            accountId: data.refundAccountId,
+            accountId: cleanRefundAccId,
             branchId,
             entryType: 'SUPPLIER_REFUND',
             sourceModule: 'PURCHASE_RETURN',
@@ -504,61 +749,140 @@ export const purchaseService = {
             referenceNo: returnNo,
             description: `Supplier refund for ${returnNo}`,
             direction: 'IN',
-            amount: roundMoney(data.refundAmount),
+            amount: refundAmount,
             actorUserId: auth.userId,
           });
         }
-      }
 
-      await tx.auditLog.create({
-        data: {
-          actorUserId: auth.userId,
-          branchId,
-          action: 'PURCHASE_RETURN_POSTED',
-          entityType: 'PURCHASE_RETURN',
-          entityId: ret.id,
-          details: { returnNo, totalReturnVal, refundAmount: data.refundAmount },
-        },
+        // Keep voucher remaining outstandingAmount synchronized with net credit reduction (never alters immutable grandTotal)
+        const netCreditReduction = Math.max(0, roundMoney(totalReturnVal - refundAmount));
+        if (purchase.outstandingAmount > 0 && netCreditReduction > 0) {
+          const nextOutstanding = Math.max(0, roundMoney(purchase.outstandingAmount - netCreditReduction));
+          const nextStatus =
+            nextOutstanding === 0
+              ? 'PAID'
+              : purchase.paidAmount > 0
+              ? 'PARTIALLY_PAID'
+              : 'UNPAID';
+          await tx.purchase.update({
+            where: { id: purchase.id },
+            data: { outstandingAmount: nextOutstanding, paymentStatus: nextStatus },
+          });
+        }
+
+        await tx.auditLog.create({
+          data: {
+            actorUserId: auth.userId,
+            branchId,
+            action: 'PURCHASE_RETURN_POSTED',
+            entityType: 'PURCHASE_RETURN',
+            entityId: ret.id,
+            details: {
+              returnNo,
+              purchaseNo: purchase.purchaseNo,
+              totalReturnVal,
+              refundAmount,
+              supplierPayableBefore,
+              maxRefundable,
+              refundAccountId: refundAmount > 0 ? cleanRefundAccId : null,
+            },
+          },
+        });
+
+        return ret;
       });
-
-      return ret;
-    });
+    } catch (err) {
+      throwMappedPurchasePrismaError(err);
+    }
   },
 
   async listPurchases(auth: AuthContext, requestedBranch?: string) {
     const scopeBranch = resolveOperationalBranch(auth, requestedBranch, false);
-    return prisma.purchase.findMany({
+    const rows = await prisma.purchase.findMany({
       where: scopeBranch === 'ALL' ? undefined : { branchId: scopeBranch },
-      include: { supplier: true, lines: { include: { product: true } } },
+      include: {
+        supplier: true,
+        branch: { select: { id: true, name: true, code: true } },
+        lines: { include: { product: true } },
+      },
       orderBy: { createdAt: 'desc' },
     });
+    const [userMap, accMap] = await Promise.all([
+      buildUserMap(rows.map((r) => r.enteredById)),
+      buildAccountMap(rows.map((r) => r.paymentAccountId)),
+    ]);
+    return rows.map((r) => ({
+      ...r,
+      enteredByName: userMap.get(r.enteredById) || 'Authorized User',
+      paymentAccountName: r.paymentAccountId ? accMap.get(r.paymentAccountId) || undefined : undefined,
+    }));
   },
 
-  async getPurchaseById(id: string) {
+  async getPurchaseById(auth: AuthContext, id: string) {
     const purchase = await prisma.purchase.findUnique({
       where: { id },
-      include: { supplier: true, lines: { include: { product: true } }, returns: true },
+      include: {
+        supplier: true,
+        branch: { select: { id: true, name: true, code: true } },
+        lines: { include: { product: true } },
+        returns: { include: { lines: { include: { product: true } } } },
+      },
     });
     if (!purchase) throw new AppError(404, 'Purchase not found.', 'NOT_FOUND');
-    return purchase;
+
+    // BUG-PUR-04: Cross-branch purchase detail read isolation
+    resolveOperationalBranch(auth, purchase.branchId, false);
+
+    const [userMap, accMap] = await Promise.all([
+      buildUserMap([purchase.enteredById]),
+      buildAccountMap([purchase.paymentAccountId]),
+    ]);
+    return {
+      ...purchase,
+      enteredByName: userMap.get(purchase.enteredById) || 'Authorized User',
+      paymentAccountName: purchase.paymentAccountId ? accMap.get(purchase.paymentAccountId) || undefined : undefined,
+    };
   },
 
   async listSupplierPayments(auth: AuthContext, requestedBranch?: string) {
     const scopeBranch = resolveOperationalBranch(auth, requestedBranch, false);
-    return prisma.supplierPayment.findMany({
+    const rows = await prisma.supplierPayment.findMany({
       where: scopeBranch === 'ALL' ? undefined : { branchId: scopeBranch },
-      include: { supplier: true },
+      include: { supplier: true, branch: { select: { id: true, name: true, code: true } } },
       orderBy: { createdAt: 'desc' },
     });
+    const [userMap, accMap] = await Promise.all([
+      buildUserMap(rows.map((r) => r.paidById)),
+      buildAccountMap(rows.map((r) => r.paymentAccountId)),
+    ]);
+    return rows.map((r) => ({
+      ...r,
+      paidByName: userMap.get(r.paidById) || 'Authorized User',
+      paymentAccountName: r.paymentAccountId ? accMap.get(r.paymentAccountId) || undefined : undefined,
+    }));
   },
 
   async listPurchaseReturns(auth: AuthContext, requestedBranch?: string) {
     const scopeBranch = resolveOperationalBranch(auth, requestedBranch, false);
-    return prisma.purchaseReturn.findMany({
+    const rows = await prisma.purchaseReturn.findMany({
       where: scopeBranch === 'ALL' ? undefined : { branchId: scopeBranch },
-      include: { supplier: true, lines: { include: { product: true } } },
+      include: {
+        supplier: true,
+        purchase: { select: { id: true, purchaseNo: true } },
+        branch: { select: { id: true, name: true, code: true } },
+        lines: { include: { product: true } },
+      },
       orderBy: { createdAt: 'desc' },
     });
+    const [userMap, accMap] = await Promise.all([
+      buildUserMap(rows.map((r) => r.actorUserId)),
+      buildAccountMap(rows.map((r) => r.refundAccountId)),
+    ]);
+    return rows.map((r) => ({
+      ...r,
+      actorUserName: userMap.get(r.actorUserId) || 'Authorized User',
+      refundAccountName: r.refundAccountId ? accMap.get(r.refundAccountId) || undefined : undefined,
+    }));
   },
 
   async listOutstandingPurchases(auth: AuthContext, requestedBranch?: string) {

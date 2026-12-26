@@ -7,7 +7,6 @@ import React, { useState } from 'react';
 import { purchaseApiService } from '../../services/purchases/purchaseApiService';
 import { mapApiSupplier } from '../../services/api/domainMappers';
 import { Supplier, SupplierBalanceType } from '../../types/purchases';
-import { supplierMockService } from '../../services/purchases/supplierMockService';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
 import { Input } from '../ui/input';
@@ -34,8 +33,14 @@ export const AddSupplierModal: React.FC<AddSupplierModalProps> = ({
   const isEditing = Boolean(supplier);
 
   const [name, setName] = useState(supplier?.name || '');
-  const [supplierCode, setSupplierCode] = useState(
-    supplier?.supplierCode || supplierMockService.generateNextSupplierCode()
+  const [supplierCode, setSupplierCode] = useState(supplier?.supplierCode || '');
+  const [targetBranchId, setTargetBranchId] = useState(
+    (supplier as any)?.branchId ||
+      (isSuperAdmin
+        ? currentBranchId !== 'ALL'
+          ? currentBranchId
+          : ''
+        : session?.assignedBranch || '')
   );
   const [phone, setPhone] = useState(supplier?.phone || '');
   const [alternatePhone, setAlternatePhone] = useState(supplier?.alternatePhone || '');
@@ -44,8 +49,8 @@ export const AddSupplierModal: React.FC<AddSupplierModalProps> = ({
   const [address, setAddress] = useState(supplier?.address || '');
   const [city, setCity] = useState(supplier?.city || '');
 
-  // Opening balance fields (locked if activity exists)
-  const hasActivity = isEditing && supplier ? supplierMockService.hasSupplierActivity(supplier.id) : false;
+  // Opening balance fields (locked if activity exists or when editing)
+  const hasActivity = Boolean(isEditing && ((supplier as any)?.hasActivity || supplier?.openingBalance));
   const [openingBalance, setOpeningBalance] = useState(
     supplier ? String(supplier.openingBalance) : '0'
   );
@@ -84,7 +89,13 @@ export const AddSupplierModal: React.FC<AddSupplierModalProps> = ({
       return;
     }
 
-    const opBal = Math.max(0, Number(openingBalance) || 0);
+    const rawOpBal = openingBalanceType === 'NONE' ? 0 : Math.max(0, Number(openingBalance) || 0);
+    const signedOpBal = openingBalanceType === 'ADVANCE' ? -rawOpBal : rawOpBal;
+
+    if (!isEditing && signedOpBal !== 0 && !targetBranchId) {
+      setFormError('Select a target branch when setting a non-zero opening balance.');
+      return;
+    }
 
     setIsSubmitting(true);
     try {
@@ -92,10 +103,10 @@ export const AddSupplierModal: React.FC<AddSupplierModalProps> = ({
         const res = await purchaseApiService.updateSupplier(supplier.id, {
           name: name.trim(),
           phone: phone.trim(),
-          ...(email.trim() ? { email: email.trim() } : {}),
-          ...(contactPerson.trim() ? { contactPerson: contactPerson.trim() } : {}),
-          ...(address.trim() ? { address: address.trim() } : {}),
-          ...(notes.trim() ? { notes: notes.trim() } : {}),
+          email: email.trim() || null,
+          contactPerson: contactPerson.trim() || null,
+          address: address.trim() || null,
+          notes: notes.trim() || null,
           status,
         });
         onSuccess(mapApiSupplier(res.supplier));
@@ -107,9 +118,9 @@ export const AddSupplierModal: React.FC<AddSupplierModalProps> = ({
           ...(email.trim() ? { email: email.trim() } : {}),
           ...(contactPerson.trim() ? { contactPerson: contactPerson.trim() } : {}),
           ...(address.trim() ? { address: address.trim() } : {}),
-          openingBalance: opBal,
+          openingBalance: signedOpBal,
           ...(notes.trim() ? { notes: notes.trim() } : {}),
-          ...(currentBranchId && currentBranchId !== 'ALL' ? { branchId: currentBranchId } : {}),
+          ...(targetBranchId ? { branchId: targetBranchId } : {}),
         });
         onSuccess(mapApiSupplier(res.supplier));
       }
@@ -179,7 +190,7 @@ export const AddSupplierModal: React.FC<AddSupplierModalProps> = ({
               Vendor Identity
             </span>
 
-            <FormField label="Supplier Name *" required>
+            <FormField label="Supplier Name" required>
               <Input
                 placeholder="e.g. ABC Mobiles Distribution"
                 value={name}
@@ -190,17 +201,17 @@ export const AddSupplierModal: React.FC<AddSupplierModalProps> = ({
             </FormField>
 
             <div className="grid grid-cols-2 gap-2">
-              <FormField label="Supplier Code *" required>
+              <FormField label="Supplier Code (optional)">
                 <Input
+                  placeholder="Auto (SUP-...)"
                   value={supplierCode}
                   onChange={(e) => setSupplierCode(e.target.value.toUpperCase())}
                   className="text-xs font-mono"
                   disabled={isEditing}
-                  required
                 />
               </FormField>
 
-              <FormField label="Contact Person *" required>
+              <FormField label="Contact Person" required>
                 <Input
                   placeholder="e.g. Muhammad Tariq"
                   value={contactPerson}
@@ -212,7 +223,7 @@ export const AddSupplierModal: React.FC<AddSupplierModalProps> = ({
             </div>
 
             <div className="grid grid-cols-2 gap-2">
-              <FormField label="Primary Phone *" required>
+              <FormField label="Primary Phone" required>
                 <Input
                   placeholder="03001234567"
                   value={phone}
@@ -242,7 +253,7 @@ export const AddSupplierModal: React.FC<AddSupplierModalProps> = ({
               />
             </FormField>
 
-            <FormField label="Business Address *" required>
+            <FormField label="Business Address" required>
               <Input
                 placeholder="Shop number, plaza, street"
                 value={address}
@@ -252,7 +263,7 @@ export const AddSupplierModal: React.FC<AddSupplierModalProps> = ({
               />
             </FormField>
 
-            <FormField label="City *" required>
+            <FormField label="City" required>
               <Input
                 placeholder="e.g. Lahore, Karachi, Faisalabad"
                 value={city}
@@ -261,6 +272,23 @@ export const AddSupplierModal: React.FC<AddSupplierModalProps> = ({
                 required
               />
             </FormField>
+
+            {!isEditing && isSuperAdmin && (
+              <FormField label="Assigned Branch (required if opening balance ≠ 0)">
+                <select
+                  value={targetBranchId}
+                  onChange={(e) => setTargetBranchId(e.target.value)}
+                  className="w-full h-10 px-3 text-xs bg-slate-50 border border-slate-200 rounded-lg font-semibold text-slate-800"
+                >
+                  <option value="">Global (All Branches — zero opening balance only)</option>
+                  {branches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}{b.code ? ` (${b.code})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </FormField>
+            )}
           </div>
 
           {/* OPENING BALANCE & FINANCIAL BASELINE */}

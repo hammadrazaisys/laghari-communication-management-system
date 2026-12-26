@@ -120,6 +120,7 @@ enum DeviceStatus {
   IN_TRANSIT
   RETURNED_TO_SUPPLIER
   DAMAGED
+  REMOVED
 }
 
 enum TransferStatus {
@@ -221,8 +222,8 @@ model InventoryDevice {
   branchId        String
   branch          Branch       @relation(fields: [branchId], references: [id])
   imei1           String       @unique
-  imei2           String?
-  serialNumber    String?
+  imei2           String?      @unique
+  serialNumber    String?      @unique
   condition       String       @default("NEW")
   acquisitionCost Float
   stockStatus     DeviceStatus @default(AVAILABLE)
@@ -244,6 +245,7 @@ model StockMovement {
   sourceReference String
   reason          String?
   idempotencyKey  String?      @unique
+  reversalOfId    String?      @unique
   actorUserId     String
   createdAt       DateTime     @default(now())
 }
@@ -277,6 +279,7 @@ model StockCountSession {
   countedQty  Int
   variance    Int
   reason      String
+  status      String   @default("POSTED")
   actorUserId String
   createdAt   DateTime @default(now())
 }

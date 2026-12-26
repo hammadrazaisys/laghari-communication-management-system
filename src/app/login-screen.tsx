@@ -59,9 +59,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
     setIsSubmitting(false);
 
     if (result.success && result.data) {
-      const targetRoute = getDefaultRouteForUser(result.data.user);
-      window.location.hash = targetRoute;
-      onLoginSuccess?.();
+      if (onLoginSuccess) {
+        onLoginSuccess();
+      } else {
+        const targetRoute = getDefaultRouteForUser(result.data.user);
+        window.location.replace(targetRoute);
+      }
     } else if (result.error) {
       setFormError(result.error);
     }
@@ -118,16 +121,24 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
             transition={{ delay: 0.08, duration: 0.3 }}
             className="space-y-2 mb-[18px]"
           >
-            <label className="text-[12px] font-semibold text-slate-700 tracking-tight flex items-center gap-1">
+            <label
+              htmlFor="login-username"
+              className="text-[12px] font-semibold text-slate-700 tracking-tight flex items-center gap-1"
+            >
               <span>EMAIL / USERNAME</span>
-              <span className="text-orange-500">*</span>
+              <span className="text-orange-500" aria-hidden="true">*</span>
             </label>
             <Input
+              id="login-username"
+              name="username"
               type="text"
               inputMode="email"
               autoCapitalize="none"
               autoCorrect="off"
               autoComplete="username"
+              required
+              aria-required="true"
+              aria-invalid={Boolean(activeError)}
               placeholder="Enter email or username"
               value={username}
               onChange={(e) => {
@@ -147,12 +158,20 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
             transition={{ delay: 0.14, duration: 0.3 }}
             className="space-y-2 mb-[16px]"
           >
-            <label className="text-[12px] font-semibold text-slate-700 tracking-tight flex items-center gap-1">
+            <label
+              htmlFor="login-password"
+              className="text-[12px] font-semibold text-slate-700 tracking-tight flex items-center gap-1"
+            >
               <span>PASSWORD</span>
-              <span className="text-orange-500">*</span>
+              <span className="text-orange-500" aria-hidden="true">*</span>
             </label>
             <PasswordInput
+              id="login-password"
+              name="password"
               autoComplete="current-password"
+              required
+              aria-required="true"
+              aria-invalid={Boolean(activeError)}
               placeholder="Enter your password"
               value={password}
               onChange={(e) => {
@@ -173,6 +192,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
             className="flex items-center justify-between text-[14px] mb-[22px] pt-0.5"
           >
             <Checkbox
+              id="login-remember-me"
+              name="rememberMe"
               label={<span className="text-[14px] text-slate-700 font-normal">Remember me</span>}
               checked={rememberMe}
               onCheckedChange={setRememberMe}
@@ -183,6 +204,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
 
           {activeError && (
             <motion.div
+              role="alert"
+              aria-live="polite"
               initial={{ opacity: 0, y: -4 }}
               animate={{ opacity: 1, y: 0 }}
               className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium mb-4"

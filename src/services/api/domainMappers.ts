@@ -121,10 +121,11 @@ export function mapApiStockInfo(s: RawApiRecord): ProductStockInfo {
   };
 }
 
-export function mapApiSupplier(s: RawApiRecord): Supplier {
+export function mapApiSupplier(s: RawApiRecord): Supplier & { branchId?: string | null; hasActivity?: boolean } {
   const createdAt = str(s.createdAt, new Date().toISOString());
   const updatedAt = str(s.updatedAt, createdAt);
   const createdBy = str(s.createdById, 'System');
+  const rawOpen = num(s.openingBalance);
   return {
     id: str(s.id),
     supplierCode: str(s.supplierCode, str(s.id)),
@@ -134,19 +135,22 @@ export function mapApiSupplier(s: RawApiRecord): Supplier {
     address: str(s.address),
     city: str(s.city),
     contactPerson: str(s.contactPerson),
-    openingBalance: num(s.openingBalance),
-    openingBalanceType: str(s.openingBalanceType, 'PAYABLE') === 'ADVANCE' ? 'ADVANCE' : 'PAYABLE',
+    openingBalance: Math.abs(rawOpen),
+    openingBalanceType: rawOpen < 0 || str(s.openingBalanceType, 'PAYABLE') === 'ADVANCE' ? 'ADVANCE' : 'PAYABLE',
     status: str(s.status, 'ACTIVE') === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE',
     notes: s.notes ? str(s.notes) : undefined,
+    branchId: s.branchId ? str(s.branchId) : null,
+    hasActivity: Boolean(s.hasActivity),
     createdAt,
     createdBy,
     updatedAt,
     updatedBy: str(s.updatedById, createdBy),
-  };
+  } as any;
 }
 
-export function mapApiPurchase(p: RawApiRecord): Purchase {
+export function mapApiPurchase(p: RawApiRecord): Purchase & { branchName?: string; branchCode?: string; enteredByName?: string; paymentStatus?: string } {
   const sup = p.supplier as RawApiRecord | undefined;
+  const br = p.branch as RawApiRecord | undefined;
   const acc = p.paymentAccount as RawApiRecord | undefined;
   const lines = Array.isArray(p.lines) ? (p.lines as RawApiRecord[]) : [];
   const grandTotal = num(p.grandTotal);
@@ -154,6 +158,15 @@ export function mapApiPurchase(p: RawApiRecord): Purchase {
   const outstandingAmount = num(p.remainingPayable ?? p.outstandingAmount, Math.max(0, grandTotal - paidAmount));
   const createdAt = str(p.createdAt, new Date().toISOString());
   const purchaseNo = str(p.purchaseNo, str(p.id));
+  const rawPayStatus = str(p.paymentStatus ?? p.status, outstandingAmount === 0 && paidAmount > 0 ? 'PAID' : paidAmount > 0 ? 'PARTIALLY_PAID' : 'UNPAID');
+  const uiStatus: PurchaseStatus =
+    rawPayStatus === 'PAID'
+      ? 'PAID'
+      : rawPayStatus === 'PARTIALLY_PAID'
+      ? 'PARTIALLY_PAID'
+      : rawPayStatus === 'UNPAID'
+      ? 'CREDIT'
+      : (rawPayStatus as PurchaseStatus);
 
   return {
     id: str(p.id),
@@ -163,14 +176,18 @@ export function mapApiPurchase(p: RawApiRecord): Purchase {
     supplierInvoiceNo: str(p.supplierInvoiceNo, purchaseNo),
     purchaseDate: str(p.purchaseDate, createdAt),
     branchId: str(p.branchId),
-    enteredBy: str(p.createdById, 'System'),
-    userId: str(p.createdById, 'System'),
-    status: (str(p.status, 'POSTED') as PurchaseStatus),
+    branchName: br?.name ? str(br.name) : undefined,
+    branchCode: br?.code ? str(br.code) : undefined,
+    enteredBy: str(p.enteredByName, str(p.enteredById ?? p.createdById, 'Authorized User')),
+    enteredByName: str(p.enteredByName, 'Authorized User'),
+    userId: str(p.enteredById ?? p.createdById, 'System'),
+    status: uiStatus,
+    paymentStatus: rawPayStatus,
     paymentMode: (str(p.paymentMethod ?? p.paymentMode, 'CREDIT') as PurchasePaymentMode),
     paidAmount,
     outstandingAmount,
     paymentAccountId: p.paymentAccountId ? str(p.paymentAccountId) : undefined,
-    paymentAccountName: acc?.name ? str(acc.name) : undefined,
+    paymentAccountName: acc?.name ? str(acc.name) : p.paymentAccountName ? str(p.paymentAccountName) : undefined,
     subtotal: num(p.subtotal, grandTotal),
     discount: num(p.discountAmount ?? p.discount),
     tax: num(p.taxAmount ?? p.tax),
@@ -187,6 +204,7 @@ export function mapApiPurchase(p: RawApiRecord): Purchase {
         unitCost: num(l.unitCost),
         lineTotal: num(l.lineTotal),
         imeiTracked: Boolean(prod?.imeiTracked),
+        deviceIds: Array.isArray(l.deviceIds) ? l.deviceIds.map((d) => str(d)) : [],
         imeis: Array.isArray(l.imeis) ? l.imeis.map((i) => str(i)) : [],
       };
     }) as Purchase['items'],
@@ -194,7 +212,7 @@ export function mapApiPurchase(p: RawApiRecord): Purchase {
     source: str(p.source, 'MANUAL') === 'AI_SUPPLIER_INVOICE' ? 'AI_SUPPLIER_INVOICE' : 'MANUAL',
     createdAt,
     updatedAt: str(p.updatedAt, createdAt),
-  };
+  } as any;
 }
 
 export function mapApiPurchaseReturn(r: RawApiRecord): PurchaseReturn {
@@ -202,6 +220,7 @@ export function mapApiPurchaseReturn(r: RawApiRecord): PurchaseReturn {
   const sup = r.supplier as RawApiRecord | undefined;
   const lines = Array.isArray(r.lines) ? (r.lines as RawApiRecord[]) : [];
   const createdAt = str(r.createdAt, new Date().toISOString());
+  const refundAmt = num(r.refundAmount);
 
   return {
     id: str(r.id),
@@ -211,7 +230,7 @@ export function mapApiPurchaseReturn(r: RawApiRecord): PurchaseReturn {
     supplierId: str(r.supplierId),
     supplierName: str(sup?.name, 'Supplier'),
     branchId: str(r.branchId),
-    resolutionMode: 'SUPPLIER_CREDIT',
+    resolutionMode: refundAmt > 0 ? 'IMMEDIATE_REFUND' : 'SUPPLIER_CREDIT',
     items: lines.map((l) => {
       const prod = l.product as RawApiRecord | undefined;
       return {
@@ -220,13 +239,14 @@ export function mapApiPurchaseReturn(r: RawApiRecord): PurchaseReturn {
         quantity: num(l.quantity),
         unitCost: num(l.unitCost),
         lineTotal: num(l.lineTotal),
+        deviceIds: Array.isArray(l.deviceIds) ? l.deviceIds.map((d) => str(d)) : [],
       };
     }) as PurchaseReturn['items'],
-    totalReturnValue: num(r.totalReturnValue),
-    cashRefundReceived: num(r.refundAmount),
+    totalReturnValue: num(r.totalReturnVal ?? r.totalReturnValue),
+    cashRefundReceived: refundAmt,
     reason: str(r.reason),
-    userId: str(r.createdById, 'System'),
-    userName: str(r.createdById, 'System'),
+    userId: str(r.actorUserId ?? r.createdById, 'System'),
+    userName: str(r.actorUserName, str(r.actorUserId ?? r.createdById, 'Authorized User')),
     createdAt,
   };
 }

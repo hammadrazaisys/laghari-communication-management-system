@@ -100,6 +100,9 @@ const fetchLiveProduct = async (id: string) => {
     defaultSellingPrice: Number(p.defaultSellingPrice ?? p.defaultSalePrice ?? 0),
     defaultPurchaseCost: Number(p.defaultPurchaseCost ?? 0),
     productType: p.productType || 'ACCESSORY',
+    imeiTracking: Boolean(p.imeiTracked ?? p.imeiTracking),
+    imeiTracked: Boolean(p.imeiTracked ?? p.imeiTracking),
+    serialTracking: Boolean(p.imeiTracked ?? p.serialTracking),
   } as any;
 };
 
@@ -245,19 +248,70 @@ export const AppRouter: React.FC = () => {
         window.location.hash = `#/sales/${tab}`;
     };
 
+    const AUTH_RETURN_TO_KEY = 'lc_auth_return_to';
+    const isSafeProtectedHash = (hash: string): boolean =>
+        hash.startsWith('#/management') || hash.startsWith('#/sales');
+    const resolvePostLoginRoute = (userObj: { role?: string; defaultPortal?: string; permissions?: string[]; assignedBranch?: string | null }): string => {
+        let intended: string | null = null;
+        try {
+            intended = sessionStorage.getItem(AUTH_RETURN_TO_KEY);
+            sessionStorage.removeItem(AUTH_RETURN_TO_KEY);
+        } catch {
+            intended = null;
+        }
+        if (intended && isSafeProtectedHash(intended)) {
+            const access = resolveRouteAccess(userObj, intended);
+            const isSalesUser = userObj.role === 'SALES';
+            const portalMatches = isSalesUser
+                ? intended.startsWith('#/sales')
+                : intended.startsWith('#/management');
+            if (access.allowed && portalMatches) {
+                return intended;
+            }
+        }
+        return getDefaultRouteForUser(userObj);
+    };
+
     useEffect(() => {
         const hash = currentHash;
+
+        if (!isLoading && (!isAuthenticated || !session?.user)) {
+            const isRootOrLogin = !hash || hash === '#' || hash === '#/' || hash === '#/login';
+            if (!isRootOrLogin) {
+                if (isSafeProtectedHash(hash)) {
+                    try {
+                        sessionStorage.setItem(AUTH_RETURN_TO_KEY, hash);
+                    } catch {
+                        // Ignore storage errors
+                    }
+                }
+                window.location.replace(ROUTES.LOGIN);
+                setCurrentHash(ROUTES.LOGIN);
+            }
+            return;
+        }
 
         if (isAuthenticated && session?.user) {
             const isSales = session.user.role === 'SALES';
 
             if (!hash || hash === '#/' || hash === '' || hash === '#/login') {
-                const targetRoute = getDefaultRouteForUser(session.user);
-                window.location.hash = targetRoute;
+                const targetRoute = resolvePostLoginRoute({
+                    role: session.user.role,
+                    defaultPortal: session.defaultPortal,
+                    permissions: session.permissions,
+                    assignedBranch: session.assignedBranch,
+                });
+                window.location.replace(targetRoute);
+                setCurrentHash(targetRoute);
                 if (isSales) {
-                    setSalesTab('home');
+                    const parsed = resolveRouteAccess(
+                        { role: session.user.role, permissions: session.permissions, assignedBranch: session.assignedBranch },
+                        targetRoute
+                    );
+                    setSalesTab(parsed.resolvedModule);
                 } else {
-                    setManagementTab('dashboard');
+                    const parts = targetRoute.split('/');
+                    setManagementTab(parts[2] ? parts[2].split('?')[0] : 'dashboard');
                 }
                 return;
             }
@@ -302,7 +356,7 @@ export const AppRouter: React.FC = () => {
                 setPosMoneyAction(parsed.moneyAction);
             }
         }
-    }, [currentHash, isAuthenticated, session]);
+    }, [currentHash, isLoading, isAuthenticated, session]);
 
     const handleSplashComplete = () => {
         setSplashFinished(true);
@@ -346,12 +400,23 @@ export const AppRouter: React.FC = () => {
                         const current = authService.getStoredSession();
                         const userObj = current?.user || session?.user;
                         if (userObj) {
-                            const target = getDefaultRouteForUser(userObj);
-                            window.location.hash = target;
+                            const target = resolvePostLoginRoute({
+                                role: userObj.role,
+                                defaultPortal: current?.defaultPortal,
+                                permissions: current?.permissions,
+                                assignedBranch: current?.assignedBranch,
+                            });
+                            window.location.replace(target);
+                            setCurrentHash(target);
                             if (userObj.role === 'SALES') {
-                                setSalesTab('home');
+                                const parsed = resolveRouteAccess(
+                                    { role: userObj.role, permissions: current?.permissions, assignedBranch: current?.assignedBranch },
+                                    target
+                                );
+                                setSalesTab(parsed.resolvedModule);
                             } else {
-                                setManagementTab('dashboard');
+                                const parts = target.split('/');
+                                setManagementTab(parts[2] ? parts[2].split('?')[0] : 'dashboard');
                             }
                         }
                     }}

@@ -75,11 +75,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = useCallback(async () => {
     await authService.logout();
+    try {
+      sessionStorage.removeItem('lc_auth_return_to');
+    } catch {
+      // Ignore storage errors
+    }
     setSession(null);
     setError(null);
     setConnectionError(null);
     if (typeof window !== 'undefined') {
-      window.location.hash = '#/login';
+      window.location.replace('#/login');
     }
   }, []);
 

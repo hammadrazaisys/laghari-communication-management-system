@@ -313,6 +313,36 @@ export const InventoryAddProductPage: React.FC<InventoryAddProductPageProps> = (
     const costNum = parseFloat(openingUnitCost || '0');
     const saleNum = parseFloat(defaultSalePrice || '0');
     const reorderNum = parseInt(reorderLevel || '0', 10);
+    const safeCost = Number.isNaN(costNum) ? 0 : costNum;
+
+    const cleanDevices = imeiTracking
+      ? devices.map((d) => {
+          const imei2 = String(d.imei2 || '').trim();
+          const serialNumber = String(d.serialNumber || '').trim();
+          const devCost =
+            d.unitCost !== undefined && d.unitCost !== null && !Number.isNaN(Number(d.unitCost))
+              ? Number(d.unitCost)
+              : safeCost;
+          return {
+            imei1: String(d.imei1 || '').trim(),
+            ...(imei2 ? { imei2 } : {}),
+            ...(serialNumber ? { serialNumber } : {}),
+            condition: d.condition === 'USED' ? 'USED' : 'NEW',
+            unitCost: devCost,
+          };
+        })
+      : undefined;
+
+    if (parsedOpeningQty > 0 && imeiTracking) {
+      if (!cleanDevices || cleanDevices.length !== parsedOpeningQty) {
+        setFormError('Device rows must match opening quantity.');
+        return;
+      }
+      if (cleanDevices.some((d) => d.imei1.length < 6)) {
+        setFormError('Each serialized device requires a valid IMEI 1 (at least 6 characters).');
+        return;
+      }
+    }
 
     setIsSubmitting(true);
     try {
@@ -324,24 +354,24 @@ export const InventoryAddProductPage: React.FC<InventoryAddProductPageProps> = (
         categoryId,
         brandId,
         unitId,
-        defaultPurchaseCost: Number.isNaN(costNum) ? 0 : costNum,
+        defaultPurchaseCost: safeCost,
         defaultSellingPrice: Number.isNaN(saleNum) ? 0 : saleNum,
         reorderLevel: Number.isNaN(reorderNum) ? 0 : reorderNum,
         imeiTracked: Boolean(imeiTracking),
+        ...(parsedOpeningQty > 0 && effectiveBranchId
+          ? {
+              openingStock: {
+                branchId: effectiveBranchId,
+                quantity: parsedOpeningQty,
+                unitCost: safeCost,
+                reference: openingReference.trim() || `OPEN-${sku.trim()}`,
+                remarks: openingNotes?.trim() || undefined,
+                devices: cleanDevices,
+              },
+            }
+          : {}),
       });
       const createdProduct = createdRes.product;
-
-      if (parsedOpeningQty > 0 && effectiveBranchId) {
-        await inventoryApiService.postOpeningStock({
-          branchId: effectiveBranchId,
-          productId: createdProduct.id,
-          quantity: parsedOpeningQty,
-          unitCost: Number.isNaN(costNum) ? 0 : costNum,
-          reference: openingReference.trim() || `OPEN-${sku.trim()}`,
-          remarks: openingNotes?.trim() || undefined,
-          devices: imeiTracking ? devices : undefined,
-        });
-      }
 
       setIsSubmitting(false);
       if (onSuccess) onSuccess(createdProduct);

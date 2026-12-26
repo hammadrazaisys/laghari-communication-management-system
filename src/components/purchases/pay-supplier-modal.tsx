@@ -14,10 +14,6 @@ import { purchaseApiService } from '../../services/purchases/purchaseApiService'
 import { accountApiService } from '../../services/account/accountApiService';
 import { mapApiSupplier, mapApiPaymentAccount } from '../../services/api/domainMappers';
 import { Supplier } from '../../types/purchases';
-import { supplierMockService } from '../../services/purchases/supplierMockService';
-import { supplierPaymentMockService } from '../../services/purchases/supplierPaymentMockService';
-import { supplierLedgerMockService } from '../../services/purchases/supplierLedgerMockService';
-import { paymentAccountMockService } from '../../services/account/paymentAccountMockService';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
 import { CurrencyText } from '../ui/currency-text';
@@ -87,7 +83,7 @@ export const PaySupplierModal: React.FC<PaySupplierModalProps> = ({
         }
 
         const activeAccs = (accRes?.accounts || [])
-          .filter((a: any) => !a.status || a.status === 'ACTIVE')
+          .filter((a: any) => (!a.status || a.status === 'ACTIVE') && a.type !== 'LOAD_WALLET')
           .map((a: any) => mapApiPaymentAccount(a));
         setAccounts(activeAccs);
         if (activeAccs[0]?.id) {
@@ -130,6 +126,7 @@ export const PaySupplierModal: React.FC<PaySupplierModalProps> = ({
   const [reference, setReference] = useState('');
   const [notes, setNotes] = useState('');
   const [allowAdvance, setAllowAdvance] = useState(false);
+  const [idempotencyKey] = useState(() => `spay-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
 
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -163,9 +160,9 @@ export const PaySupplierModal: React.FC<PaySupplierModalProps> = ({
       return;
     }
 
-    if (!allowAdvance && currentPayable > 0 && payAmount > currentPayable) {
+    if (!allowAdvance && payAmount > Math.max(0, currentPayable)) {
       setFormError(
-        `Payment (Rs ${payAmount.toLocaleString()}) exceeds current open payable (Rs ${currentPayable.toLocaleString()}). Check "Authorize Supplier Advance" to override.`
+        `Payment (Rs ${payAmount.toLocaleString()}) exceeds current open payable (Rs ${Math.max(0, currentPayable).toLocaleString()}). Check "Authorize Advance Deposit" to override.`
       );
       return;
     }
@@ -195,6 +192,8 @@ export const PaySupplierModal: React.FC<PaySupplierModalProps> = ({
         amount: payAmount,
         paymentMethod: methodMap[selectedAccount.type] || 'CASH',
         paymentAccountId: selectedAccountId,
+        allowAdvance,
+        idempotencyKey,
         paymentDate: new Date(paymentDate).toISOString(),
         ...(reference.trim() ? { reference: reference.trim() } : {}),
         ...(notes.trim() ? { notes: notes.trim() } : {}),
@@ -256,16 +255,12 @@ export const PaySupplierModal: React.FC<PaySupplierModalProps> = ({
       <form onSubmit={handleSubmit} className="space-y-4">
           {!supplier && (
             <div className="bg-white rounded-xl p-3.5 border border-slate-200/90 space-y-2">
-              <FormField label="Select Supplier *" required>
+              <FormField label="Select Supplier" required>
                 <select
                   value={selectedSupplierId}
                   onChange={(e) => {
                     setSelectedSupplierId(e.target.value);
-                    const bal = supplierLedgerMockService.getSupplierBalance(
-                      e.target.value,
-                      effectiveBranchId || 'ALL'
-                    );
-                    setAmount(bal > 0 ? String(bal) : '');
+                    setAmount('');
                   }}
                   className="w-full h-10 px-3 text-xs bg-white border border-slate-200 rounded-lg font-semibold text-slate-900"
                 >
@@ -318,7 +313,7 @@ export const PaySupplierModal: React.FC<PaySupplierModalProps> = ({
               Payment Details
             </span>
 
-            <FormField label="Payment Amount (Rs) *" required>
+            <FormField label="Payment Amount (Rs)" required>
               <Input
                 type="number"
                 min="1"
@@ -330,7 +325,7 @@ export const PaySupplierModal: React.FC<PaySupplierModalProps> = ({
               />
             </FormField>
 
-            <FormField label="Paid From (Payment Account) *" required>
+            <FormField label="Paid From (Payment Account)" required>
               <select
                 value={selectedAccountId}
                 onChange={(e) => setSelectedAccountId(e.target.value)}
@@ -346,7 +341,7 @@ export const PaySupplierModal: React.FC<PaySupplierModalProps> = ({
             </FormField>
 
             <div className="grid grid-cols-2 gap-2">
-              <FormField label="Payment Date *" required>
+              <FormField label="Payment Date" required>
                 <Input
                   type="date"
                   value={paymentDate}

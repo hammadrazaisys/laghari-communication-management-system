@@ -14,7 +14,7 @@ export const purchaseController = {
 
   async getSupplier(req: Request, res: Response, next: NextFunction) {
     try {
-      const supplier = await supplierService.getSupplierById(String(req.params.id));
+      const supplier = await supplierService.getSupplierById(req.auth!, String(req.params.id));
       res.json({ success: true, supplier });
     } catch (err) {
       next(err);
@@ -49,6 +49,15 @@ export const purchaseController = {
     }
   },
 
+  async addSupplierAdjustment(req: Request, res: Response, next: NextFunction) {
+    try {
+      const entry = await supplierService.addManualAdjustment(req.auth!, String(req.params.id), req.body);
+      res.status(201).json({ success: true, entry });
+    } catch (err) {
+      next(err);
+    }
+  },
+
   async listPurchases(req: Request, res: Response, next: NextFunction) {
     try {
       const branchId = typeof req.query.branchId === 'string' ? req.query.branchId : undefined;
@@ -61,7 +70,7 @@ export const purchaseController = {
 
   async getPurchase(req: Request, res: Response, next: NextFunction) {
     try {
-      const purchase = await purchaseService.getPurchaseById(String(req.params.id));
+      const purchase = await purchaseService.getPurchaseById(req.auth!, String(req.params.id));
       res.json({ success: true, purchase });
     } catch (err) {
       next(err);
@@ -109,7 +118,7 @@ export const purchaseController = {
   async postPurchaseReturn(req: Request, res: Response, next: NextFunction) {
     try {
       const ret = await purchaseService.postPurchaseReturn(req.auth!, req.body);
-      res.status(201).json({ success: true, return: ret });
+      res.status(201).json({ success: true, return: ret, purchaseReturn: ret });
     } catch (err) {
       next(err);
     }

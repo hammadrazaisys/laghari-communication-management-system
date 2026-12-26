@@ -1,28 +1,18 @@
 /**
- * Controlled Stock Adjustment & Damage/Loss Modal
+ * Controlled Stock Adjustment & Damage/Loss Page (PostgreSQL-backed)
  * Laghari Communication Management System
  */
 
-import React, { useState } from 'react';
-import { Product, InventoryDevice, StockMovementType } from '../../types/inventory';
-import { productMockService } from '../../services/inventory/productMockService';
-import { stockMovementMockService } from '../../services/inventory/stockMovementMockService';
-import { inventoryDeviceMockService } from '../../services/inventory/inventoryDeviceMockService';
-import { inventoryStockService } from '../../services/inventory/inventoryStockService';
-import { fifoLayerService } from '../../services/inventory/fifoLayerService';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Product } from '../../types/inventory';
+import { inventoryApiService } from '../../services/inventory/inventoryApiService';
 import { useBranch } from '../../store/branchContext';
 import { useAuth } from '../../store/authContext';
 import { Input } from '../ui/input';
 import { Button } from '../ui/button';
 import { FormField } from '../ui/form-field';
 import { WorkflowPageLayout } from '../layout/workflow-page-layout';
-import {
-  X,
-  SlidersHorizontal,
-  AlertTriangle,
-  Smartphone,
-  ShieldAlert,
-} from 'lucide-react';
+import { AlertTriangle, Smartphone, CheckCircle2 } from 'lucide-react';
 import { cn } from '../../utils/cn';
 
 export interface StockAdjustmentModalProps {
@@ -40,222 +30,169 @@ export const StockAdjustmentModal: React.FC<StockAdjustmentModalProps> = ({
   const { session } = useAuth();
   const isSuperAdmin = session?.user.role === 'SUPER_ADMIN';
 
-  const products = productMockService.getProducts(true);
-
   const [selectedBranchId, setSelectedBranchId] = useState(
     isSuperAdmin
       ? currentBranchId !== 'ALL'
         ? currentBranchId
-        : ''
+        : branches[0]?.id || ''
       : session?.assignedBranch || ''
   );
-  const [selectedProductId, setSelectedProductId] = useState(
-    initialProduct?.id || products[0]?.id || ''
-  );
 
-  const currentProduct = products.find((p) => p.id === selectedProductId);
-
-  // Adjustment Direction: INCREASE or DECREASE
+  const [products, setProducts] = useState<any[]>([]);
+  const [stockMap, setStockMap] = useState<Record<string, number>>({});
+  const [devices, setDevices] = useState<any[]>([]);
+  const [selectedProductId, setSelectedProductId] = useState(initialProduct?.id || '');
   const [direction, setDirection] = useState<'INCREASE' | 'DECREASE'>('DECREASE');
   const [reasonCategory, setReasonCategory] = useState<
-    'DAMAGE' | 'LOSS' | 'COUNT_CORRECTION' | 'MIGRATION_CORRECTION' | 'OTHER'
+    'DAMAGE' | 'LOSS' | 'FOUND_STOCK' | 'COUNT_CORRECTION' | 'OTHER'
   >('DAMAGE');
-
   const [quantity, setQuantity] = useState('1');
+  const [costBasisInput, setCostBasisInput] = useState('0');
   const [notes, setNotes] = useState('');
+  const [selectedDeviceIds, setSelectedDeviceIds] = useState<string[]>([]);
+  const [newImei1, setNewImei1] = useState('');
+  const [newImei2, setNewImei2] = useState('');
+  const [newSerial, setNewSerial] = useState('');
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  // Tracked IMEI devices at this branch
-  const availableDevices = currentProduct?.imeiTracking
-    ? inventoryDeviceMockService.getDevicesByProductAndBranch(currentProduct.id, selectedBranchId, true)
+  const loadData = useCallback(async () => {
+    if (!selectedBranchId || selectedBranchId === 'ALL') {
+      setIsLoading(false);
+      return;
+    }
+    setIsLoading(true);
+    setFormError(null);
+    try {
+      const [prodRes, stockRes, devRes] = await Promise.all([
+        inventoryApiService.listProducts(selectedBranchId),
+        inventoryApiService.getBranchStock(selectedBranchId),
+        inventoryApiService.getDevices(selectedBranchId),
+      ]);
+      const activeProds = (prodRes?.products || []).filter((p: any) => p.status === 'ACTIVE');
+      setProducts(activeProds);
+      const sm: Record<string, number> = {};
+      (stockRes?.stock || stockRes?.stocks || []).forEach((s: any) => {
+        sm[s.productId] = (sm[s.productId] || 0) + Number(s.quantity || 0);
+      });
+      setStockMap(sm);
+      setDevices(devRes?.devices || []);
+      setSelectedProductId((prev) => {
+        const chosen = prev || initialProduct?.id || activeProds[0]?.id || '';
+        const p = activeProds.find((x: any) => x.id === chosen);
+        if (p) setCostBasisInput(String(p.defaultPurchaseCost ?? 0));
+        return chosen;
+      });
+    } catch (err: any) {
+      setFormError(err?.message || 'Failed to load inventory data.');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [selectedBranchId, initialProduct?.id]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const currentProduct = products.find((p) => p.id === selectedProductId);
+  const isImei = Boolean(currentProduct?.imeiTracked);
+  const currentStock = selectedProductId ? stockMap[selectedProductId] || 0 : 0;
+  const availableDevices = isImei
+    ? devices.filter(
+        (d) => d.productId === selectedProductId && d.branchId === selectedBranchId && d.stockStatus === 'AVAILABLE'
+      )
     : [];
 
-  const [selectedDeviceId, setSelectedDeviceId] = useState<string>(
-    availableDevices[0]?.id || ''
-  );
+  const toggleDevice = (id: string) => {
+    setSelectedDeviceIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
 
-  // If increase for IMEI product: new IMEI input
-  const [newImei, setNewImei] = useState('');
-
-  // Suggested & explicit approved unit cost basis for INCREASE (ADJUSTMENT_IN)
-  const suggestedCostBasis =
-    (currentProduct
-      ? fifoLayerService.getLastKnownUnitCost(currentProduct.id, selectedBranchId) ??
-        currentProduct.defaultPurchaseCost
-      : 0) || 0;
-  const [costBasisInput, setCostBasisInput] = useState(() => String(suggestedCostBasis));
-
-  const [formError, setFormError] = useState<string | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-
-  // Current stock for selected branch
-  const currentStock = selectedProductId
-    ? inventoryStockService.getAvailableQuantity(selectedProductId, selectedBranchId)
-    : 0;
-
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
+    setSuccessMsg(null);
 
-    if (!selectedProductId || !currentProduct) {
-      setFormError('Please select a valid product.');
+    if (!selectedBranchId || selectedBranchId === 'ALL') {
+      setFormError('Select a concrete branch before posting an adjustment.');
       return;
     }
-    if (!notes.trim()) {
-      setFormError('Detailed reason notes are mandatory for stock adjustments.');
+    if (!currentProduct) {
+      setFormError('Select an active product.');
+      return;
+    }
+    if (notes.trim().length < 3) {
+      setFormError('Detailed audit reason is mandatory (min 3 characters).');
       return;
     }
 
-    const qtyNum = currentProduct.imeiTracking ? 1 : parseInt(quantity, 10);
-    if (isNaN(qtyNum) || qtyNum <= 0) {
-      setFormError('Quantity must be greater than zero.');
+    const qtyNum = isImei && direction === 'DECREASE' ? selectedDeviceIds.length : isImei ? 1 : parseInt(quantity, 10);
+    if (!qtyNum || qtyNum <= 0) {
+      setFormError(
+        isImei && direction === 'DECREASE'
+          ? 'Select at least one available IMEI device to adjust out.'
+          : 'Quantity must be greater than zero.'
+      );
       return;
     }
 
-    // Determine movement type
-    let movementType: StockMovementType = 'ADJUSTMENT_IN';
-    if (direction === 'DECREASE') {
-      if (reasonCategory === 'DAMAGE') {
-        movementType = 'DAMAGE_OUT';
-      } else if (reasonCategory === 'LOSS') {
-        movementType = 'LOSS_OUT';
-      } else {
-        movementType = 'ADJUSTMENT_OUT';
+    if (direction === 'DECREASE' && currentStock < qtyNum) {
+      setFormError(`Insufficient stock. Available: ${currentStock}, requested decrease: ${qtyNum}.`);
+      return;
+    }
+
+    const payload: any = {
+      branchId: selectedBranchId,
+      productId: currentProduct.id,
+      adjustmentType: direction === 'DECREASE' ? 'ADJUSTMENT_OUT' : 'ADJUSTMENT_IN',
+      quantity: qtyNum,
+      reference: `ADJ-${Date.now().toString(36).toUpperCase()}`,
+      reason: `${reasonCategory}: ${notes.trim()}`,
+    };
+
+    if (direction === 'INCREASE') {
+      const unitCost = parseFloat(costBasisInput || '0');
+      payload.unitCost = Number.isNaN(unitCost) || unitCost < 0 ? 0 : unitCost;
+      if (isImei) {
+        if (newImei1.trim().length < 6) {
+          setFormError('Enter valid IMEI 1 (min 6 characters) for serialized stock increase.');
+          return;
+        }
+        payload.devices = [
+          {
+            imei1: newImei1.trim(),
+            ...(newImei2.trim() ? { imei2: newImei2.trim() } : {}),
+            ...(newSerial.trim() ? { serialNumber: newSerial.trim() } : {}),
+            condition: currentProduct.productType === 'USED_PHONE' ? 'USED' : 'NEW',
+            unitCost: payload.unitCost,
+          },
+        ];
       }
-
-      // Negative stock guard
-      if (currentStock < qtyNum) {
-        setFormError(
-          `Insufficient stock. Available: ${currentStock}, requested decrease: ${qtyNum}. Negative stock is blocked.`
-        );
-        return;
-      }
-    } else {
-      movementType = 'ADJUSTMENT_IN';
+    } else if (isImei) {
+      payload.deviceIds = selectedDeviceIds;
     }
 
     setIsSubmitting(true);
     try {
-      if (currentProduct.imeiTracking) {
-        if (direction === 'DECREASE') {
-          if (!selectedDeviceId) {
-            throw new Error('Please select an active device to adjust out.');
-          }
-
-          const device = inventoryDeviceMockService.getDeviceById(selectedDeviceId);
-          if (!device || device.stockStatus !== 'AVAILABLE') {
-            throw new Error('Selected device is no longer available in inventory.');
-          }
-
-          stockMovementMockService.postMovement({
-            productId: currentProduct.id,
-            deviceId: device.id,
-            branchId: selectedBranchId,
-            movementType,
-            quantity: 1,
-            unitCostSnapshot: device.purchaseCostSnapshot,
-            salePriceSnapshot: device.salePriceSnapshot,
-            sourceType: 'STOCK_ADJUSTMENT',
-            sourceReference: `ADJ-${Date.now().toString(36).toUpperCase()}`,
-            reasonCode: reasonCategory,
-            notes: `Device ${device.imei1} adjustment. Reason: ${notes.trim()}`,
-            userId: session?.user.fullName || 'Admin',
-          });
-        } else {
-          // Increase IMEI item
-          if (!newImei.trim() || newImei.trim().length < 8) {
-            throw new Error('A valid 15-digit IMEI is required for device adjustment increase.');
-          }
-          if (inventoryDeviceMockService.isImeiRegistered(newImei.trim())) {
-            throw new Error(`IMEI "${newImei.trim()}" is already registered in inventory.`);
-          }
-
-          const parsedImeiCost = Number(costBasisInput);
-          if (costBasisInput.trim() === '' || !Number.isFinite(parsedImeiCost) || parsedImeiCost < 0) {
-            throw new Error('An explicit non-negative unit cost basis is required for stock increase.');
-          }
-
-          const registeredDev = inventoryDeviceMockService.registerDevice(
-            {
-              productId: currentProduct.id,
-              imei1: newImei.trim(),
-              condition: currentProduct.productType === 'USED_PHONE' ? 'USED' : 'NEW',
-              purchaseCostSnapshot: parsedImeiCost,
-              salePriceSnapshot: currentProduct.defaultSalePrice,
-              branchId: selectedBranchId,
-              stockStatus: 'AVAILABLE',
-              sourceType: 'STOCK_ADJUSTMENT',
-              sourceReference: `ADJ-${Date.now().toString(36).toUpperCase()}`,
-              notes: notes.trim(),
-            },
-            session?.user.fullName || 'Admin'
-          );
-
-          stockMovementMockService.postMovement({
-            productId: currentProduct.id,
-            deviceId: registeredDev.id,
-            branchId: selectedBranchId,
-            movementType: 'ADJUSTMENT_IN',
-            quantity: 1,
-            unitCostSnapshot: parsedImeiCost,
-            approvedCostBasis: parsedImeiCost,
-            costBasisSource: 'EXPLICIT_APPROVED',
-            salePriceSnapshot: currentProduct.defaultSalePrice,
-            sourceType: 'STOCK_ADJUSTMENT',
-            sourceReference: `ADJ-${Date.now().toString(36).toUpperCase()}`,
-            reasonCode: reasonCategory,
-            notes: `Found device adjustment. IMEI: ${registeredDev.imei1}. ${notes.trim()}`,
-            userId: session?.user.fullName || 'Admin',
-          });
-        }
-      } else {
-        // Non-IMEI product: OUT movements consume FIFO layers; IN requires explicit approved cost basis
-        let unitCostForAdjustment: number;
-        let costBasisSource: string | undefined;
-        let approvedCostBasis: number | undefined;
-        if (movementType === 'ADJUSTMENT_IN') {
-          const parsedCost = Number(costBasisInput);
-          if (costBasisInput.trim() === '' || !Number.isFinite(parsedCost) || parsedCost < 0) {
-            throw new Error('An explicit non-negative approved unit cost basis is required for ADJUSTMENT_IN.');
-          }
-          unitCostForAdjustment = parsedCost;
-          approvedCostBasis = parsedCost;
-          costBasisSource = 'EXPLICIT_APPROVED';
-        } else {
-          unitCostForAdjustment = fifoLayerService.getOldestAvailableUnitCost(
-            currentProduct.id,
-            selectedBranchId
-          );
-        }
-        stockMovementMockService.postMovement({
-          productId: currentProduct.id,
-          branchId: selectedBranchId,
-          movementType,
-          quantity: qtyNum,
-          unitCostSnapshot: unitCostForAdjustment,
-          approvedCostBasis,
-          costBasisSource,
-          salePriceSnapshot: currentProduct.defaultSalePrice,
-          sourceType: 'STOCK_ADJUSTMENT',
-          sourceReference: `ADJ-${Date.now().toString(36).toUpperCase()}`,
-          reasonCode: reasonCategory,
-          notes: notes.trim(),
-          userId: session?.user.fullName || 'Admin',
-        });
-      }
-
-      setIsSubmitting(false);
+      await inventoryApiService.postAdjustment(payload);
+      setSuccessMsg(`Posted ${direction === 'DECREASE' ? 'decrease' : 'increase'} of ${qtyNum} unit(s) for ${currentProduct.name}.`);
+      setNotes('');
+      setSelectedDeviceIds([]);
+      setNewImei1('');
+      setNewImei2('');
+      setNewSerial('');
+      await loadData();
       onSuccess();
-      onClose();
     } catch (err: any) {
+      setFormError(err?.message || 'Failed to post stock adjustment.');
+    } finally {
       setIsSubmitting(false);
-      setFormError(err.message || 'Failed to post stock adjustment.');
     }
   };
 
   const branchLabel =
-    !selectedBranchId || selectedBranchId === 'ALL'
-      ? 'Select Branch'
-      : branches.find((b) => b.id === selectedBranchId)?.name || selectedBranchId;
+    branches.find((b) => b.id === selectedBranchId)?.name || 'Select Branch';
 
   return (
     <WorkflowPageLayout
@@ -266,229 +203,173 @@ export const StockAdjustmentModal: React.FC<StockAdjustmentModalProps> = ({
       isAllBranches={!selectedBranchId || selectedBranchId === 'ALL'}
       onBack={onClose}
       testId="stock-adjustment-page"
-      footer={
-        <>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={onClose}
-            disabled={isSubmitting}
-            className="flex-1 h-10 text-xs font-semibold border-stone-300 text-stone-700"
-          >
-            Cancel
-          </Button>
-          <Button
-            type="button"
-            variant={direction === 'DECREASE' ? 'destructive' : 'primary'}
-            disabled={isSubmitting || (direction === 'DECREASE' && currentStock <= 0)}
-            onClick={() => handleSubmit({ preventDefault: () => {} } as React.FormEvent)}
-            className="flex-[1.5] h-10 text-xs font-semibold shadow-sm"
-          >
-            {isSubmitting
-              ? 'Posting Movement...'
-              : `Post Stock ${direction === 'DECREASE' ? 'Reduction' : 'Addition'}`}
-          </Button>
-        </>
-      }
     >
-      {/* FORM */}
-      <form onSubmit={handleSubmit} className="space-y-4">
-          {formError && (
-            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
-              {formError}
-            </div>
+      <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5">
+        {formError && (
+          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+            <span>{formError}</span>
+          </div>
+        )}
+        {successMsg && (
+          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-start gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+            <span>{successMsg}</span>
+          </div>
+        )}
+
+        {isSuperAdmin && (
+          <FormField label="Branch" required>
+            <select
+              value={selectedBranchId}
+              onChange={(e) => {
+                setSelectedBranchId(e.target.value);
+                setSelectedDeviceIds([]);
+              }}
+              className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-800"
+            >
+              <option value="">Select Branch</option>
+              {branches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}{b.code ? ` (${b.code})` : ''}
+                </option>
+              ))}
+            </select>
+          </FormField>
+        )}
+
+        <FormField label="Active Product" required>
+          <select
+            value={selectedProductId}
+            onChange={(e) => {
+              setSelectedProductId(e.target.value);
+              setSelectedDeviceIds([]);
+              const p = products.find((x) => x.id === e.target.value);
+              if (p) setCostBasisInput(String(p.defaultPurchaseCost ?? 0));
+            }}
+            disabled={isLoading}
+            className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-800"
+          >
+            {products.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} ({p.sku}) — Stock: {stockMap[p.id] || 0}
+              </option>
+            ))}
+          </select>
+          {currentProduct && (
+            <p className="text-[10.5px] text-slate-500 mt-1">
+              Available Stock: <strong>{currentStock}</strong> · {isImei ? 'IMEI Serialized' : 'Standard FIFO'}
+            </p>
           )}
+        </FormField>
 
-          {/* 1. DIRECTION SELECTION (INCREASE VS DECREASE) */}
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => setDirection('DECREASE')}
-              className={cn(
-                'p-3 rounded-xl border text-xs font-semibold transition-all cursor-pointer shadow-2xs flex flex-col items-center gap-1',
-                direction === 'DECREASE'
-                  ? 'bg-rose-50 border-rose-400 text-rose-700 ring-1 ring-rose-300'
-                  : 'bg-white border-slate-200 text-slate-600'
-              )}
-            >
-              <span>Reduce Stock (Out)</span>
-              <span className="text-[10px] font-normal text-rose-600/80">Damage / Loss / Deficit</span>
-            </button>
+        <div className="grid grid-cols-2 gap-2 bg-slate-100 p-1 rounded-xl">
+          <button
+            type="button"
+            onClick={() => {
+              setDirection('DECREASE');
+              setSelectedDeviceIds([]);
+              setReasonCategory((prev) => (prev === 'FOUND_STOCK' ? 'DAMAGE' : prev));
+            }}
+            className={cn('py-2 rounded-lg text-xs font-semibold cursor-pointer', direction === 'DECREASE' ? 'bg-white text-rose-700 shadow-2xs' : 'text-slate-600')}
+          >
+            Decrease (Out)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setDirection('INCREASE');
+              setSelectedDeviceIds([]);
+              setReasonCategory((prev) => (prev === 'DAMAGE' || prev === 'LOSS' ? 'COUNT_CORRECTION' : prev));
+            }}
+            className={cn('py-2 rounded-lg text-xs font-semibold cursor-pointer', direction === 'INCREASE' ? 'bg-white text-emerald-700 shadow-2xs' : 'text-slate-600')}
+          >
+            Increase (In)
+          </button>
+        </div>
 
-            <button
-              type="button"
-              onClick={() => setDirection('INCREASE')}
-              className={cn(
-                'p-3 rounded-xl border text-xs font-semibold transition-all cursor-pointer shadow-2xs flex flex-col items-center gap-1',
-                direction === 'INCREASE'
-                  ? 'bg-emerald-50 border-emerald-400 text-emerald-700 ring-1 ring-emerald-300'
-                  : 'bg-white border-slate-200 text-slate-600'
-              )}
-            >
-              <span>Increase Stock (In)</span>
-              <span className="text-[10px] font-normal text-emerald-600/80">Extra Found / Correction</span>
-            </button>
-          </div>
-
-          {/* 2. LOCATION & PRODUCT */}
-          <div className="bg-white rounded-xl p-4 border border-slate-200 shadow-2xs space-y-3">
-            <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-              Item & Branch
-            </h3>
-
-            <FormField label="Branch" required>
-              <select
-                value={selectedBranchId}
-                disabled={!isSuperAdmin}
-                onChange={(e) => setSelectedBranchId(e.target.value)}
-                className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
-              >
-                {branches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name} ({b.id})
-                  </option>
-                ))}
-              </select>
-            </FormField>
-
-            <FormField label="Select Product" required>
-              <select
-                value={selectedProductId}
-                onChange={(e) => {
-                  const nextId = e.target.value;
-                  setSelectedProductId(nextId);
-                  const nextProd = products.find((p) => p.id === nextId);
-                  if (nextProd) {
-                    const nextSuggested =
-                      fifoLayerService.getLastKnownUnitCost(nextId, selectedBranchId) ??
-                      nextProd.defaultPurchaseCost;
-                    setCostBasisInput(String(nextSuggested ?? 0));
-                  }
-                }}
-                className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:border-orange-500"
-              >
-                {products.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.sku})
-                  </option>
-                ))}
-              </select>
-            </FormField>
-
-            {/* Current Stock Banner */}
-            <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 flex justify-between items-center text-xs">
-              <span className="text-slate-500 font-medium">Currently Available:</span>
-              <span className="font-semibold text-slate-900">{currentStock} Units</span>
-            </div>
-          </div>
-
-          {/* 3. REASON CATEGORY */}
-          <div className="bg-white rounded-xl p-4 border border-slate-200 shadow-2xs space-y-3">
-            <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-              Reason Category
-            </h3>
-
-            <FormField label="Adjustment Reason" required>
-              <select
-                value={reasonCategory}
-                onChange={(e) => setReasonCategory(e.target.value as any)}
-                className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:border-orange-500"
-              >
-                {direction === 'DECREASE' ? (
-                  <>
-                    <option value="DAMAGE">Damaged / Broken in Branch (DAMAGE_OUT)</option>
-                    <option value="LOSS">Missing / Lost in Branch (LOSS_OUT)</option>
-                    <option value="COUNT_CORRECTION">Count Deficit Correction</option>
-                    <option value="MIGRATION_CORRECTION">Opening Setup Correction</option>
-                    <option value="OTHER">Other Manual Deficit</option>
-                  </>
-                ) : (
-                  <>
-                    <option value="COUNT_CORRECTION">Count Surplus / Extra Stock Found</option>
-                    <option value="MIGRATION_CORRECTION">Opening Setup Correction</option>
-                    <option value="OTHER">Other Manual Surplus</option>
-                  </>
-                )}
-              </select>
-            </FormField>
-
-            {/* IF IMEI PRODUCT */}
-            {currentProduct?.imeiTracking ? (
-              <div className="space-y-3 pt-1">
-                {direction === 'DECREASE' ? (
-                  <FormField label="Select Exact Tracked Device" required>
-                    {availableDevices.length === 0 ? (
-                      <p className="text-xs text-rose-600 font-medium">
-                        No available devices to adjust out at this branch.
-                      </p>
-                    ) : (
-                      <select
-                        value={selectedDeviceId}
-                        onChange={(e) => setSelectedDeviceId(e.target.value)}
-                        className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono font-medium text-slate-800 focus:outline-none focus:border-orange-500"
-                      >
-                        {availableDevices.map((d) => (
-                          <option key={d.id} value={d.id}>
-                            IMEI: {d.imei1} ({d.condition} {d.grade || ''})
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                  </FormField>
-                ) : (
-                  <FormField label="New Device IMEI 1" required>
-                    <Input
-                      placeholder="Enter 15-digit IMEI"
-                      value={newImei}
-                      onChange={(e) => setNewImei(e.target.value)}
-                      className="font-mono text-xs"
-                      required
-                    />
-                  </FormField>
-                )}
-              </div>
+        <FormField label="Reason Category" required>
+          <select
+            value={reasonCategory}
+            onChange={(e) => setReasonCategory(e.target.value as any)}
+            className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-800"
+          >
+            {direction === 'DECREASE' ? (
+              <>
+                <option value="DAMAGE">Damage</option>
+                <option value="LOSS">Loss / Shrinkage</option>
+                <option value="COUNT_CORRECTION">Count Correction</option>
+                <option value="OTHER">Other Audit Reason</option>
+              </>
             ) : (
-              <FormField label="Adjustment Quantity" required>
-                <Input
-                  type="number"
-                  min="1"
-                  max={direction === 'DECREASE' ? currentStock : undefined}
-                  value={quantity}
-                  onChange={(e) => setQuantity(e.target.value)}
-                  required
-                />
-              </FormField>
+              <>
+                <option value="COUNT_CORRECTION">Count Correction</option>
+                <option value="FOUND_STOCK">Found / Recovered Stock</option>
+                <option value="OTHER">Other Audit Reason</option>
+              </>
             )}
+          </select>
+        </FormField>
 
-            {direction === 'INCREASE' && (
-              <FormField label="Approved Unit Cost Basis (Rs)" required>
-                <Input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={costBasisInput}
-                  onChange={(e) => setCostBasisInput(e.target.value)}
-                  className="text-xs font-mono font-semibold"
-                  required
-                />
-                <span className="text-[10px] text-slate-500 mt-1 block">
-                  Suggested from last acquisition: Rs {suggestedCostBasis.toLocaleString()} (stored explicitly on movement)
-                </span>
-              </FormField>
+        {isImei && direction === 'DECREASE' ? (
+          <div className="bg-white rounded-xl border border-slate-200 p-3 space-y-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+              <Smartphone className="h-4 w-4 text-orange-600" />
+              <span>Select Devices to Mark Damaged / Out ({selectedDeviceIds.length})</span>
+            </div>
+            {availableDevices.length === 0 ? (
+              <p className="text-xs text-slate-400">No AVAILABLE serialized devices at this branch.</p>
+            ) : (
+              <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                {availableDevices.map((d) => (
+                  <label key={d.id} className="flex items-center justify-between p-2 rounded-lg border border-slate-200 text-xs cursor-pointer">
+                    <span className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={selectedDeviceIds.includes(d.id)}
+                        onChange={() => toggleDevice(d.id)}
+                      />
+                      <span className="font-mono">{d.imei1}</span>
+                    </span>
+                    <span className="text-slate-500">Rs {Number(d.acquisitionCost || 0).toLocaleString()}</span>
+                  </label>
+                ))}
+              </div>
             )}
-
-            <FormField label="Detailed Audit Notes" required>
-              <textarea
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="Explain why this adjustment is being made (mandatory for audit)..."
-                rows={3}
-                required
-                className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-orange-500"
-              />
-            </FormField>
           </div>
-        </form>
+        ) : isImei && direction === 'INCREASE' ? (
+          <div className="bg-white rounded-xl border border-slate-200 p-3 space-y-2.5">
+            <span className="text-xs font-semibold text-slate-800 block">New Serialized Device Details (Qty 1)</span>
+            <Input placeholder="IMEI 1 (Required)" value={newImei1} onChange={(e) => setNewImei1(e.target.value)} />
+            <Input placeholder="IMEI 2 (Optional)" value={newImei2} onChange={(e) => setNewImei2(e.target.value)} />
+            <Input placeholder="Serial Number (Optional)" value={newSerial} onChange={(e) => setNewSerial(e.target.value)} />
+          </div>
+        ) : (
+          <FormField label="Quantity" required>
+            <Input type="number" min="1" value={quantity} onChange={(e) => setQuantity(e.target.value)} />
+          </FormField>
+        )}
+
+        {direction === 'INCREASE' && (
+          <FormField label="Unit Cost Basis (Rs)" required>
+            <Input type="number" min="0" step="0.01" value={costBasisInput} onChange={(e) => setCostBasisInput(e.target.value)} />
+          </FormField>
+        )}
+
+        <FormField label="Detailed Audit Notes" required>
+          <textarea
+            rows={3}
+            placeholder="Explain why this adjustment is being made (mandatory for audit)..."
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            className="w-full p-2.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-orange-500"
+          />
+        </FormField>
+
+        <Button type="submit" variant="primary" className="w-full h-11" disabled={isSubmitting || isLoading}>
+          {isSubmitting ? 'Posting Adjustment...' : 'Post Stock Adjustment'}
+        </Button>
+      </form>
     </WorkflowPageLayout>
   );
 };

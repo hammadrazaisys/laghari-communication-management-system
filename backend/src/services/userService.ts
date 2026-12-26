@@ -6,6 +6,23 @@ import { AppError } from '../middleware/errorHandler.js';
 import { AuthContext } from '../types/auth.js';
 import { recordAuditLog } from './auditService.js';
 
+function throwMappedUserUniqueError(err: unknown): never {
+  const prismaErr = err as { code?: string; meta?: { target?: string | string[] } } | null;
+  if (prismaErr?.code === 'P2002') {
+    const target = Array.isArray(prismaErr.meta?.target)
+      ? prismaErr.meta.target.join(', ')
+      : String(prismaErr.meta?.target || '');
+    if (target.includes('email')) {
+      throw new AppError(409, 'Email address is already in use by another user.', 'DUPLICATE_EMAIL');
+    }
+    if (target.includes('username')) {
+      throw new AppError(409, 'Username is already in use.', 'DUPLICATE_USERNAME');
+    }
+    throw new AppError(409, 'A user with the same unique field already exists.', 'CONFLICT');
+  }
+  throw err;
+}
+
 export const userService = {
   async listUsers(auth: AuthContext, requestedBranch?: string) {
     const scopeBranch = resolveOperationalBranch(auth, requestedBranch, false);
@@ -51,29 +68,58 @@ export const userService = {
       throw new AppError(400, 'Assigned branch must exist and be ACTIVE.', 'INVALID_BRANCH');
     }
 
-    const passwordHash = await bcrypt.hash(data.password, 12);
-    const user = await prisma.user.create({
-      data: {
-        username: data.username.trim().toLowerCase(),
-        fullName: data.fullName.trim(),
-        email: data.email?.trim().toLowerCase(),
-        phone: data.phone?.trim(),
-        passwordHash,
-        role: data.role,
-        assignedBranchId: targetBranchId,
-        permissions: data.permissions,
-      },
-      select: {
-        id: true,
-        username: true,
-        fullName: true,
-        role: true,
-        status: true,
-        assignedBranchId: true,
-        assignedBranch: { select: { id: true, name: true, code: true } },
-        permissions: true,
-      },
+    const normalizedUsername = data.username.trim().toLowerCase();
+    const normalizedEmail = data.email && data.email.trim() ? data.email.trim().toLowerCase() : undefined;
+    const normalizedPhone = data.phone && data.phone.trim() ? data.phone.trim() : undefined;
+
+    const existingUsername = await prisma.user.findUnique({
+      where: { username: normalizedUsername },
+      select: { id: true },
     });
+    if (existingUsername) {
+      throw new AppError(409, 'Username is already in use.', 'DUPLICATE_USERNAME');
+    }
+
+    if (normalizedEmail) {
+      const existingEmail = await prisma.user.findUnique({
+        where: { email: normalizedEmail },
+        select: { id: true },
+      });
+      if (existingEmail) {
+        throw new AppError(409, 'Email address is already in use by another user.', 'DUPLICATE_EMAIL');
+      }
+    }
+
+    const passwordHash = await bcrypt.hash(data.password, 12);
+    let user;
+    try {
+      user = await prisma.user.create({
+        data: {
+          username: normalizedUsername,
+          fullName: data.fullName.trim(),
+          email: normalizedEmail,
+          phone: normalizedPhone,
+          passwordHash,
+          role: data.role,
+          assignedBranchId: targetBranchId,
+          permissions: data.permissions,
+        },
+        select: {
+          id: true,
+          username: true,
+          fullName: true,
+          email: true,
+          phone: true,
+          role: true,
+          status: true,
+          assignedBranchId: true,
+          assignedBranch: { select: { id: true, name: true, code: true } },
+          permissions: true,
+        },
+      });
+    } catch (err) {
+      throwMappedUserUniqueError(err);
+    }
 
     await recordAuditLog({
       actorUserId: auth.userId,
@@ -128,7 +174,7 @@ export const userService = {
           select: { id: true },
         });
         if (conflict) {
-          throw new AppError(409, 'Email address is already in use by another user.', 'CONFLICT');
+          throw new AppError(409, 'Email address is already in use by another user.', 'DUPLICATE_EMAIL');
         }
       }
       updateData.email = normalizedEmail;
@@ -149,22 +195,27 @@ export const userService = {
     }
     if (data.permissions !== undefined) updateData.permissions = data.permissions;
 
-    const updated = await prisma.user.update({
-      where: { id: userId },
-      data: updateData,
-      select: {
-        id: true,
-        username: true,
-        fullName: true,
-        email: true,
-        phone: true,
-        role: true,
-        status: true,
-        assignedBranchId: true,
-        assignedBranch: { select: { id: true, name: true, code: true } },
-        permissions: true,
-      },
-    });
+    let updated;
+    try {
+      updated = await prisma.user.update({
+        where: { id: userId },
+        data: updateData,
+        select: {
+          id: true,
+          username: true,
+          fullName: true,
+          email: true,
+          phone: true,
+          role: true,
+          status: true,
+          assignedBranchId: true,
+          assignedBranch: { select: { id: true, name: true, code: true } },
+          permissions: true,
+        },
+      });
+    } catch (err) {
+      throwMappedUserUniqueError(err);
+    }
 
     await recordAuditLog({
       actorUserId: auth.userId,

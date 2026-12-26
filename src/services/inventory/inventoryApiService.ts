@@ -34,8 +34,15 @@ export const inventoryApiService = {
   // Stock Operations
   postOpeningStock: (data: any) =>
     apiRequest('/inventory/opening-stock', { method: 'POST', body: data }),
+  bulkImport: (data: { branchId: string; fileName?: string; rows: any[] }) =>
+    apiRequest<{ success: boolean; result: any }>('/inventory/bulk-import', { method: 'POST', body: data }),
   postAdjustment: (data: any) =>
     apiRequest('/inventory/adjustments', { method: 'POST', body: data }),
+  reverseMovement: (id: string, reason: string) =>
+    apiRequest<{ success: boolean; movement: any }>(`/inventory/movements/${id}/reverse`, {
+      method: 'POST',
+      body: { reason },
+    }),
   dispatchTransfer: (data: any) =>
     apiRequest('/inventory/transfers', { method: 'POST', body: data }),
   receiveTransfer: (id: string) =>
@@ -56,10 +63,14 @@ export const inventoryApiService = {
     apiRequest<{ success: boolean; movements: any[] }>(
       `/inventory/movements${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`
     ),
-  getDevices: (branchId?: string) =>
-    apiRequest<{ success: boolean; devices: any[] }>(
-      `/inventory/devices${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`
-    ),
+  getDevices: (branchId?: string, opts?: { imei?: string; search?: string }) => {
+    const qs = new URLSearchParams();
+    if (branchId) qs.set('branchId', branchId);
+    if (opts?.imei) qs.set('imei', opts.imei);
+    if (opts?.search) qs.set('search', opts.search);
+    const q = qs.toString();
+    return apiRequest<{ success: boolean; devices: any[] }>(`/inventory/devices${q ? `?${q}` : ''}`);
+  },
   getLowStock: (branchId?: string) =>
     apiRequest<{ success: boolean; items: any[] }>(
       `/inventory/low-stock${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`

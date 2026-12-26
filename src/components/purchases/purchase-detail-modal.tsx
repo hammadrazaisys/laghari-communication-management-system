@@ -11,7 +11,6 @@ import { Button } from '../ui/button';
 import { WorkflowPageLayout } from '../layout/workflow-page-layout';
 import { useBranch } from '../../store/branchContext';
 import { useAuth } from '../../store/authContext';
-import { productMockService } from '../../services/inventory/productMockService';
 import {
   BarcodeLabelPrintModal,
   BarcodeLabelPrintItem,
@@ -73,17 +72,18 @@ export const PurchaseDetailModal: React.FC<PurchaseDetailModalProps> = ({
     );
   }
 
-  const labelItems: BarcodeLabelPrintItem[] = purchase.items
-    .map<BarcodeLabelPrintItem | null>((it) => {
-      const product = productMockService.getProductById(it.productId);
-      if (!product) return null;
-      return {
-        product,
-        quantity: it.quantity || 1,
-        imei: it.devices && it.devices.length === 1 ? it.devices[0].imei1 : undefined,
-      };
-    })
-    .filter((x): x is BarcodeLabelPrintItem => x !== null);
+  const labelItems: BarcodeLabelPrintItem[] = purchase.items.map((it) => ({
+    product: {
+      id: it.productId,
+      sku: it.sku || '',
+      name: it.productName || 'Product',
+      barcode: it.sku || it.productId,
+      defaultSalePrice: Number(it.unitCost || 0),
+      defaultPurchaseCost: Number(it.unitCost || 0),
+    } as any,
+    quantity: it.quantity || 1,
+    imei: it.devices && it.devices.length === 1 ? it.devices[0].imei1 : undefined,
+  }));
 
   return (
     <WorkflowPageLayout
@@ -132,7 +132,7 @@ export const PurchaseDetailModal: React.FC<PurchaseDetailModalProps> = ({
               </div>
               <div>
                 <span className="text-slate-400 block text-[10px]">Branch:</span>
-                <span className="font-semibold text-slate-800">{purchase.branchId}</span>
+                <span className="font-semibold text-slate-800">{branchLabel}</span>
               </div>
               <div>
                 <span className="text-slate-400 block text-[10px]">Payment Mode:</span>
@@ -169,6 +169,22 @@ export const PurchaseDetailModal: React.FC<PurchaseDetailModalProps> = ({
                   <span className="text-slate-500">Discount:</span>
                   <span className="font-semibold text-emerald-600">
                     - <CurrencyText amount={purchase.discount} size="sm" />
+                  </span>
+                </div>
+              )}
+              {purchase.tax > 0 && (
+                <div className="py-1.5 flex justify-between">
+                  <span className="text-slate-500">Tax:</span>
+                  <span className="font-semibold text-slate-800">
+                    + <CurrencyText amount={purchase.tax} size="sm" />
+                  </span>
+                </div>
+              )}
+              {purchase.otherCosts > 0 && (
+                <div className="py-1.5 flex justify-between">
+                  <span className="text-slate-500">Additional Charges:</span>
+                  <span className="font-semibold text-slate-800">
+                    + <CurrencyText amount={purchase.otherCosts} size="sm" />
                   </span>
                 </div>
               )}

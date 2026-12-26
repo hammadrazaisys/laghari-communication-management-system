@@ -1,19 +1,10 @@
 /**
- * Branch-to-Branch Stock Transfer Modal
+ * Branch-to-Branch Stock Transfer Page (PostgreSQL-backed)
  * Laghari Communication Management System
- *
- * Flow:
- * Source creates -> Dispatches (BRANCH_TRANSFER_OUT, IN_TRANSIT) ->
- * Destination receives (BRANCH_TRANSFER_IN, RECEIVED).
- * Destination stock changes ONLY on receipt.
  */
 
-import React, { useState, useEffect } from 'react';
-import { BranchTransfer, Product, InventoryDevice } from '../../types/inventory';
-import { branchStockTransferMockService } from '../../services/inventory/branchStockTransferMockService';
-import { productMockService } from '../../services/inventory/productMockService';
-import { inventoryStockService } from '../../services/inventory/inventoryStockService';
-import { inventoryDeviceMockService } from '../../services/inventory/inventoryDeviceMockService';
+import React, { useState, useEffect, useCallback } from 'react';
+import { inventoryApiService } from '../../services/inventory/inventoryApiService';
 import { useBranch } from '../../store/branchContext';
 import { useAuth } from '../../store/authContext';
 import { Input } from '../ui/input';
@@ -22,28 +13,16 @@ import { Badge } from '../ui/badge';
 import { FormField } from '../ui/form-field';
 import { WorkflowPageLayout } from '../layout/workflow-page-layout';
 import {
-  X,
   Truck,
-  Plus,
-  ArrowRight,
   CheckCircle2,
   AlertTriangle,
-  Clock,
-  Trash2,
-  Check,
-  Package,
+  ArrowRight,
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
 
 export interface BranchTransferModalProps {
   onClose: () => void;
   onSuccess: () => void;
-}
-
-interface NewTransferItemRow {
-  productId: string;
-  quantity: number;
-  selectedDeviceIds: string[];
 }
 
 export const BranchTransferModal: React.FC<BranchTransferModalProps> = ({
@@ -55,594 +34,326 @@ export const BranchTransferModal: React.FC<BranchTransferModalProps> = ({
   const isSuperAdmin = session?.user.role === 'SUPER_ADMIN';
 
   const [activeTab, setActiveTab] = useState<'transfers' | 'new'>('transfers');
-  const [transfers, setTransfers] = useState<BranchTransfer[]>([]);
+  const [transfers, setTransfers] = useState<any[]>([]);
+  const [products, setProducts] = useState<any[]>([]);
+  const [stockMap, setStockMap] = useState<Record<string, number>>({});
+  const [devices, setDevices] = useState<any[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  const [selectedTransfer, setSelectedTransfer] = useState<BranchTransfer | null>(null);
-
-  // New Transfer State
   const [fromBranchId, setFromBranchId] = useState(
     isSuperAdmin
       ? currentBranchId !== 'ALL'
         ? currentBranchId
-        : ''
+        : branches[0]?.id || ''
       : session?.assignedBranch || ''
   );
   const [toBranchId, setToBranchId] = useState(
-    branches.find((b) => b.id !== (currentBranchId !== 'ALL' ? currentBranchId : ''))?.id || ''
+    branches.find((b) => b.id !== (currentBranchId !== 'ALL' ? currentBranchId : branches[0]?.id))?.id || ''
   );
-  const [transferNotes, setTransferNotes] = useState('');
+  const [productId, setProductId] = useState('');
+  const [quantity, setQuantity] = useState('1');
+  const [reference, setReference] = useState('');
+  const [selectedDeviceIds, setSelectedDeviceIds] = useState<string[]>([]);
 
-  const products = productMockService.getProducts(true);
-  const [itemRows, setItemRows] = useState<NewTransferItemRow[]>([
-    {
-      productId: products[0]?.id || '',
-      quantity: 1,
-      selectedDeviceIds: [],
-    },
-  ]);
+  const loadData = useCallback(async () => {
+    setIsLoading(true);
+    setFormError(null);
+    try {
+      const [trfRes, prodRes] = await Promise.all([
+        inventoryApiService.getTransfers(currentBranchId),
+        inventoryApiService.listProducts(),
+      ]);
+      setTransfers(trfRes?.transfers || []);
+      const activeProds = (prodRes?.products || []).filter((p: any) => p.status === 'ACTIVE');
+      setProducts(activeProds);
+      setProductId((prev) => prev || activeProds[0]?.id || '');
 
-  // Receive verification state
-  const [receiveData, setReceiveData] = useState<
-    { productId: string; receivedQuantity: number; varianceReason?: string }[]
-  >([]);
-  const [receiveNotes, setReceiveNotes] = useState('');
-
-  const [formError, setFormError] = useState<string | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-
-  const refreshTransfers = () => {
-    setTransfers(branchStockTransferMockService.getTransfers(currentBranchId));
-  };
-
-  useEffect(() => {
-    refreshTransfers();
-    const unsub = branchStockTransferMockService.subscribe(refreshTransfers);
-    return unsub;
-  }, [currentBranchId]);
-
-  useEffect(() => {
-    if (selectedTransfer && selectedTransfer.status === 'IN_TRANSIT') {
-      setReceiveData(
-        selectedTransfer.items.map((i) => ({
-          productId: i.productId,
-          receivedQuantity: i.quantity,
-          varianceReason: '',
-        }))
-      );
+      if (fromBranchId && fromBranchId !== 'ALL') {
+        const [stRes, dvRes] = await Promise.all([
+          inventoryApiService.getBranchStock(fromBranchId),
+          inventoryApiService.getDevices(fromBranchId),
+        ]);
+        const sm: Record<string, number> = {};
+        (stRes?.stock || stRes?.stocks || []).forEach((s: any) => {
+          sm[s.productId] = (sm[s.productId] || 0) + Number(s.quantity || 0);
+        });
+        setStockMap(sm);
+        setDevices(dvRes?.devices || []);
+      }
+    } catch (err: any) {
+      setFormError(err?.message || 'Failed to load stock transfers.');
+    } finally {
+      setIsLoading(false);
     }
-  }, [selectedTransfer]);
+  }, [currentBranchId, fromBranchId]);
 
-  const handleAddItemRow = () => {
-    setItemRows((prev) => [
-      ...prev,
-      {
-        productId: products[0]?.id || '',
-        quantity: 1,
-        selectedDeviceIds: [],
-      },
-    ]);
-  };
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
 
-  const handleRemoveItemRow = (idx: number) => {
-    setItemRows((prev) => prev.filter((_, i) => i !== idx));
-  };
+  const currentProd = products.find((p) => p.id === productId);
+  const isImei = Boolean(currentProd?.imeiTracked);
+  const availQty = productId ? stockMap[productId] || 0 : 0;
+  const availDevs = isImei
+    ? devices.filter((d) => d.productId === productId && d.branchId === fromBranchId && d.stockStatus === 'AVAILABLE')
+    : [];
 
-  const handleItemChange = (idx: number, field: keyof NewTransferItemRow, value: any) => {
-    setItemRows((prev) => {
-      const copy = [...prev];
-      copy[idx] = { ...copy[idx], [field]: value };
-      return copy;
-    });
-  };
-
-  const handleCreateTransfer = (e: React.FormEvent) => {
+  const handleDispatch = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
-
-    if (fromBranchId === toBranchId) {
-      setFormError('Source and destination branches must be different.');
+    setSuccessMsg(null);
+    if (!fromBranchId || !toBranchId || fromBranchId === toBranchId) {
+      setFormError('Source and destination branches must be distinct.');
+      return;
+    }
+    if (!currentProd) {
+      setFormError('Select an active product to transfer.');
+      return;
+    }
+    const qty = isImei ? selectedDeviceIds.length : parseInt(quantity, 10);
+    if (!qty || qty <= 0) {
+      setFormError(isImei ? 'Select at least one AVAILABLE IMEI device.' : 'Quantity must be greater than zero.');
+      return;
+    }
+    if (qty > availQty) {
+      setFormError(`Insufficient source stock. Available: ${availQty}.`);
       return;
     }
 
     setIsSubmitting(true);
     try {
-      const transferItems = itemRows.map((row) => ({
-        productId: row.productId,
-        quantity: row.quantity,
-        deviceIds: row.selectedDeviceIds.length ? row.selectedDeviceIds : undefined,
-      }));
-
-      const newTrf = branchStockTransferMockService.createTransfer(
+      const ref = reference.trim() || `TRF-${Date.now().toString(36).toUpperCase()}`;
+      await inventoryApiService.dispatchTransfer({
         fromBranchId,
         toBranchId,
-        transferItems,
-        session?.user.fullName || 'Admin',
-        transferNotes.trim() || undefined
-      );
-
-      // Immediately offer dispatch
-      branchStockTransferMockService.dispatchTransfer(
-        newTrf.id,
-        session?.user.fullName || 'Admin'
-      );
-
-      setIsSubmitting(false);
+        productId: currentProd.id,
+        quantity: qty,
+        reference: ref,
+        ...(isImei ? { deviceIds: selectedDeviceIds } : {}),
+      });
+      setSuccessMsg(`Dispatched ${qty} unit(s) of ${currentProd.name} (${ref}).`);
+      setReference('');
+      setSelectedDeviceIds([]);
+      setQuantity('1');
       setActiveTab('transfers');
-      setSelectedTransfer(newTrf);
-      refreshTransfers();
+      await loadData();
       onSuccess();
     } catch (err: any) {
+      setFormError(err?.message || 'Failed to dispatch stock transfer.');
+    } finally {
       setIsSubmitting(false);
-      setFormError(err.message || 'Failed to create branch transfer.');
     }
   };
 
-  const handleReceiveConfirm = () => {
-    if (!selectedTransfer) return;
+  const handleReceive = async (transferId: string) => {
     setFormError(null);
+    setSuccessMsg(null);
     setIsSubmitting(true);
     try {
-      branchStockTransferMockService.receiveTransfer(
-        selectedTransfer.id,
-        receiveData,
-        session?.user.fullName || 'Admin',
-        receiveNotes.trim() || undefined
-      );
-      setIsSubmitting(false);
-      refreshTransfers();
-      setSelectedTransfer(null);
+      await inventoryApiService.receiveTransfer(transferId);
+      setSuccessMsg('Transfer received into destination branch.');
+      await loadData();
       onSuccess();
     } catch (err: any) {
+      setFormError(err?.message || 'Failed to receive transfer.');
+    } finally {
       setIsSubmitting(false);
-      setFormError(err.message || 'Failed to receive transfer.');
-    }
-  };
-
-  const getStatusBadge = (status: string) => {
-    switch (status) {
-      case 'RECEIVED':
-        return <Badge variant="success">RECEIVED</Badge>;
-      case 'IN_TRANSIT':
-        return <Badge variant="warning">IN TRANSIT</Badge>;
-      case 'PARTIALLY_RECEIVED':
-        return <Badge variant="warning">PARTIAL / VARIANCE</Badge>;
-      case 'SUBMITTED':
-        return <Badge variant="info">SUBMITTED</Badge>;
-      case 'CANCELLED_BEFORE_DISPATCH':
-        return <Badge variant="default">CANCELLED</Badge>;
-      default:
-        return <Badge variant="default">{status}</Badge>;
     }
   };
 
   const branchLabel =
     currentBranchId === 'ALL'
       ? 'All Branches'
-      : branches.find((b) => b.id === currentBranchId)?.name || currentBranchId;
-
-  const stickyFooter =
-    activeTab === 'new' ? (
-      <>
-        <Button
-          type="button"
-          variant="outline"
-          onClick={onClose}
-          disabled={isSubmitting}
-          className="flex-1 h-10 text-xs font-semibold border-stone-300 text-stone-700"
-        >
-          Cancel
-        </Button>
-        <Button
-          type="button"
-          variant="primary"
-          onClick={() => handleCreateTransfer({ preventDefault: () => {} } as React.FormEvent)}
-          disabled={isSubmitting}
-          className="flex-[1.5] h-10 text-xs font-semibold shadow-sm shadow-orange-500/20"
-        >
-          {isSubmitting ? 'Dispatching...' : 'Dispatch Transfer'}
-        </Button>
-      </>
-    ) : (
-      <>
-        <Button
-          type="button"
-          variant="outline"
-          onClick={selectedTransfer ? () => setSelectedTransfer(null) : onClose}
-          className="flex-1 h-10 text-xs font-semibold border-stone-300 text-stone-700"
-        >
-          {selectedTransfer ? 'Back to List' : 'Back to Inventory'}
-        </Button>
-        {!selectedTransfer && (
-          <Button
-            type="button"
-            variant="primary"
-            onClick={() => setActiveTab('new')}
-            className="flex-[1.4] h-10 text-xs font-semibold"
-          >
-            <Plus className="h-3.5 w-3.5 mr-1" />
-            New Transfer
-          </Button>
-        )}
-      </>
-    );
+      : branches.find((b) => b.id === currentBranchId)?.name || 'Selected Branch';
 
   return (
     <WorkflowPageLayout
       title="Branch Stock Transfer"
-      subtitle="Branch to Branch Logistics"
+      subtitle="Atomic Inter-Branch FIFO & IMEI Movement"
       branchLabel={branchLabel}
       isBranchLocked={!isSuperAdmin}
       isAllBranches={currentBranchId === 'ALL'}
       onBack={onClose}
-      footer={stickyFooter}
       testId="branch-transfer-page"
     >
-      {/* TABS */}
-      <div className="flex border-b border-stone-200 bg-white rounded-lg px-2 -mt-0.5">
+      <div className="space-y-3">
+        {formError && (
+          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+            <span>{formError}</span>
+          </div>
+        )}
+        {successMsg && (
+          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-start gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+            <span>{successMsg}</span>
+          </div>
+        )}
+
+        <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200">
           <button
             type="button"
-            onClick={() => {
-              setActiveTab('transfers');
-              setSelectedTransfer(null);
-            }}
-            className={cn(
-              'px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer',
-              activeTab === 'transfers'
-                ? 'border-orange-500 text-orange-600'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            )}
+            onClick={() => setActiveTab('transfers')}
+            className={cn('flex-1 py-2 rounded-lg text-xs font-semibold cursor-pointer', activeTab === 'transfers' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600')}
           >
             All Transfers ({transfers.length})
           </button>
-
           <button
             type="button"
-            onClick={() => {
-              setActiveTab('new');
-              setSelectedTransfer(null);
-            }}
-            className={cn(
-              'px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer flex items-center gap-1',
-              activeTab === 'new'
-                ? 'border-orange-500 text-orange-600'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            )}
+            onClick={() => setActiveTab('new')}
+            className={cn('flex-1 py-2 rounded-lg text-xs font-semibold cursor-pointer', activeTab === 'new' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600')}
           >
-            <Plus className="h-3.5 w-3.5" />
-            <span>New Transfer</span>
+            + Dispatch Transfer
           </button>
         </div>
 
-        {/* CONTENT */}
-        <div className="space-y-4">
-          {formError && (
-            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
-              {formError}
-            </div>
-          )}
-
-          {activeTab === 'new' ? (
-            // NEW TRANSFER FORM
-            <form onSubmit={handleCreateTransfer} className="space-y-4">
-              <div className="bg-white rounded-xl p-4 border border-slate-200 shadow-2xs space-y-3">
-                <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                  Transfer Route
-                </h3>
-
-                <div className="grid grid-cols-2 gap-3 items-center">
-                  <FormField label="From Branch" required>
-                    <select
-                      value={fromBranchId}
-                      disabled={!isSuperAdmin}
-                      onChange={(e) => setFromBranchId(e.target.value)}
-                      className="w-full h-10 px-2.5 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:border-orange-500 disabled:bg-slate-50"
-                    >
-                      {branches.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.name}
-                        </option>
-                      ))}
-                    </select>
-                  </FormField>
-
-                  <FormField label="To Branch" required>
-                    <select
-                      value={toBranchId}
-                      onChange={(e) => setToBranchId(e.target.value)}
-                      className="w-full h-10 px-2.5 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:border-orange-500"
-                    >
-                      {branches
-                        .filter((b) => b.id !== fromBranchId)
-                        .map((b) => (
-                          <option key={b.id} value={b.id}>
-                            {b.name}
-                          </option>
-                        ))}
-                    </select>
-                  </FormField>
-                </div>
+        {activeTab === 'transfers' ? (
+          <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden shadow-2xs">
+            {isLoading ? (
+              <div className="p-6 text-center text-xs text-slate-400">Loading transfers...</div>
+            ) : transfers.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-400 space-y-2">
+                <Truck className="h-7 w-7 mx-auto text-slate-300" />
+                <p>No stock transfers found for this branch scope.</p>
               </div>
-
-              {/* TRANSFER ITEMS */}
-              <div className="bg-white rounded-xl p-4 border border-slate-200 shadow-2xs space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold text-slate-800">Transfer Manifest</h3>
-                  <button
-                    type="button"
-                    onClick={handleAddItemRow}
-                    className="text-xs text-orange-600 font-semibold hover:underline cursor-pointer flex items-center gap-1"
-                  >
-                    <Plus className="h-3 w-3" />
-                    Add Item
-                  </button>
-                </div>
-
-                <div className="space-y-3">
-                  {itemRows.map((row, idx) => {
-                    const prod = products.find((p) => p.id === row.productId);
-                    const availableInSource = inventoryStockService.getAvailableQuantity(
-                      row.productId,
-                      fromBranchId
-                    );
-                    const sourceDevices = prod?.imeiTracking
-                      ? inventoryDeviceMockService.getDevicesByProductAndBranch(
-                          row.productId,
-                          fromBranchId,
-                          true
-                        )
-                      : [];
-
-                    return (
-                      <div
-                        key={idx}
-                        className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-2 relative"
+            ) : (
+              transfers.map((tr) => {
+                const canReceive =
+                  tr.status === 'DISPATCHED' &&
+                  (isSuperAdmin || session?.assignedBranch === tr.toBranchId);
+                return (
+                  <div key={tr.id} className="p-3.5 text-xs space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-semibold text-slate-900">{tr.reference}</span>
+                      <Badge variant={tr.status === 'RECEIVED' ? 'success' : 'warning'}>{tr.status}</Badge>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-slate-700 font-medium">
+                      <span>{tr.fromBranch?.name || tr.fromBranchId}</span>
+                      <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
+                      <span>{tr.toBranch?.name || tr.toBranchId}</span>
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {tr.product?.name || tr.productId} · {tr.quantity} unit(s) @ Rs {Number(tr.unitCost || 0).toLocaleString()}
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      Dispatched by {tr.dispatchedByName || 'System'} · {new Date(tr.dispatchedAt).toLocaleString()}
+                      {tr.receivedAt ? ` · Received ${new Date(tr.receivedAt).toLocaleString()}` : ''}
+                    </div>
+                    {canReceive && (
+                      <Button
+                        size="sm"
+                        className="w-full h-8 text-xs mt-1"
+                        disabled={isSubmitting}
+                        onClick={() => void handleReceive(tr.id)}
                       >
-                        <div className="flex justify-between items-center">
-                          <span className="font-semibold text-slate-700">Item #{idx + 1}</span>
-                          {itemRows.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveItemRow(idx)}
-                              className="text-red-500 hover:text-red-700 p-1 cursor-pointer"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
-
-                        <FormField label="Product" required>
-                          <select
-                            value={row.productId}
-                            onChange={(e) => handleItemChange(idx, 'productId', e.target.value)}
-                            className="w-full h-10 px-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800"
-                          >
-                            {products.map((p) => (
-                              <option key={p.id} value={p.id}>
-                                {p.name} ({p.sku})
-                              </option>
-                            ))}
-                          </select>
-                        </FormField>
-
-                        <div className="flex justify-between items-center text-[11px] text-slate-500 bg-white p-2 rounded-lg border border-slate-200/80">
-                          <span>Available at source:</span>
-                          <span className="font-semibold text-slate-900">{availableInSource} Units</span>
-                        </div>
-
-                        {prod?.imeiTracking ? (
-                          <div className="space-y-1">
-                            <label className="text-[11px] font-semibold text-slate-700">
-                              Select Tracked Device (IMEI)
-                            </label>
-                            {sourceDevices.length === 0 ? (
-                              <p className="text-xs text-rose-600 font-medium">
-                                No available IMEIs at source branch.
-                              </p>
-                            ) : (
-                              <select
-                                value={row.selectedDeviceIds[0] || ''}
-                                onChange={(e) =>
-                                  handleItemChange(idx, 'selectedDeviceIds', [e.target.value])
-                                }
-                                className="w-full h-10 px-2.5 rounded-xl border border-slate-200 bg-white text-xs font-mono text-slate-800"
-                              >
-                                <option value="">-- Choose IMEI --</option>
-                                {sourceDevices.map((d) => (
-                                  <option key={d.id} value={d.id}>
-                                    IMEI: {d.imei1} ({d.condition})
-                                  </option>
-                                ))}
-                              </select>
-                            )}
-                          </div>
-                        ) : (
-                          <FormField label="Quantity (Units)" required>
-                            <Input
-                              type="number"
-                              min="1"
-                              max={availableInSource}
-                              value={row.quantity}
-                              onChange={(e) =>
-                                handleItemChange(idx, 'quantity', parseInt(e.target.value, 10) || 1)
-                              }
-                              required
-                            />
-                          </FormField>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <FormField label="Transfer Notes">
-                <Input
-                  placeholder="Dispatch notes or vehicle details..."
-                  value={transferNotes}
-                  onChange={(e) => setTransferNotes(e.target.value)}
-                />
-              </FormField>
-            </form>
-          ) : selectedTransfer ? (
-            // TRANSFER DETAIL / RECEIPT VIEW
-            <div className="space-y-4">
-              <button
-                type="button"
-                onClick={() => setSelectedTransfer(null)}
-                className="text-xs text-orange-600 font-semibold hover:underline cursor-pointer"
+                        Confirm & Receive Stock
+                      </Button>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        ) : (
+          <form onSubmit={(e) => void handleDispatch(e)} className="bg-white rounded-xl border border-slate-200 p-3.5 space-y-3 shadow-2xs">
+            <FormField label="Source Branch" required>
+              <select
+                value={fromBranchId}
+                disabled={!isSuperAdmin}
+                onChange={(e) => {
+                  setFromBranchId(e.target.value);
+                  setSelectedDeviceIds([]);
+                }}
+                className="w-full h-9 px-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 disabled:bg-slate-50"
               >
-                ← Back to Transfers List
-              </button>
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}{b.code ? ` (${b.code})` : ''}
+                  </option>
+                ))}
+              </select>
+            </FormField>
 
-              <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-3">
-                <div className="flex justify-between items-center">
-                  <span className="font-semibold text-sm text-slate-900 font-mono">
-                    {selectedTransfer.transferNo}
-                  </span>
-                  {getStatusBadge(selectedTransfer.status)}
-                </div>
+            <FormField label="Destination Branch" required>
+              <select
+                value={toBranchId}
+                onChange={(e) => setToBranchId(e.target.value)}
+                className="w-full h-9 px-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800"
+              >
+                <option value="">Select Destination</option>
+                {branches
+                  .filter((b) => b.id !== fromBranchId)
+                  .map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}{b.code ? ` (${b.code})` : ''}
+                    </option>
+                  ))}
+              </select>
+            </FormField>
 
-                <div className="flex items-center gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-xs">
-                  <div className="flex-1 text-center">
-                    <span className="text-[10px] text-slate-400 block font-semibold uppercase">Source</span>
-                    <span className="font-semibold text-slate-900">{selectedTransfer.fromBranchId}</span>
-                  </div>
-                  <ArrowRight className="h-4 w-4 text-slate-400 shrink-0" />
-                  <div className="flex-1 text-center">
-                    <span className="text-[10px] text-slate-400 block font-semibold uppercase">Destination</span>
-                    <span className="font-semibold text-slate-900">{selectedTransfer.toBranchId}</span>
-                  </div>
-                </div>
+            <FormField label="Product" required>
+              <select
+                value={productId}
+                onChange={(e) => {
+                  setProductId(e.target.value);
+                  setSelectedDeviceIds([]);
+                }}
+                className="w-full h-9 px-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800"
+              >
+                {products.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.sku}) — Avail: {stockMap[p.id] || 0}
+                  </option>
+                ))}
+              </select>
+            </FormField>
 
-                {selectedTransfer.notes && (
-                  <p className="text-xs text-slate-600 italic bg-amber-50/60 p-2.5 rounded-lg border border-amber-200/60">
-                    Notes: {selectedTransfer.notes}
-                  </p>
+            {isImei ? (
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-semibold text-slate-700 block">
+                  Select AVAILABLE IMEI Devices ({selectedDeviceIds.length})
+                </span>
+                {availDevs.length === 0 ? (
+                  <p className="text-xs text-slate-400">No AVAILABLE serialized devices at source branch.</p>
+                ) : (
+                  availDevs.map((d) => (
+                    <label key={d.id} className="flex items-center justify-between p-2 border border-slate-200 rounded-lg text-xs cursor-pointer">
+                      <span className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={selectedDeviceIds.includes(d.id)}
+                          onChange={() =>
+                            setSelectedDeviceIds((prev) =>
+                              prev.includes(d.id) ? prev.filter((x) => x !== d.id) : [...prev, d.id]
+                            )
+                          }
+                        />
+                        <span className="font-mono">{d.imei1}</span>
+                      </span>
+                      <span className="text-slate-500">Rs {Number(d.acquisitionCost || 0).toLocaleString()}</span>
+                    </label>
+                  ))
                 )}
               </div>
+            ) : (
+              <FormField label="Quantity" required>
+                <Input type="number" min="1" max={Math.max(1, availQty)} value={quantity} onChange={(e) => setQuantity(e.target.value)} />
+              </FormField>
+            )}
 
-              {/* MANIFEST ITEMS */}
-              <div className="space-y-2">
-                <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block px-0.5">
-                  Manifest Items ({selectedTransfer.items.length})
-                </span>
+            <FormField label="Reference (Optional)">
+              <Input placeholder="Auto-generated if blank" value={reference} onChange={(e) => setReference(e.target.value)} />
+            </FormField>
 
-                <div className="space-y-2">
-                  {selectedTransfer.items.map((item, idx) => {
-                    const prod = productMockService.getProductById(item.productId);
-                    const isReceiving = selectedTransfer.status === 'IN_TRANSIT';
-
-                    return (
-                      <div
-                        key={idx}
-                        className="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-2 text-xs"
-                      >
-                        <div className="flex justify-between items-start">
-                          <div>
-                            <h4 className="font-semibold text-slate-900 leading-tight">{prod?.name}</h4>
-                            <span className="text-[10px] text-slate-400 font-mono">SKU: {prod?.sku}</span>
-                          </div>
-                          <span className="font-semibold text-sm text-slate-900">
-                            Sent: {item.quantity} Units
-                          </span>
-                        </div>
-
-                        {item.deviceIds && item.deviceIds.length > 0 && (
-                          <div className="p-2 rounded bg-slate-50 border border-slate-100 text-[11px] font-mono">
-                            <span className="text-slate-400 block text-[9px] uppercase font-sans">Device ID:</span>
-                            {item.deviceIds.join(', ')}
-                          </div>
-                        )}
-
-                        {isReceiving && (
-                          <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-3">
-                            <label className="text-[11px] font-semibold text-slate-700">
-                              Received Qty:
-                            </label>
-                            <Input
-                              type="number"
-                              min="0"
-                              max={item.quantity}
-                              value={receiveData[idx]?.receivedQuantity ?? item.quantity}
-                              onChange={(e) => {
-                                const val = parseInt(e.target.value, 10);
-                                setReceiveData((prev) => {
-                                  const copy = [...prev];
-                                  if (copy[idx]) {
-                                    copy[idx].receivedQuantity = isNaN(val) ? 0 : val;
-                                  }
-                                  return copy;
-                                });
-                              }}
-                              className="w-24 h-9 font-semibold text-center"
-                            />
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* RECEIVE CONFIRMATION BUTTON IF IN_TRANSIT */}
-              {selectedTransfer.status === 'IN_TRANSIT' && (
-                <div className="pt-2 pb-6 space-y-2">
-                  <FormField label="Receiving Inspection Notes">
-                    <Input
-                      placeholder="Condition check upon delivery..."
-                      value={receiveNotes}
-                      onChange={(e) => setReceiveNotes(e.target.value)}
-                    />
-                  </FormField>
-
-                  <Button
-                    onClick={handleReceiveConfirm}
-                    disabled={isSubmitting}
-                    className="w-full h-12 text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer shadow-md"
-                  >
-                    {isSubmitting ? 'Receiving...' : 'Acknowledge Receipt & Inward Stock'}
-                  </Button>
-                </div>
-              )}
-            </div>
-          ) : (
-            // TRANSFERS LIST
-            <div className="space-y-2">
-              {transfers.length === 0 ? (
-                <div className="p-8 text-center bg-white rounded-xl border border-slate-200 text-slate-400 text-xs">
-                  No stock transfers found. Tap "New Transfer" to initiate one.
-                </div>
-              ) : (
-                transfers.map((trf) => (
-                  <div
-                    key={trf.id}
-                    onClick={() => setSelectedTransfer(trf)}
-                    className="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs hover:border-orange-300 active:scale-98 transition-all cursor-pointer space-y-2 select-none"
-                  >
-                    <div className="flex justify-between items-start">
-                      <div>
-                        <span className="font-semibold text-xs text-slate-900 block font-mono">
-                          {trf.transferNo}
-                        </span>
-                        <div className="flex items-center gap-1.5 text-[11px] text-slate-600 mt-0.5">
-                          <span>{trf.fromBranchId}</span>
-                          <ArrowRight className="h-3 w-3 text-slate-400" />
-                          <span>{trf.toBranchId}</span>
-                        </div>
-                      </div>
-                      {getStatusBadge(trf.status)}
-                    </div>
-
-                    <div className="flex justify-between items-center text-xs text-slate-400 pt-1 border-t border-slate-100">
-                      <span>Items: {trf.items.length}</span>
-                      <span>{new Date(trf.dispatchDate).toLocaleDateString()}</span>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          )}
-        </div>
+            <Button type="submit" variant="primary" className="w-full h-10" disabled={isSubmitting || isLoading}>
+              {isSubmitting ? 'Dispatching...' : 'Dispatch Transfer'}
+            </Button>
+          </form>
+        )}
+      </div>
     </WorkflowPageLayout>
   );
 };
