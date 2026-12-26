@@ -205,7 +205,7 @@ export const reportCenterService = {
       }),
       prisma.easyLoadTransaction.findMany({
         where: bsAsOfWhere,
-        select: { status: true, stockMode: true, commission: true, grossMargin: true },
+        select: { status: true, stockMode: true, loadAmount: true, customerPaid: true, commission: true, grossMargin: true },
       }),
       prisma.expense.findMany({
         where: bsAsOfWhere,
@@ -247,7 +247,9 @@ export const reportCenterService = {
       postedMsTxns.reduce((s, t) => s + t.serviceCharge + t.commission, 0)
     );
     const easyLoadCommission = roundMoney(
-      postedElTxns.filter((e) => e.stockMode !== 'UNIT_STOCK').reduce((s, e) => s + e.commission, 0)
+      postedElTxns
+        .filter((e) => e.stockMode !== 'UNIT_STOCK')
+        .reduce((s, e) => s + e.commission + (e.customerPaid - e.loadAmount), 0)
     );
     const easyLoadPackageMargin = roundMoney(
       postedElTxns.filter((e) => e.stockMode === 'UNIT_STOCK').reduce((s, e) => s + (e.grossMargin ?? 0), 0)
@@ -530,7 +532,9 @@ export const reportCenterService = {
     );
     const bsElPosted = bsElTxns.filter((e) => e.status === 'POSTED');
     const bsElCommission = roundMoney(
-      bsElPosted.filter((e) => e.stockMode !== 'UNIT_STOCK').reduce((s, e) => s + e.commission, 0)
+      bsElPosted
+        .filter((e) => e.stockMode !== 'UNIT_STOCK')
+        .reduce((s, e) => s + e.commission + (e.customerPaid - e.loadAmount), 0)
     );
     const bsElPackageMargin = roundMoney(
       bsElPosted.filter((e) => e.stockMode === 'UNIT_STOCK').reduce((s, e) => s + (e.grossMargin ?? 0), 0)
@@ -1126,7 +1130,9 @@ export const reportCenterService = {
     const elProviders = elNetworks.map((n) => {
       const txnsForNet = postedElTxns.filter((t) => t.networkId === n.id);
       const comm = roundMoney(
-        txnsForNet.filter((t) => t.stockMode !== 'UNIT_STOCK').reduce((s, t) => s + t.commission, 0)
+        txnsForNet
+          .filter((t) => t.stockMode !== 'UNIT_STOCK')
+          .reduce((s, t) => s + t.commission + (t.customerPaid - t.loadAmount), 0)
       );
       const margin = roundMoney(
         txnsForNet.filter((t) => t.stockMode === 'UNIT_STOCK').reduce((s, t) => s + (t.grossMargin ?? 0), 0)

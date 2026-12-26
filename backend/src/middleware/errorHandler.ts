@@ -12,6 +12,13 @@ export class AppError extends Error {
   }
 }
 
+function sanitizeLogText(input: string): string {
+  return input
+    .replace(/([?&]key=)[^&\s"']+/gi, '$1[REDACTED]')
+    .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, '$1[REDACTED]')
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_KEY]');
+}
+
 export function errorHandler(
   err: unknown,
   _req: Request,
@@ -43,7 +50,28 @@ export function errorHandler(
     return;
   }
 
-  console.error('Unhandled error:', err);
+  if (typeof err === 'object' && err !== null && (err as { type?: string }).type === 'entity.too.large') {
+    res.status(413).json({
+      success: false,
+      code: 'PAYLOAD_TOO_LARGE',
+      error: 'Uploaded payload is too large (max 3 MB receipt file for AI extraction, 1 MB for standard API requests). Please compress the image or enter manually.',
+    });
+    return;
+  }
+
+  const safeErr =
+    err instanceof Error
+      ? {
+          name: err.name,
+          code: (err as { code?: unknown }).code,
+          type: (err as { type?: unknown }).type,
+          status: (err as { status?: unknown; statusCode?: unknown }).status ?? (err as { statusCode?: unknown }).statusCode,
+          message: sanitizeLogText(err.message),
+          stack: err.stack ? sanitizeLogText(err.stack.split('\n').slice(0, 6).join('\n')) : undefined,
+        }
+      : { message: sanitizeLogText(String(err)) };
+  console.error('Unhandled error:', safeErr);
+
   res.status(500).json({
     success: false,
     code: 'INTERNAL_ERROR',

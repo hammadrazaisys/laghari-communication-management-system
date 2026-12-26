@@ -212,7 +212,7 @@ export const moneyServicesApiService = {
   postEasyLoadPurchase: (data: any) =>
     apiRequest<{ success: boolean; purchase: any }>('/money-services/easyload/purchases', { method: 'POST', body: data }),
 
-  // AI Receipt Scanner (Backend-only Gemini 2.5 Flash-Lite, returns DRAFT only)
+  // AI Receipt Scanner (Backend-only Gemini, returns DRAFT / extraction metadata only)
   extractReceipt: (data: {
     branchId: string;
     fileName: string;
@@ -223,6 +223,19 @@ export const moneyServicesApiService = {
     apiRequest<{ success: boolean; extraction: any; draft: any; normalized: any }>('/money-services/ai/extract', {
       method: 'POST',
       body: data,
+      timeoutMs: 30000,
+    }),
+  extractEasyLoadReceipt: (data: {
+    branchId: string;
+    fileName: string;
+    mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'application/pdf';
+    fileSize: number;
+    base64Content: string;
+  }) =>
+    apiRequest<{ success: boolean; extraction: any; normalized: any }>('/money-services/easyload/ai/extract', {
+      method: 'POST',
+      body: data,
+      timeoutMs: 30000,
     }),
   getAIUsageSummary: (branchId?: string) =>
     apiRequest<{ success: boolean; totals: any; logs: any[] }>(

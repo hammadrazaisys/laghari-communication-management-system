@@ -67,6 +67,7 @@ import { cn } from '../../utils/cn';
 export interface SalesPosScreenProps {
   initialMode?: SalesPosMode;
   initialMoneyAction?: SalesMoneyQuickAction;
+  initialEasyLoadDraftId?: string;
   onModeChange?: (mode: SalesPosMode) => void;
   onBackToHome?: () => void;
   onNavigateTab?: (tab: string) => void;
@@ -75,6 +76,7 @@ export interface SalesPosScreenProps {
 export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
   initialMode = 'sale',
   initialMoneyAction,
+  initialEasyLoadDraftId,
   onModeChange,
   onBackToHome,
   onNavigateTab,
@@ -817,6 +819,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
       {posMode === 'easy-load' && (
         <SalesEasyLoadScreen
           embeddedInPos
+          initialDraftId={initialEasyLoadDraftId}
           onBackToHome={onBackToHome}
           onNavigateTab={onNavigateTab}
         />

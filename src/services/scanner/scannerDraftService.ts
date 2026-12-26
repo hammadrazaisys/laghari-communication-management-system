@@ -26,6 +26,8 @@ export type EasyLoadDraftStatus =
 export interface EasyLoadScanDraft {
   id: string;
   scanId: string;
+  source?: 'AI_RECEIPT' | 'MANUAL';
+  aiExtractionId?: string;
   mode: 'EASY_LOAD_RECEIPT';
   status: EasyLoadDraftStatus;
   saleType: EasyLoadSaleType;
@@ -65,6 +67,8 @@ class ScannerDraftService {
 
   createEasyLoadDraftFromScan(params: {
     scanId: string;
+    source?: 'AI_RECEIPT' | 'MANUAL';
+    aiExtractionId?: string;
     saleType?: EasyLoadSaleType;
     providerId: string;
     providerName: string;
@@ -106,6 +110,8 @@ class ScannerDraftService {
     const draft: EasyLoadScanDraft = {
       id: `DRFT-EL-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
       scanId: params.scanId,
+      source: params.source,
+      aiExtractionId: params.aiExtractionId,
       mode: 'EASY_LOAD_RECEIPT',
       status: 'EXTRACTED',
       saleType: params.saleType || 'LOAD',

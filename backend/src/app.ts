@@ -37,6 +37,9 @@ export function createApp() {
       credentials: true,
     })
   );
+  // Route-scoped body limit for base64 receipt extraction (keeps global API limit at 1mb)
+  app.use('/api/v1/money-services/ai/extract', express.json({ limit: '4mb' }));
+  app.use('/api/v1/money-services/easyload/ai/extract', express.json({ limit: '4mb' }));
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/', healthController.check);

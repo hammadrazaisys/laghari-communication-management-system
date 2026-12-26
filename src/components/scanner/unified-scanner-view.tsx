@@ -33,21 +33,43 @@ import { cn } from '../../utils/cn';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
 import { shiftMockService, ShiftRecord } from '../../services/shift/shiftMockService';
-import { productMockService } from '../../services/inventory/productMockService';
-import { inventoryStockService } from '../../services/inventory/inventoryStockService';
-import { inventoryDeviceMockService } from '../../services/inventory/inventoryDeviceMockService';
+import { inventoryApiService } from '../../services/inventory/inventoryApiService';
 import { posCartService } from '../../services/sales/posCartService';
-import { paymentAccountMockService } from '../../services/account/paymentAccountMockService';
-import { loadProviderMockService } from '../../services/easyLoad/loadProviderMockService';
-import { loadAccountMockService } from '../../services/easyLoad/loadAccountMockService';
 import { customerMockService } from '../../services/customer/customerMockService';
-import { receiptExtractionService } from '../../services/scanner/receiptExtractionService';
 import {
   scannerDraftService,
   EasyLoadScanDraft,
 } from '../../services/scanner/scannerDraftService';
 import { moneyServiceDraftService } from '../../services/moneyService/moneyServiceDraftService';
-import { moneyServiceMockService } from '../../services/moneyService/moneyServiceMockService';
+import { moneyServicesApiService } from '../../services/moneyService/moneyServicesApiService';
+import { accountApiService } from '../../services/account/accountApiService';
+import { mapApiPaymentAccount } from '../../services/api/domainMappers';
+import {
+  detectPakistaniNetworkFromMobile,
+  matchNetworkProvider,
+} from '../../utils/pakistanMobileNetwork';
+
+const matchNetworkByName = <T extends { id: string; name?: string; code?: string }>(
+  networks: T[],
+  rawName: string,
+  mobile?: string
+): T | undefined => {
+  const lower = String(rawName || '').trim().toLowerCase();
+  if (lower) {
+    const exact = networks.find(
+      (n) => (n.name || '').toLowerCase() === lower || (n.code || '').toLowerCase() === lower
+    );
+    if (exact) return exact;
+    const partial = networks.find(
+      (n) =>
+        (n.name || '').toLowerCase().includes(lower) ||
+        lower.includes((n.name || '').toLowerCase()) ||
+        (n.code || '').toLowerCase().includes(lower)
+    );
+    if (partial) return partial;
+  }
+  return mobile ? matchNetworkProvider(networks, detectPakistaniNetworkFromMobile(mobile)) : undefined;
+};
 import { MoneyServiceDraft, MoneyServiceTransactionType } from '../../types/moneyService';
 import { Product, InventoryDevice } from '../../types/inventory';
 import { useToast } from '../ui/toast';
@@ -79,7 +101,7 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
   onNavigateTab,
 }) => {
   const { session } = useAuth();
-  const { currentBranchId, branches, setCurrentBranch } = useBranch();
+  const { currentBranchId, currentBranch, branches, setCurrentBranch } = useBranch();
   const toast = useToast();
 
   const isSuperAdmin = session?.user.role === 'SUPER_ADMIN';
@@ -147,6 +169,13 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
 
   const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
   const [previewSource, setPreviewSource] = useState<'CAMERA' | 'UPLOAD' | null>(null);
+  const [previewFileMeta, setPreviewFileMeta] = useState<{
+    fileName: string;
+    mimeType: string;
+    fileSize: number;
+  } | null>(null);
+  const [aiExtractError, setAiExtractError] = useState<string | null>(null);
+  const [elAiExtractError, setElAiExtractError] = useState<string | null>(null);
 
   const releaseCamera = useCallback(() => {
     stopMediaStream(activeStreamRef.current);
@@ -269,13 +298,78 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
   };
 
   // ------------------------------------------------------------------
-  // MODE 1: PRODUCT BARCODE SCANNER STATE & LIVE DETECTION
+  // MODE 1: PRODUCT BARCODE SCANNER STATE & LIVE POSTGRESQL LOOKUP
   // ------------------------------------------------------------------
   const [barcodeInput, setBarcodeInput] = useState('');
   const [matchedProduct, setMatchedProduct] = useState<Product | null>(null);
   const [matchedDevice, setMatchedDevice] = useState<InventoryDevice | null>(null);
   const [barcodeError, setBarcodeError] = useState<string | null>(null);
   const [barcodeNotFound, setBarcodeNotFound] = useState(false);
+  const [liveProducts, setLiveProducts] = useState<Product[]>([]);
+  const [liveStockMap, setLiveStockMap] = useState<Record<string, number>>({});
+  const [liveDevices, setLiveDevices] = useState<InventoryDevice[]>([]);
+  const [inventoryLoadError, setInventoryLoadError] = useState<string | null>(null);
+  const [isLoadingInventory, setIsLoadingInventory] = useState(false);
+
+  useEffect(() => {
+    if (mode !== 'PRODUCT_BARCODE' || !branchId) return;
+    let active = true;
+    setIsLoadingInventory(true);
+    setInventoryLoadError(null);
+    Promise.all([
+      inventoryApiService.listProducts(branchId),
+      inventoryApiService.getBranchStock(branchId),
+      inventoryApiService.getDevices(branchId),
+    ])
+      .then(([prodRes, stockRes, devRes]) => {
+        if (!active) return;
+        const prods = (prodRes?.products || []).map((p: any) => {
+          const rawPrice =
+            p.defaultSellingPrice !== undefined && p.defaultSellingPrice !== null
+              ? Number(p.defaultSellingPrice)
+              : p.defaultSalePrice !== undefined && p.defaultSalePrice !== null
+              ? Number(p.defaultSalePrice)
+              : NaN;
+          return {
+            ...p,
+            id: p.id,
+            sku: p.sku || '',
+            barcode: p.barcode || '',
+            name: p.name || '',
+            status: p.status || 'ACTIVE',
+            defaultSalePrice: Number.isFinite(rawPrice) ? rawPrice : NaN,
+            defaultSellingPrice: Number.isFinite(rawPrice) ? rawPrice : NaN,
+          } as Product;
+        });
+        setLiveProducts(prods);
+
+        const sRows = stockRes?.stock || stockRes?.stocks || [];
+        const sMap: Record<string, number> = {};
+        for (const s of sRows) {
+          if (s.productId && (!s.branchId || s.branchId === branchId)) {
+            sMap[s.productId] = Number(s.quantity ?? 0);
+          }
+        }
+        setLiveStockMap(sMap);
+
+        const devs = (devRes?.devices || []).map((d: any) => ({
+          ...d,
+          stockStatus: d.stockStatus || d.status || 'UNKNOWN',
+          condition: d.condition || 'STANDARD',
+        })) as InventoryDevice[];
+        setLiveDevices(devs);
+      })
+      .catch((err: any) => {
+        if (!active) return;
+        setInventoryLoadError(err?.message || 'Unable to load live branch inventory.');
+      })
+      .finally(() => {
+        if (active) setIsLoadingInventory(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [mode, branchId]);
 
   const handleIdentifyBarcode = useCallback(
     (rawCode: string) => {
@@ -290,16 +384,39 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
         return;
       }
 
-      const dev = inventoryDeviceMockService.getDeviceByImeiOrSerial(code);
-      if (dev) {
-        const prod = productMockService.getProductById(dev.productId);
+      if (!branchId) {
+        setBarcodeError('Select a concrete branch before scanning products or IMEIs.');
+        return;
+      }
+
+      if (inventoryLoadError) {
+        setBarcodeError(inventoryLoadError);
+        return;
+      }
+
+      const normCode = code.toLowerCase();
+      const matchingDevs = liveDevices.filter((d) => {
+        const i1 = (d.imei1 || '').trim().toLowerCase();
+        const i2 = (d.imei2 || '').trim().toLowerCase();
+        const sn = (d.serialNumber || '').trim().toLowerCase();
+        return (i1 && i1 === normCode) || (i2 && i2 === normCode) || (sn && sn === normCode);
+      });
+
+      if (matchingDevs.length > 1) {
+        setBarcodeError(`Duplicate IMEI/Serial detected (${matchingDevs.length} records match "${code}"). Contact Admin before selling.`);
+        return;
+      }
+
+      if (matchingDevs.length === 1) {
+        const dev = matchingDevs[0];
+        const prod = liveProducts.find((p) => p.id === dev.productId);
         if (!prod || prod.status !== 'ACTIVE') {
           setBarcodeNotFound(true);
           setBarcodeError(`Product Not Found for device code "${code}".`);
           return;
         }
-        if (branchId && dev.branchId !== branchId) {
-          setBarcodeError(`Device IMEI ${dev.imei1} belongs to branch ${dev.branchId}, not ${branchId}.`);
+        if (dev.branchId && dev.branchId !== branchId) {
+          setBarcodeError(`Device IMEI ${dev.imei1} belongs to another branch, not the active branch.`);
           return;
         }
         if (dev.stockStatus !== 'AVAILABLE') {
@@ -311,15 +428,20 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
         return;
       }
 
-      const prod = productMockService.getProductByBarcode(code) || productMockService.getProductBySku(code);
-      if (!prod || prod.status !== 'ACTIVE') {
+      const prod = liveProducts.find(
+        (p) =>
+          p.status === 'ACTIVE' &&
+          (((p.barcode || '').trim().toLowerCase() === normCode) ||
+            ((p.sku || '').trim().toLowerCase() === normCode))
+      );
+      if (!prod) {
         setBarcodeNotFound(true);
-        setBarcodeError(`Product Not Found for code "${code}".`);
+        setBarcodeError(`Product Not Found in PostgreSQL for code "${code}".`);
         return;
       }
       setMatchedProduct(prod);
     },
-    [branchId]
+    [branchId, liveProducts, liveDevices, inventoryLoadError]
   );
 
   // Continuous throttled BarcodeDetector loop when live camera is active in PRODUCT_BARCODE mode
@@ -370,70 +492,128 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
   const [elCustomerId, setElCustomerId] = useState('WALK-IN');
   const [elLoadAccId, setElLoadAccId] = useState('');
   const [elColAccId, setElColAccId] = useState('');
+  const [elPackageName, setElPackageName] = useState('');
   const [isScanning, setIsScanning] = useState(false);
 
-  const loadWallets = branchId ? loadAccountMockService.getLoadAccounts(branchId) : [];
-  const branchPayAccounts = branchId
-    ? paymentAccountMockService.getAccounts(branchId).filter((a) => a.type !== 'LOAD_WALLET' && a.status === 'ACTIVE')
-    : [];
-  const walletAccounts = branchPayAccounts.filter((a) => a.type !== 'PHYSICAL_CASH');
-  const cashAccount = branchPayAccounts.find((a) => a.type === 'PHYSICAL_CASH') || branchPayAccounts[0];
+  // Live PostgreSQL context for Easy Load & Money Slip scanner review dropdowns
+  const [elLiveNetworks, setElLiveNetworks] = useState<Array<{ id: string; code: string; name: string }>>([]);
+  const [elLiveLoadWallets, setElLiveLoadWallets] = useState<Array<{ id: string; name: string; provider: string; currentBalance: number; assignedUserIds?: string[] }>>([]);
+  const [elLivePayAccounts, setElLivePayAccounts] = useState<Array<{ id: string; name: string; type: string; provider: string; currentBalance: number; assignedUserIds?: string[] }>>([]);
+  const [msLiveWallets, setMsLiveWallets] = useState<Array<{ id: string; name: string; type: string; provider: string; currentBalance: number; assignedUserIds?: string[] }>>([]);
+  const [elContextError, setElContextError] = useState<string | null>(null);
+  const [msContextError, setMsContextError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if ((mode !== 'EASY_LOAD_RECEIPT' && mode !== 'MONEY_TRANSFER_RECEIPT') || !branchId) return;
+    let active = true;
+    if (mode === 'EASY_LOAD_RECEIPT') {
+      setElContextError(null);
+      Promise.all([
+        moneyServicesApiService.listEasyLoadNetworks(),
+        accountApiService.listAccounts(branchId),
+      ])
+        .then(([netRes, accRes]) => {
+          if (!active) return;
+          const nets = (netRes?.networks || [])
+            .filter((n: any) => n.status === 'ACTIVE')
+            .map((n: any) => ({ id: n.id, code: n.code || n.name, name: n.name }));
+          setElLiveNetworks(nets);
+
+          const mapped = (accRes?.accounts || []).map((a: any) => mapApiPaymentAccount(a, branchId));
+          const activeAllowed = mapped.filter(
+            (a: any) =>
+              a.status === 'ACTIVE' &&
+              (userRole !== 'SALES' || (a.assignedUserIds || []).includes(userId))
+          );
+          setElLiveLoadWallets(activeAllowed.filter((a: any) => a.type === 'LOAD_WALLET'));
+          setElLivePayAccounts(activeAllowed.filter((a: any) => a.type !== 'LOAD_WALLET'));
+          setMsLiveWallets(
+            activeAllowed.filter((a: any) => a.type !== 'LOAD_WALLET' && a.type !== 'PHYSICAL_CASH')
+          );
+        })
+        .catch((err: any) => {
+          if (!active) return;
+          setElContextError(err?.message || 'Unable to load live Easy Load networks and accounts.');
+        });
+    } else {
+      setMsContextError(null);
+      accountApiService
+        .listAccounts(branchId)
+        .then((accRes) => {
+          if (!active) return;
+          const mapped = (accRes?.accounts || []).map((a: any) => mapApiPaymentAccount(a, branchId));
+          const activeAllowed = mapped.filter(
+            (a: any) =>
+              a.status === 'ACTIVE' &&
+              (userRole !== 'SALES' || (a.assignedUserIds || []).includes(userId))
+          );
+          setMsLiveWallets(
+            activeAllowed.filter((a: any) => a.type !== 'LOAD_WALLET' && a.type !== 'PHYSICAL_CASH')
+          );
+        })
+        .catch((err: any) => {
+          if (!active) return;
+          setMsLiveWallets([]);
+          setMsContextError(err?.message || 'Unable to load live authorized digital wallets.');
+        });
+    }
+    return () => {
+      active = false;
+    };
+  }, [mode, branchId, userId, userRole]);
+
+  const walletAccounts = msLiveWallets;
 
   const loadElDraftIntoForm = (draft: EasyLoadScanDraft) => {
     setActiveElDraft(draft);
-    setElProviderId(draft.providerId);
-    setElMobile(draft.customerMobile);
-    setElFace(String(draft.faceValue));
-    setElSell(String(draft.customerCharged));
-    setElRef(draft.officialReference);
-    const matchedLoad = loadWallets.find((w) => w.providerId === draft.providerId) || loadWallets[0];
+    const matchedNet =
+      elLiveNetworks.find((n) => n.id === draft.providerId) ||
+      matchNetworkByName(elLiveNetworks, draft.providerName || '', draft.customerMobile) ||
+      elLiveNetworks[0];
+    setElProviderId(matchedNet?.id || draft.providerId || '');
+    setElMobile(draft.customerMobile || '');
+    setElFace(draft.faceValue && draft.faceValue > 0 ? String(draft.faceValue) : '');
+    setElSell(draft.customerCharged && draft.customerCharged > 0 ? String(draft.customerCharged) : '');
+    setElRef(draft.officialReference || '');
+    setElPackageName(draft.packageName || '');
+    const targetName = (matchedNet?.name || draft.providerName || '').toLowerCase();
+    const matchedLoad =
+      elLiveLoadWallets.find(
+        (w) =>
+          targetName &&
+          (w.provider.toLowerCase().includes(targetName) || w.name.toLowerCase().includes(targetName))
+      ) || elLiveLoadWallets[0];
     setElLoadAccId(matchedLoad?.id || '');
-    setElColAccId(cashAccount?.id || branchPayAccounts[0]?.id || '');
+    const liveCash = elLivePayAccounts.find((a) => a.type === 'PHYSICAL_CASH') || elLivePayAccounts[0];
+    setElColAccId(liveCash?.id || '');
+  };
+
+  const handleOpenManualEasyLoadDraft = () => {
+    setElAiExtractError(null);
+    const manualDraft = scannerDraftService.createEasyLoadDraftFromScan({
+      scanId: `MANUAL-EL-${Date.now().toString().slice(-6)}`,
+      source: 'MANUAL',
+      providerId: '',
+      providerName: '',
+      customerMobile: '',
+      faceValue: 0,
+      customerCharged: 0,
+      officialReference: '',
+      overallConfidence: 0,
+      lowConfidenceFields: ['providerName', 'customerMobile', 'faceValue', 'officialReference'],
+      warnings: ['Manual fallback entry (no AI extraction). Enter and verify fields before opening live Easy Load form.'],
+      branchId: branchId || undefined,
+      actorUserId: userId,
+      actorUserName: userName,
+      actorRole: userRole,
+    });
+    loadElDraftIntoForm(manualDraft);
   };
 
   const handleVerifyAndPostEasyLoad = () => {
-    if (!activeElDraft) return;
-    if (!branchId) {
-      toast.error('Select a specific branch before posting Easy Load.');
-      return;
-    }
-    if (!activeShift) {
-      toast.error('Start an active shift before posting.');
-      return;
-    }
-    const prov = loadProviderMockService.getProviderById(elProviderId);
-    const verified = scannerDraftService.verifyEasyLoadDraft(activeElDraft.id, {
-      providerId: elProviderId,
-      providerName: prov?.name || elProviderId,
-      customerMobile: elMobile,
-      faceValue: Number(elFace),
-      customerCharged: Number(elSell || elFace),
-      officialReference: elRef,
-    });
-    if (!verified.success) {
-      toast.error(verified.error || 'Please confirm all fields.');
-      return;
-    }
-
-    const res = scannerDraftService.postVerifiedEasyLoadDraft({
-      draftId: activeElDraft.id,
-      actorUserId: userId,
-      branchId,
-      shiftId: activeShift.id,
-      counterId: activeShift.counterId,
-      counterName: activeShift.counterName,
-      loadAccountId: elLoadAccId,
-      collectionAccountId: elColAccId,
-      customerId: elCustomerId !== 'WALK-IN' ? elCustomerId : undefined,
-    });
-    if (!res.success) {
-      toast.error(res.error || 'Posting Easy Load failed.');
-      return;
-    }
-    toast.success(`Posted Easy Load ${res.transaction?.transactionNo} via Scanner.`);
-    setActiveElDraft(null);
-    setPreviewImageUrl(null);
-    setPreviewSource(null);
+    toast.error(
+      'Direct local Easy Load posting is disabled. Use "Open in Live Easy Load Form" to post to PostgreSQL.'
+    );
   };
 
   // ------------------------------------------------------------------
@@ -441,85 +621,72 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
   // ------------------------------------------------------------------
   const [activeMsDraft, setActiveMsDraft] = useState<MoneyServiceDraft | null>(null);
   const [msType, setMsType] = useState<MoneyServiceTransactionType>('SEND_MONEY');
+  const [msProviderName, setMsProviderName] = useState('');
   const [msSourceAccId, setMsSourceAccId] = useState('');
   const [msDestAccId, setMsDestAccId] = useState('');
   const [msAmount, setMsAmount] = useState('');
   const [msManualCharge, setMsManualCharge] = useState(''); // NEVER invented by AI
   const [msRef, setMsRef] = useState('');
   const [msMobile, setMsMobile] = useState('');
+  const [msSenderName, setMsSenderName] = useState('');
+  const [msRecipientName, setMsRecipientName] = useState('');
   const [msCustomerId, setMsCustomerId] = useState('WALK-IN');
 
   const loadMsDraftIntoForm = (draft: MoneyServiceDraft) => {
     setActiveMsDraft(draft);
     setMsType(draft.transactionType);
-    setMsAmount(draft.serviceAmount ? String(draft.serviceAmount) : '');
+    setMsProviderName(draft.provider || '');
+    setMsAmount(draft.serviceAmount && draft.serviceAmount > 0 ? String(draft.serviceAmount) : '');
     setMsManualCharge(''); // Human operator enters/confirms charge explicitly
     setMsRef(draft.officialReference || '');
     setMsMobile(draft.customerMobile || '');
+    setMsSenderName(draft.scanResult?.senderName || '');
+    setMsRecipientName(draft.scanResult?.recipientName || '');
     const matchAcc = walletAccounts.find((a) =>
-      a.provider.toLowerCase().includes((draft.provider || '').toLowerCase())
+      draft.provider
+        ? a.provider.toLowerCase().includes(draft.provider.toLowerCase()) ||
+          a.name.toLowerCase().includes(draft.provider.toLowerCase())
+        : false
     );
     setMsSourceAccId(matchAcc?.id || walletAccounts[0]?.id || '');
     setMsDestAccId('');
   };
 
+  useEffect(() => {
+    if (!activeMsDraft || walletAccounts.length === 0) return;
+    if (msSourceAccId && walletAccounts.some((a) => a.id === msSourceAccId)) return;
+    const prov = (msProviderName || activeMsDraft.provider || '').toLowerCase();
+    const matched = prov
+      ? walletAccounts.find(
+          (a) => a.provider.toLowerCase().includes(prov) || a.name.toLowerCase().includes(prov)
+        )
+      : undefined;
+    setMsSourceAccId(matched?.id || walletAccounts[0].id);
+  }, [activeMsDraft, walletAccounts, msSourceAccId, msProviderName]);
+
+  const handleOpenManualMoneyDraft = () => {
+    setAiExtractError(null);
+    const manualDraft = moneyServiceDraftService.createMoneyServiceDraft({
+      source: 'MANUAL',
+      transactionType: 'SEND_MONEY',
+      provider: '',
+      serviceAmount: undefined,
+      officialReference: '',
+      customerMobile: '',
+      branchId: branchId || undefined,
+      createdByUserId: userId,
+      createdByUserName: userName,
+      createdByRole: userRole,
+      extractedConfidence: undefined,
+      notes: 'Manual fallback entry after receipt capture (no AI extraction).',
+    });
+    loadMsDraftIntoForm(manualDraft);
+  };
+
   const handleVerifyAndPostMoneyDraft = () => {
-    if (!activeMsDraft) return;
-    if (!branchId) {
-      toast.error('Select a specific branch before posting Money Transfer.');
-      return;
-    }
-    if (!activeShift) {
-      toast.error('Start an active shift before posting.');
-      return;
-    }
-    if (msManualCharge.trim() === '') {
-      toast.error('Enter Manual Service Charge (Rs 0 or higher) before posting.');
-      return;
-    }
-
-    const dup = moneyServiceMockService.getTransactionByReference(activeMsDraft.provider, msRef);
-    if (dup) {
-      toast.error(`Duplicate reference "${msRef}" already posted on ${dup.transactionNo}.`);
-      return;
-    }
-
-    const verified = moneyServiceDraftService.verifyDraft(activeMsDraft.id, {
-      transactionType: msType,
-      sourceAccountId: msSourceAccId,
-      destinationAccountId: msDestAccId || undefined,
-      serviceAmount: Number(msAmount),
-      feeAmount: Number(msManualCharge),
-      officialReference: msRef,
-      customerMobile: msMobile,
-    });
-    if (!verified.success) {
-      toast.error(verified.error || 'Verification failed.');
-      return;
-    }
-
-    const res = moneyServiceDraftService.postVerifiedDraft({
-      draftId: activeMsDraft.id,
-      actorUserId: userId,
-      branchId,
-      shiftId: activeShift.id,
-      counterId: activeShift.counterId,
-      counterName: activeShift.counterName,
-      sourceAccountId: msSourceAccId,
-      destinationAccountId: msDestAccId || undefined,
-      cashAccountId: cashAccount?.id,
-      manualServiceCharge: Number(msManualCharge),
-      customerId: msCustomerId !== 'WALK-IN' ? msCustomerId : undefined,
-    });
-
-    if (!res.success) {
-      toast.error(res.error || 'Money Service posting failed.');
-      return;
-    }
-    toast.success(`Posted ${res.transaction?.transactionNo} via Scanner.`);
-    setActiveMsDraft(null);
-    setPreviewImageUrl(null);
-    setPreviewSource(null);
+    toast.error(
+      'Direct local posting is disabled. Use "Open in Live Money Transfer Form" to post to PostgreSQL.'
+    );
   };
 
   // ------------------------------------------------------------------
@@ -539,8 +706,27 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
       const dataUrl = captureVideoFrameDataUrl(videoRef.current);
       if (dataUrl) {
         releaseCamera();
+        const commaIdx = dataUrl.indexOf(',');
+        const rawB64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+        const mimeMatch = dataUrl.match(/^data:([^;]+);base64,/i);
+        const mimeType = mimeMatch?.[1] || 'image/jpeg';
+        const approxBytes = Math.max(1, Math.floor((rawB64.length * 3) / 4));
+        setAiExtractError(null);
+        setElAiExtractError(null);
+        if (mode === 'PRODUCT_BARCODE') {
+          setBarcodeInput('');
+          setBarcodeError(null);
+          setBarcodeNotFound(false);
+          setMatchedProduct(null);
+          setMatchedDevice(null);
+        }
         setPreviewImageUrl(dataUrl);
         setPreviewSource('CAMERA');
+        setPreviewFileMeta({
+          fileName: `captured-slip-${Date.now()}.jpg`,
+          mimeType,
+          fileSize: approxBytes,
+        });
         return;
       }
     }
@@ -557,8 +743,22 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
     reader.onload = () => {
       if (typeof reader.result === 'string') {
         releaseCamera();
+        setAiExtractError(null);
+        setElAiExtractError(null);
+        if (mode === 'PRODUCT_BARCODE') {
+          setBarcodeInput('');
+          setBarcodeError(null);
+          setBarcodeNotFound(false);
+          setMatchedProduct(null);
+          setMatchedDevice(null);
+        }
         setPreviewImageUrl(reader.result);
         setPreviewSource(source);
+        setPreviewFileMeta({
+          fileName: file.name || 'uploaded-slip.jpg',
+          mimeType: file.type || 'image/jpeg',
+          fileSize: file.size || 0,
+        });
       }
     };
     reader.readAsDataURL(file);
@@ -567,58 +767,247 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
 
   const handleContinueWithPreviewImage = async () => {
     if (mode === 'EASY_LOAD_RECEIPT') {
-      const firstProvider = loadProviderMockService.getActiveProviders()[0];
-      const draft = scannerDraftService.createEasyLoadDraftFromScan({
-        scanId: `SCAN-EL-${Date.now().toString().slice(-6)}`,
-        providerId: firstProvider?.id || '',
-        providerName: firstProvider?.name || '',
-        customerMobile: '',
-        faceValue: 0,
-        customerCharged: 0,
-        officialReference: '',
-        overallConfidence: 0,
-        lowConfidenceFields: ['customerMobile', 'faceValue', 'officialReference'],
-        warnings: ['Captured receipt image ready. Enter and verify voucher fields before posting.'],
-        branchId: branchId || undefined,
-        actorUserId: userId,
-        actorUserName: userName,
-        actorRole: userRole,
-      });
-      loadElDraftIntoForm(draft);
-    } else if (mode === 'MONEY_TRANSFER_RECEIPT') {
-      const scanId = `SCAN-MS-${Date.now().toString().slice(-6)}`;
-      const draft = moneyServiceDraftService.createDraftFromScan(
-        {
-          scanId,
-          detectedProvider: 'JazzCash',
-          providerConfidence: 0,
-          officialReference: '',
-          referenceConfidence: 0,
-          transactionDate: new Date().toISOString().split('T')[0],
-          dateConfidence: 0,
-          transactionTime: '',
-          timeConfidence: 0,
-          amount: 0,
-          amountConfidence: 0,
-          direction: 'OUTBOUND',
-          directionConfidence: 0,
-          transactionStatus: 'SUCCESS',
-          statusConfidence: 0,
-          transactionTypeSuggestion: 'SEND_MONEY',
-          typeConfidence: 0,
-          capturedAt: new Date().toISOString(),
-          fileName: 'captured-slip.jpg',
-          rawExtractedText: '',
-          warnings: ['Captured transfer slip ready. Verify account, amount, reference, and enter service charge.'],
-        },
-        {
-          branchId: branchId || undefined,
-          createdByUserId: userId,
-          createdByUserName: userName,
-          createdByRole: userRole,
+      setElAiExtractError(null);
+      if (!branchId) {
+        setElAiExtractError('Please select a concrete operating branch before running AI receipt extraction.');
+        return;
+      }
+      if (!previewImageUrl) {
+        setElAiExtractError('Please capture or upload an Easy Load receipt image first.');
+        return;
+      }
+
+      const dataUrlMatch = previewImageUrl.match(/^data:([^;]+);base64,(.+)$/s);
+      if (!dataUrlMatch) {
+        setElAiExtractError('Invalid image format. Please re-upload a JPG, PNG, or WebP receipt image, or enter manually.');
+        return;
+      }
+
+      const mimeType = (previewFileMeta?.mimeType || dataUrlMatch[1] || '').toLowerCase();
+      const allowedMimes = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
+      if (!allowedMimes.includes(mimeType)) {
+        setElAiExtractError(`Unsupported file type "${mimeType}". Use JPG, PNG, WebP, or PDF, or enter manually.`);
+        return;
+      }
+
+      const base64Content = dataUrlMatch[2].trim();
+      const fileSize =
+        previewFileMeta?.fileSize && previewFileMeta.fileSize > 0
+          ? previewFileMeta.fileSize
+          : Math.max(1, Math.floor((base64Content.length * 3) / 4));
+
+      if (fileSize > 3 * 1024 * 1024 || base64Content.length > 4_000_000) {
+        setElAiExtractError('Receipt file exceeds the 3 MB limit for AI extraction. Please upload a smaller image or enter manually.');
+        return;
+      }
+
+      setIsScanning(true);
+      try {
+        const res = await moneyServicesApiService.extractEasyLoadReceipt({
+          branchId,
+          fileName: previewFileMeta?.fileName || 'easyload-receipt.jpg',
+          mimeType: mimeType as 'image/jpeg' | 'image/png' | 'image/webp' | 'application/pdf',
+          fileSize,
+          base64Content,
+        });
+
+        const n = res?.normalized;
+        if (!n || typeof n !== 'object') {
+          throw new Error('AI extraction returned an empty or malformed response. Please enter manually.');
         }
-      );
-      loadMsDraftIntoForm(draft);
+
+        const networkName = typeof n.networkName === 'string' ? n.networkName.trim() : '';
+        const cleanPhone = typeof n.customerPhone === 'string' ? n.customerPhone.replace(/\D/g, '') : '';
+        const matchedNet = matchNetworkByName(elLiveNetworks, networkName, cleanPhone);
+        const rawConf =
+          typeof n.confidence === 'number' && Number.isFinite(n.confidence)
+            ? Math.max(0, Math.min(1, n.confidence))
+            : 0;
+        const confPct = Math.round(rawConf * 100);
+        const uncertainSet = new Set<string>(
+          Array.isArray(n.uncertainFields) ? n.uncertainFields.map(String) : []
+        );
+        if (!cleanPhone) uncertainSet.add('customerPhone');
+        if (!(typeof n.providerRef === 'string' && n.providerRef.trim())) uncertainSet.add('providerRef');
+        const uncertain = Array.from(uncertainSet);
+        const warnings: string[] = [
+          'AI extraction created an unposted draft only. Verify network, mobile, selling price, wallet, and payment account before posting.',
+        ];
+        if (uncertain.length > 0) {
+          warnings.push(`Please verify missing/uncertain fields: ${uncertain.join(', ')}`);
+        }
+
+        const loadAmount = Number(n.loadAmount);
+        const safeFace = Number.isFinite(loadAmount) && loadAmount > 0 ? loadAmount : 0;
+        const paidVal = n.customerPaid !== null && n.customerPaid !== undefined ? Number(n.customerPaid) : 0;
+        const safeSell = Number.isFinite(paidVal) && paidVal > 0 ? paidVal : 0;
+
+        const draft = scannerDraftService.createEasyLoadDraftFromScan({
+          scanId: res?.extraction?.id || `SCAN-EL-${Date.now().toString().slice(-6)}`,
+          source: 'AI_RECEIPT',
+          aiExtractionId: typeof res?.extraction?.id === 'string' ? res.extraction.id : undefined,
+          saleType: n.saleType === 'PACKAGE' ? 'PACKAGE' : 'LOAD',
+          providerId: matchedNet?.id || '',
+          providerName: matchedNet?.name || networkName,
+          packageName: typeof n.packageName === 'string' ? n.packageName.trim() || undefined : undefined,
+          customerMobile: typeof n.customerPhone === 'string' ? n.customerPhone.replace(/\D/g, '') : '',
+          faceValue: safeFace,
+          customerCharged: safeSell,
+          officialReference: typeof n.providerRef === 'string' ? n.providerRef.trim() : '',
+          overallConfidence: confPct,
+          lowConfidenceFields: uncertain,
+          warnings,
+          branchId: branchId || undefined,
+          actorUserId: userId,
+          actorUserName: userName,
+          actorRole: userRole,
+        });
+        loadElDraftIntoForm(draft);
+        toast.success(`AI extracted Easy Load draft (${confPct}% confidence). Please review before posting.`);
+      } catch (err: any) {
+        const msg =
+          err?.message ||
+          'Easy Load AI receipt extraction failed or is unavailable. You can retry or enter details manually.';
+        setElAiExtractError(msg);
+        toast.error(msg);
+      } finally {
+        setIsScanning(false);
+      }
+    } else if (mode === 'MONEY_TRANSFER_RECEIPT') {
+      setAiExtractError(null);
+      if (!branchId) {
+        setAiExtractError('Please select a concrete operating branch before running AI receipt extraction.');
+        return;
+      }
+      if (!previewImageUrl) {
+        setAiExtractError('Please capture or upload a receipt image first.');
+        return;
+      }
+
+      const dataUrlMatch = previewImageUrl.match(/^data:([^;]+);base64,(.+)$/s);
+      if (!dataUrlMatch) {
+        setAiExtractError('Invalid image format. Please re-upload a JPG, PNG, or WebP receipt image, or enter manually.');
+        return;
+      }
+
+      const mimeType = (previewFileMeta?.mimeType || dataUrlMatch[1] || '').toLowerCase();
+      const allowedMimes = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
+      if (!allowedMimes.includes(mimeType)) {
+        setAiExtractError(`Unsupported file type "${mimeType}". Use JPG, PNG, WebP, or PDF, or enter manually.`);
+        return;
+      }
+
+      const base64Content = dataUrlMatch[2].trim();
+      const fileSize =
+        previewFileMeta?.fileSize && previewFileMeta.fileSize > 0
+          ? previewFileMeta.fileSize
+          : Math.max(1, Math.floor((base64Content.length * 3) / 4));
+
+      if (fileSize > 3 * 1024 * 1024 || base64Content.length > 4_000_000) {
+        setAiExtractError('Receipt file exceeds the 3 MB limit for AI extraction. Please upload a smaller image or enter manually.');
+        return;
+      }
+
+      setIsScanning(true);
+      try {
+        const res = await moneyServicesApiService.extractReceipt({
+          branchId,
+          fileName: previewFileMeta?.fileName || 'receipt-slip.jpg',
+          mimeType: mimeType as 'image/jpeg' | 'image/png' | 'image/webp' | 'application/pdf',
+          fileSize,
+          base64Content,
+        });
+
+        const n = res?.normalized;
+        if (!n || typeof n !== 'object') {
+          throw new Error('AI extraction returned an empty or malformed response. Please enter manually.');
+        }
+
+        const providerName = typeof n.providerName === 'string' ? n.providerName.trim() : '';
+        const lowerProv = providerName.toLowerCase();
+        const detectedProvider: 'JazzCash' | 'Easypaisa' | 'Bank / 1Link' | 'Other' = lowerProv.includes('jazz')
+          ? 'JazzCash'
+          : lowerProv.includes('easy')
+            ? 'Easypaisa'
+            : lowerProv.includes('bank') || lowerProv.includes('1link') || lowerProv.includes('meezan') || lowerProv.includes('hbl') || lowerProv.includes('ubl') || lowerProv.includes('mcb')
+              ? 'Bank / 1Link'
+              : 'Other';
+
+        const rawConf = typeof n.confidence === 'number' && Number.isFinite(n.confidence)
+          ? Math.max(0, Math.min(1, n.confidence))
+          : 0;
+        const confPct = Math.round(rawConf * 100);
+        const uncertainSet = new Set<string>(
+          Array.isArray(n.uncertainFields) ? n.uncertainFields.map(String) : []
+        );
+        if (!(typeof n.providerRef === 'string' && n.providerRef.trim())) uncertainSet.add('providerRef');
+        if (!(typeof n.senderPhone === 'string' && n.senderPhone.trim())) uncertainSet.add('senderPhone');
+        if (!(typeof n.recipientPhone === 'string' && n.recipientPhone.trim())) uncertainSet.add('recipientPhone');
+        const uncertain = Array.from(uncertainSet);
+        const warnings: string[] = [
+          'AI extraction created a draft only. Review every field and enter Manual Service Charge before posting.',
+        ];
+        if (uncertain.length > 0) {
+          warnings.push(`Please verify missing/uncertain fields: ${uncertain.join(', ')}`);
+        }
+
+        const scanId = res?.extraction?.id || `SCAN-MS-${Date.now().toString().slice(-6)}`;
+        const amountVal = Number(n.principalAmount);
+        const safeAmount = Number.isFinite(amountVal) && amountVal > 0 ? amountVal : 0;
+        const draft = moneyServiceDraftService.createDraftFromScan(
+          {
+            scanId,
+            detectedProvider,
+            providerConfidence: confPct,
+            officialReference: typeof n.providerRef === 'string' ? n.providerRef.trim() : '',
+            referenceConfidence: confPct,
+            transactionDate: new Date().toISOString().split('T')[0],
+            dateConfidence: confPct,
+            transactionTime: '',
+            timeConfidence: 0,
+            amount: safeAmount,
+            amountConfidence: confPct,
+            senderName: typeof n.senderName === 'string' ? n.senderName.trim() : undefined,
+            senderMobile: typeof n.senderPhone === 'string' ? n.senderPhone.trim() : undefined,
+            recipientName: typeof n.recipientName === 'string' ? n.recipientName.trim() : undefined,
+            recipientMobile: typeof n.recipientPhone === 'string' ? n.recipientPhone.trim() : undefined,
+            direction: n.direction === 'INBOUND' ? 'INBOUND' : 'OUTBOUND',
+            directionConfidence: confPct,
+            transactionStatus: 'SUCCESS',
+            statusConfidence: confPct,
+            transactionTypeSuggestion:
+              n.serviceType === 'CASH_OUT' || n.serviceType === 'OTHER_SERVICE'
+                ? n.serviceType
+                : 'SEND_MONEY',
+            typeConfidence: confPct,
+            capturedAt: new Date().toISOString(),
+            fileName: previewFileMeta?.fileName || 'receipt-slip.jpg',
+            rawExtractedText: JSON.stringify(n),
+            warnings,
+          },
+          {
+            backendDraftId: typeof res?.draft?.id === 'string' ? res.draft.id : undefined,
+            aiExtractionId: typeof res?.extraction?.id === 'string' ? res.extraction.id : undefined,
+            provider: providerName || detectedProvider,
+            extractedConfidence: confPct,
+            branchId: branchId || undefined,
+            createdByUserId: userId,
+            createdByUserName: userName,
+            createdByRole: userRole,
+          }
+        );
+
+        loadMsDraftIntoForm(draft);
+        toast.success(`AI extracted draft (${confPct}% confidence). Please review before posting.`);
+      } catch (err: any) {
+        const msg =
+          err?.message ||
+          'AI receipt extraction failed or is unavailable. You can retry or enter details manually.';
+        setAiExtractError(msg);
+        toast.error(msg);
+      } finally {
+        setIsScanning(false);
+      }
     } else {
       // Attempt image-element barcode detection before fallback notice
       if (previewImageUrl && typeof Image !== 'undefined') {
@@ -648,6 +1037,28 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
   const handleRetakeOrRemovePreview = () => {
     setPreviewImageUrl(null);
     setPreviewSource(null);
+    setPreviewFileMeta(null);
+    setAiExtractError(null);
+    setElAiExtractError(null);
+    if (mode === 'PRODUCT_BARCODE') {
+      setBarcodeError(null);
+      setBarcodeNotFound(false);
+    }
+  };
+
+  // Switch scanner tab cleanly: clears stale preview image & transient errors WITHOUT deleting saved drafts
+  const handleSwitchMode = (nextMode: UnifiedScannerMode) => {
+    if (nextMode === mode) return;
+    setMode(nextMode);
+    setPreviewImageUrl(null);
+    setPreviewSource(null);
+    setPreviewFileMeta(null);
+    setAiExtractError(null);
+    setElAiExtractError(null);
+    setBarcodeError(null);
+    setBarcodeNotFound(false);
+    setMatchedProduct(null);
+    setMatchedDevice(null);
   };
 
   return (
@@ -661,7 +1072,9 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
           </p>
         </div>
         <span className="px-2.5 py-1 rounded-full text-[10px] font-semibold bg-orange-50 text-orange-800 border border-orange-200 shrink-0">
-          {branchId || 'Select Branch'}
+          {currentBranch
+            ? `${currentBranch.name}${currentBranch.code ? ` (${currentBranch.code})` : ''}`
+            : branchId || 'Select Branch'}
         </span>
       </div>
 
@@ -692,7 +1105,7 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
       <div className="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200 text-[11px]">
         <button
           type="button"
-          onClick={() => setMode('PRODUCT_BARCODE')}
+          onClick={() => handleSwitchMode('PRODUCT_BARCODE')}
           className={cn(
             'py-2 px-1.5 rounded-lg font-semibold flex items-center justify-center gap-1 transition-all cursor-pointer',
             mode === 'PRODUCT_BARCODE'
@@ -705,7 +1118,7 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
         </button>
         <button
           type="button"
-          onClick={() => setMode('EASY_LOAD_RECEIPT')}
+          onClick={() => handleSwitchMode('EASY_LOAD_RECEIPT')}
           className={cn(
             'py-2 px-1.5 rounded-lg font-semibold flex items-center justify-center gap-1 transition-all cursor-pointer',
             mode === 'EASY_LOAD_RECEIPT'
@@ -718,7 +1131,7 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
         </button>
         <button
           type="button"
-          onClick={() => setMode('MONEY_TRANSFER_RECEIPT')}
+          onClick={() => handleSwitchMode('MONEY_TRANSFER_RECEIPT')}
           className={cn(
             'py-2 px-1.5 rounded-lg font-semibold flex items-center justify-center gap-1 transition-all cursor-pointer',
             mode === 'MONEY_TRANSFER_RECEIPT'
@@ -881,10 +1294,20 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
               type="button"
               disabled={isScanning}
               onClick={handleContinueWithPreviewImage}
-              className="flex-1 h-11 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
+              className="flex-1 h-11 rounded-xl bg-orange-500 hover:bg-orange-600 disabled:opacity-60 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
             >
-              <Check className="h-4 w-4" />
-              <span>{previewSource === 'CAMERA' ? 'Use Photo' : 'Continue'}</span>
+              {isScanning ? (
+                <RefreshCw className="h-4 w-4 animate-spin" />
+              ) : (
+                <Check className="h-4 w-4" />
+              )}
+              <span>
+                {isScanning
+                  ? 'Extracting with AI...'
+                  : previewSource === 'CAMERA'
+                    ? 'Use Photo'
+                    : 'Continue'}
+              </span>
             </button>
           </div>
         ) : (
@@ -934,12 +1357,19 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
               />
               <button
                 type="button"
+                disabled={isLoadingInventory}
                 onClick={() => handleIdentifyBarcode(barcodeInput)}
-                className="px-4 h-11 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold text-xs shrink-0 cursor-pointer shadow-2xs"
+                className="px-4 h-11 rounded-xl bg-orange-500 hover:bg-orange-600 disabled:opacity-60 text-white font-semibold text-xs shrink-0 cursor-pointer shadow-2xs"
               >
-                Detect
+                {isLoadingInventory ? 'Loading...' : 'Detect'}
               </button>
             </div>
+
+            {inventoryLoadError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px]">
+                {inventoryLoadError}
+              </div>
+            )}
 
             {barcodeError && (
               <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs flex items-center justify-between gap-2">
@@ -992,9 +1422,20 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
                     )}
                   </div>
                   <div className="text-right shrink-0">
-                    <CurrencyText amount={matchedProduct.defaultSalePrice} size="sm" className="font-semibold text-slate-900 block" />
-                    <span className="text-[10px] text-emerald-800 font-semibold">
-                      Stock: {branchId ? inventoryStockService.getAvailableQuantity(matchedProduct.id, branchId) : '-'}
+                    {Number.isFinite(matchedProduct.defaultSalePrice) && matchedProduct.defaultSalePrice > 0 ? (
+                      <CurrencyText amount={matchedProduct.defaultSalePrice} size="sm" className="font-semibold text-slate-900 block" />
+                    ) : (
+                      <span className="text-[11px] font-semibold text-rose-700 block">Price Unavailable</span>
+                    )}
+                    <span
+                      className={cn(
+                        'text-[10px] font-semibold',
+                        (branchId ? (liveStockMap[matchedProduct.id] ?? 0) : 0) > 0
+                          ? 'text-emerald-800'
+                          : 'text-rose-700'
+                      )}
+                    >
+                      Stock: {branchId ? (liveStockMap[matchedProduct.id] ?? 0) : '-'}
                     </span>
                   </div>
                 </div>
@@ -1019,20 +1460,57 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
       {/* ================================================================= */}
       {mode === 'EASY_LOAD_RECEIPT' && (
         <div className="space-y-3">
+          {elAiExtractError && !activeElDraft && (
+            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 space-y-2.5 text-xs">
+              <div className="font-semibold text-rose-900">AI Receipt Extraction Unavailable</div>
+              <p className="text-[11px] text-rose-800 leading-relaxed">{elAiExtractError}</p>
+              <div className="flex flex-wrap gap-2">
+                {previewImageUrl && (
+                  <button
+                    type="button"
+                    disabled={isScanning}
+                    onClick={handleContinueWithPreviewImage}
+                    className="px-3 h-9 rounded-lg bg-white border border-rose-300 text-rose-900 font-semibold cursor-pointer hover:bg-rose-100 disabled:opacity-50"
+                  >
+                    Retry AI Extraction
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleOpenManualEasyLoadDraft}
+                  className="px-3 h-9 rounded-lg bg-orange-500 hover:bg-orange-600 text-white font-semibold cursor-pointer"
+                >
+                  Enter Manually
+                </button>
+              </div>
+            </div>
+          )}
+
           {!activeElDraft ? (
             <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-2">
               <span className="text-xs font-semibold text-slate-800 block">
                 Easy Load Receipt Capture
               </span>
               <p className="text-[11px] text-slate-500 leading-relaxed">
-                Capture a receipt photo or upload an image above to extract voucher details into an unposted Easy Load draft for verification.
+                Capture a receipt photo or upload an image above, then tap Continue to run AI extraction into an unposted Easy Load draft for verification.
               </p>
+              <button
+                type="button"
+                onClick={handleOpenManualEasyLoadDraft}
+                className="text-[11px] font-semibold text-orange-700 hover:underline cursor-pointer"
+              >
+                Or skip AI and enter manually
+              </button>
             </div>
           ) : (
             <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-3 text-xs">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2 gap-2">
                 <span className="font-semibold text-slate-900">
-                  Review Easy Load Draft ({activeElDraft.overallConfidence}% conf.)
+                  Review Easy Load Draft (
+                  {activeElDraft.source === 'AI_RECEIPT'
+                    ? `${activeElDraft.overallConfidence}% AI conf.`
+                    : 'Manual Entry — No AI'}
+                  )
                 </span>
                 <button
                   type="button"
@@ -1040,12 +1518,18 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
                     scannerDraftService.discardEasyLoadDraft(activeElDraft.id);
                     setActiveElDraft(null);
                   }}
-                  className="text-rose-600 font-semibold flex items-center gap-1 cursor-pointer"
+                  className="text-rose-600 font-semibold flex items-center gap-1 cursor-pointer shrink-0"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   Discard
                 </button>
               </div>
+
+              {elContextError && (
+                <div className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px]">
+                  {elContextError}
+                </div>
+              )}
 
               {activeElDraft.warnings.map((w, i) => (
                 <div key={i} className="p-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px]">
@@ -1055,15 +1539,20 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Provider</label>
+                  <label className="font-semibold text-slate-700 block mb-1">Network / Provider</label>
                   <select
                     value={elProviderId}
                     onChange={(e) => setElProviderId(e.target.value)}
                     className="w-full h-10 px-2.5 rounded-xl border border-slate-300 bg-white"
                   >
-                    {loadProviderMockService.getActiveProviders().map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
+                    <option value="">
+                      {!elLiveNetworks.some((n) => n.id === elProviderId) && activeElDraft.providerName
+                        ? `${activeElDraft.providerName} (Unmatched)`
+                        : 'Select network'}
+                    </option>
+                    {elLiveNetworks.map((n) => (
+                      <option key={n.id} value={n.id}>
+                        {n.name}
                       </option>
                     ))}
                   </select>
@@ -1074,25 +1563,28 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
                     type="tel"
                     value={elMobile}
                     onChange={(e) => setElMobile(e.target.value)}
+                    placeholder="03001234567"
                     className="w-full h-10 px-2.5 rounded-xl border border-slate-300 font-mono"
                   />
                 </div>
                 <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Face Value</label>
+                  <label className="font-semibold text-slate-700 block mb-1">Face Value (Rs)</label>
                   <input
                     type="number"
                     value={elFace}
                     onChange={(e) => setElFace(e.target.value)}
-                    className="w-full h-10 px-2.5 rounded-xl border border-slate-300"
+                    placeholder="0"
+                    className="w-full h-10 px-2.5 rounded-xl border border-slate-300 font-semibold"
                   />
                 </div>
                 <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Selling Price</label>
+                  <label className="font-semibold text-slate-700 block mb-1">Selling Price (Rs)</label>
                   <input
                     type="number"
                     value={elSell}
                     onChange={(e) => setElSell(e.target.value)}
-                    className="w-full h-10 px-2.5 rounded-xl border border-slate-300"
+                    placeholder="Confirm charge"
+                    className="w-full h-10 px-2.5 rounded-xl border border-orange-300 font-semibold"
                   />
                 </div>
                 <div>
@@ -1102,7 +1594,8 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
                     onChange={(e) => setElLoadAccId(e.target.value)}
                     className="w-full h-10 px-2.5 rounded-xl border border-slate-300 bg-white"
                   >
-                    {loadWallets.map((w) => (
+                    <option value="">{elLiveLoadWallets.length ? 'Select load wallet' : 'No assigned load wallet'}</option>
+                    {elLiveLoadWallets.map((w) => (
                       <option key={w.id} value={w.id}>
                         {w.name} (Rs {w.currentBalance.toLocaleString()})
                       </option>
@@ -1116,7 +1609,8 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
                     onChange={(e) => setElColAccId(e.target.value)}
                     className="w-full h-10 px-2.5 rounded-xl border border-slate-300 bg-white"
                   >
-                    {branchPayAccounts.map((a) => (
+                    <option value="">{elLivePayAccounts.length ? 'Select payment account' : 'No assigned account'}</option>
+                    {elLivePayAccounts.map((a) => (
                       <option key={a.id} value={a.id}>
                         {a.name} (Rs {a.currentBalance.toLocaleString()})
                       </option>
@@ -1125,21 +1619,52 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
                 </div>
               </div>
 
-              <input
-                type="text"
-                value={elRef}
-                onChange={(e) => setElRef(e.target.value)}
-                placeholder="Official Provider Reference"
-                className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono"
-              />
+              {elPackageName && (
+                <div className="p-2 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-700">
+                  Detected Package: <span className="font-semibold">{elPackageName}</span>
+                </div>
+              )}
 
-              <button
-                type="button"
-                onClick={handleVerifyAndPostEasyLoad}
-                className="w-full h-11 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold cursor-pointer"
-              >
-                Post Easy Load
-              </button>
+              <div>
+                <label className="font-semibold text-slate-700 block mb-1">Official Provider Reference</label>
+                <input
+                  type="text"
+                  value={elRef}
+                  onChange={(e) => setElRef(e.target.value)}
+                  placeholder="Official Provider Reference"
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono"
+                />
+              </div>
+
+              {onNavigateTab ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const selectedNet = elLiveNetworks.find((n) => n.id === elProviderId);
+                    const patch = {
+                      providerId: elProviderId || activeElDraft.providerId,
+                      providerName: selectedNet?.name || activeElDraft.providerName,
+                      customerMobile: elMobile.trim(),
+                      faceValue: Number(elFace) || 0,
+                      customerCharged: Number(elSell) || 0,
+                      officialReference: elRef.trim(),
+                    };
+                    scannerDraftService.verifyEasyLoadDraft(activeElDraft.id, patch);
+                    onNavigateTab(`pos:easy-load?draftId=${encodeURIComponent(activeElDraft.id)}`);
+                  }}
+                  className="w-full h-11 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold cursor-pointer"
+                >
+                  Open in Live Easy Load Form
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleVerifyAndPostEasyLoad}
+                  className="w-full h-10 rounded-xl bg-slate-100 text-slate-600 border border-slate-300 font-semibold text-xs cursor-not-allowed"
+                >
+                  Open Live Easy Load Form to Post
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -1150,20 +1675,58 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
       {/* ================================================================= */}
       {mode === 'MONEY_TRANSFER_RECEIPT' && (
         <div className="space-y-3">
+          {aiExtractError && !activeMsDraft && (
+            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 space-y-2.5 text-xs">
+              <div className="font-semibold text-rose-900">AI Receipt Extraction Unavailable</div>
+              <p className="text-[11px] text-rose-800 leading-relaxed">{aiExtractError}</p>
+              <div className="flex flex-wrap gap-2">
+                {previewImageUrl && (
+                  <button
+                    type="button"
+                    disabled={isScanning}
+                    onClick={handleContinueWithPreviewImage}
+                    className="px-3 h-9 rounded-lg bg-white border border-rose-300 text-rose-900 font-semibold cursor-pointer hover:bg-rose-100 disabled:opacity-50"
+                  >
+                    Retry AI Extraction
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleOpenManualMoneyDraft}
+                  className="px-3 h-9 rounded-lg bg-orange-500 hover:bg-orange-600 text-white font-semibold cursor-pointer"
+                >
+                  Enter Manually
+                </button>
+              </div>
+            </div>
+          )}
+
           {!activeMsDraft ? (
             <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-2">
               <span className="text-xs font-semibold text-slate-800 block">
                 Money Transfer Slip Capture
               </span>
               <p className="text-[11px] text-slate-500 leading-relaxed">
-                Capture a transfer receipt photo or upload an image above to verify account legs and enter the manual service charge before posting.
+                Capture a transfer receipt photo or upload an image above, then tap Continue to run AI extraction into an unposted draft for review.
               </p>
+              <button
+                type="button"
+                onClick={handleOpenManualMoneyDraft}
+                className="text-[11px] font-semibold text-orange-700 hover:underline cursor-pointer"
+              >
+                Or skip AI and enter manually
+              </button>
             </div>
           ) : (
             <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-3 text-xs">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2 gap-2">
                 <span className="font-semibold text-slate-900">
-                  Review Money Transfer Draft ({activeMsDraft.extractedConfidence || 90}% conf.)
+                  Review Money Transfer Draft (
+                  {activeMsDraft.source === 'AI_RECEIPT' &&
+                  typeof activeMsDraft.extractedConfidence === 'number'
+                    ? `${activeMsDraft.extractedConfidence}% AI conf.`
+                    : 'Manual Entry — No AI'}
+                  )
                 </span>
                 <button
                   type="button"
@@ -1171,12 +1734,18 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
                     moneyServiceDraftService.discardDraft(activeMsDraft.id);
                     setActiveMsDraft(null);
                   }}
-                  className="text-rose-600 font-semibold flex items-center gap-1 cursor-pointer"
+                  className="text-rose-600 font-semibold flex items-center gap-1 cursor-pointer shrink-0"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   Discard
                 </button>
               </div>
+
+              {msContextError && (
+                <div className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px]">
+                  {msContextError}
+                </div>
+              )}
 
               {activeMsDraft.scanResult?.warnings.map((w, i) => (
                 <div key={i} className="p-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px]">
@@ -1185,6 +1754,16 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
               ))}
 
               <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">Provider</label>
+                  <input
+                    type="text"
+                    value={msProviderName}
+                    onChange={(e) => setMsProviderName(e.target.value)}
+                    placeholder="e.g. JazzCash, Easypaisa"
+                    className="w-full h-10 px-2.5 rounded-xl border border-slate-300 bg-white"
+                  />
+                </div>
                 <div>
                   <label className="font-semibold text-slate-700 block mb-1">Transaction Type</label>
                   <select
@@ -1230,12 +1809,39 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
                   />
                 </div>
                 <div>
+                  <label className="font-semibold text-slate-700 block mb-1">Customer Mobile</label>
+                  <input
+                    type="text"
+                    value={msMobile}
+                    onChange={(e) => setMsMobile(e.target.value)}
+                    placeholder="03XX-XXXXXXX"
+                    className="w-full h-10 px-2.5 rounded-xl border border-slate-300 font-mono"
+                  />
+                </div>
+                {(msSenderName || msRecipientName) && (
+                  <>
+                    <div>
+                      <label className="font-semibold text-slate-700 block mb-1">Sender</label>
+                      <div className="h-10 px-2.5 rounded-xl border border-slate-200 bg-slate-50 flex items-center text-slate-800 truncate">
+                        {msSenderName || '—'}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="font-semibold text-slate-700 block mb-1">Receiver</label>
+                      <div className="h-10 px-2.5 rounded-xl border border-slate-200 bg-slate-50 flex items-center text-slate-800 truncate">
+                        {msRecipientName || '—'}
+                      </div>
+                    </div>
+                  </>
+                )}
+                <div>
                   <label className="font-semibold text-slate-700 block mb-1">From / Wallet Account</label>
                   <select
                     value={msSourceAccId}
                     onChange={(e) => setMsSourceAccId(e.target.value)}
                     className="w-full h-10 px-2.5 rounded-xl border border-slate-300 bg-white"
                   >
+                    <option value="">{walletAccounts.length ? 'Select wallet' : 'No assigned digital wallet'}</option>
                     {walletAccounts.map((a) => (
                       <option key={a.id} value={a.id}>
                         {a.name} (Avail: Rs {a.currentBalance.toLocaleString()})
@@ -1280,13 +1886,37 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={handleVerifyAndPostMoneyDraft}
-                className="w-full h-11 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold cursor-pointer"
-              >
-                {msType === 'CASH_OUT' ? 'Cash Out' : 'Send Money'}
-              </button>
+              {onNavigateTab ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (Number(msAmount) > 0 && msRef.trim()) {
+                      moneyServiceDraftService.verifyDraft(activeMsDraft.id, {
+                        transactionType: msType,
+                        provider: msProviderName.trim() || activeMsDraft.provider,
+                        sourceAccountId: msSourceAccId || undefined,
+                        serviceAmount: Number(msAmount),
+                        officialReference: msRef.trim(),
+                        customerMobile: msMobile.trim(),
+                      });
+                    }
+                    onNavigateTab(
+                      `money-services/new?type=${encodeURIComponent(msType)}&draftId=${encodeURIComponent(activeMsDraft.id)}`
+                    );
+                  }}
+                  className="w-full h-11 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold cursor-pointer"
+                >
+                  Open in Live Money Transfer Form
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleVerifyAndPostMoneyDraft}
+                  className="w-full h-10 rounded-xl bg-slate-100 text-slate-600 border border-slate-300 font-semibold text-xs cursor-not-allowed"
+                >
+                  Open Live Money Transfer Form to Post
+                </button>
+              )}
             </div>
           )}
         </div>

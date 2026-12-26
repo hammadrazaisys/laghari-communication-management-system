@@ -81,4 +81,5 @@ moneyServiceRouter.post('/easyload/purchases', validateBody(postEasyLoadVendorPu
 
 // AI Receipt Scanner
 moneyServiceRouter.post('/ai/extract', validateBody(aiExtractReceiptSchema), moneyServiceController.extractReceipt);
+moneyServiceRouter.post('/easyload/ai/extract', validateBody(aiExtractReceiptSchema), moneyServiceController.extractEasyLoadReceipt);
 moneyServiceRouter.get('/ai/usage', validateQuery(moneyServiceQuerySchema), moneyServiceController.getAIUsageSummary);

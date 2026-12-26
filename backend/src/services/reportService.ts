@@ -149,7 +149,7 @@ export const reportService = {
     const easyLoadCommission = roundMoney(
       elTxns
         .filter((e) => e.stockMode !== 'UNIT_STOCK')
-        .reduce((s, e) => s + e.commission, 0)
+        .reduce((s, e) => s + e.commission + (e.customerPaid - e.loadAmount), 0)
     );
     const easyLoadPackageGrossMargin = roundMoney(
       elTxns
@@ -336,7 +336,9 @@ export const reportService = {
       todayMsTxns.reduce((s, t) => s + t.principalAmount, 0)
     );
     const todayEasyLoadCommission = roundMoney(
-      todayElTxns.filter((e) => e.stockMode !== 'UNIT_STOCK').reduce((s, e) => s + e.commission, 0)
+      todayElTxns
+        .filter((e) => e.stockMode !== 'UNIT_STOCK')
+        .reduce((s, e) => s + e.commission + (e.customerPaid - e.loadAmount), 0)
     );
     const todayEasyLoadPackageGrossMargin = roundMoney(
       todayElTxns.filter((e) => e.stockMode === 'UNIT_STOCK').reduce((s, e) => s + (e.grossMargin ?? 0), 0)

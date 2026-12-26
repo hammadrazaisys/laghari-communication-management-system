@@ -158,7 +158,7 @@ export const aiExtractReceiptSchema = Joi.object({
   branchId: Joi.string().trim().min(1).required(),
   fileName: Joi.string().trim().min(1).max(255).required(),
   mimeType: Joi.string().valid('image/jpeg', 'image/png', 'image/webp', 'application/pdf').required(),
-  fileSize: Joi.number().integer().min(1).max(5 * 1024 * 1024).required(),
-  base64Content: Joi.string().min(4).required(),
+  fileSize: Joi.number().integer().min(1).max(3 * 1024 * 1024).required(),
+  base64Content: Joi.string().min(4).max(4_000_000).required(),
   mockOverride: Joi.object().optional(),
 });

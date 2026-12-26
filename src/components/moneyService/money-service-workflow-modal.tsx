@@ -208,7 +208,11 @@ export const MoneyServiceWorkflowModal: React.FC<MoneyServiceWorkflowModalProps>
           : 'OUTBOUND'
       );
       setStep(1);
-      setFormError(null);
+      if (initialDraft?.status === 'POSTED') {
+        setFormError('This scanner draft has already been posted. Open a new Money Service transaction to post another transfer.');
+      } else {
+        setFormError(null);
+      }
       setPostedTransaction(null);
       setDestinationAccountId('');
       setCustomerId('WALK-IN');
@@ -414,6 +418,12 @@ export const MoneyServiceWorkflowModal: React.FC<MoneyServiceWorkflowModalProps>
     setFormError(null);
     setIsSubmitting(true);
 
+    if (initialDraft?.status === 'POSTED') {
+      setFormError('This scanner draft has already been posted.');
+      setIsSubmitting(false);
+      return;
+    }
+
     if (!activeShift) {
       setFormError('Active shift session not found.');
       setIsSubmitting(false);
@@ -428,7 +438,7 @@ export const MoneyServiceWorkflowModal: React.FC<MoneyServiceWorkflowModalProps>
       const res = await moneyServicesApiService.postTransaction({
         branchId: activeShift.branchId || branchId,
         shiftId: activeShift.id,
-        draftId: initialDraft?.id || undefined,
+        draftId: initialDraft?.backendDraftId || undefined,
         source: initialDraft?.source === 'AI_RECEIPT' ? 'AI_RECEIPT' : 'MANUAL',
         providerName: selectedSourceAccount.provider,
         serviceType: backendServiceType,
@@ -437,7 +447,9 @@ export const MoneyServiceWorkflowModal: React.FC<MoneyServiceWorkflowModalProps>
         serviceChargeOverride: calcResult.feeAmount,
         cashAccountId: cashTillAccount?.id,
         digitalAccountId: selectedSourceAccount.id,
+        senderName: initialDraft?.scanResult?.senderName || undefined,
         senderPhone: senderReference.trim() || customerMobile.trim() || undefined,
+        recipientName: initialDraft?.scanResult?.recipientName || undefined,
         recipientPhone: destinationReference.trim() || customerMobile.trim() || undefined,
         providerRef: officialReference.trim(),
         idempotencyKey,

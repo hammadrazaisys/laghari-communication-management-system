@@ -185,6 +185,15 @@ export const moneyServiceController = {
     }
   },
 
+  async extractEasyLoadReceipt(req: Request, res: Response, next: NextFunction) {
+    try {
+      const result = await aiReceiptService.extractEasyLoadReceipt(req.auth!, req.body);
+      res.status(201).json({ success: true, ...result });
+    } catch (err) {
+      next(err);
+    }
+  },
+
   async getAIUsageSummary(req: Request, res: Response, next: NextFunction) {
     try {
       const branchId = typeof req.query.branchId === 'string' ? req.query.branchId : undefined;

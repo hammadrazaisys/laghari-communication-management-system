@@ -288,15 +288,21 @@ export const moneyServiceEngine = {
       const existing = await prisma.moneyServiceTransaction.findUnique({
         where: { idempotencyKey: data.idempotencyKey },
       });
-      if (existing) return existing;
+      if (existing) {
+        if (existing.branchId !== branchId) {
+          throw new AppError(403, 'Idempotency key belongs to another branch.', 'CROSS_BRANCH_FORBIDDEN');
+        }
+        return existing;
+      }
     }
 
+    const providerName = data.providerName.trim();
     const providerRef = data.providerRef?.trim() || null;
     if (providerRef) {
       const dupRef = await prisma.moneyServiceTransaction.findFirst({
         where: {
-          providerRef,
-          providerName: data.providerName.trim(),
+          providerRef: { equals: providerRef, mode: 'insensitive' },
+          providerName: { equals: providerName, mode: 'insensitive' },
           status: 'POSTED',
         },
       });
@@ -313,80 +319,88 @@ export const moneyServiceEngine = {
     const commission = roundMoney(data.commission || 0);
     const txnNo = `MS-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
 
-    return prisma.$transaction(async (tx) => {
-      if (data.shiftId) {
-        const shift = await tx.shift.findUnique({ where: { id: data.shiftId } });
-        if (!shift || shift.status !== 'ACTIVE' || shift.branchId !== branchId || shift.userId !== auth.userId) {
-          throw new AppError(403, 'Invalid or unauthorized active shift.', 'INVALID_SHIFT');
-        }
-      }
-
-      if (auth.role === 'SALES') {
-        const checkIds = [data.cashAccountId, data.digitalAccountId].filter(Boolean) as string[];
-        for (const accId of checkIds) {
-          const acc = await tx.paymentAccount.findUnique({
-            where: { id: accId },
-            select: { id: true, name: true, branchId: true, status: true, assignedUserIds: true },
+    try {
+      return await prisma.$transaction(async (tx) => {
+        if (data.idempotencyKey && typeof tx.$executeRaw === 'function') {
+          const idemLockKey = `ms_idem:${data.idempotencyKey}`;
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${idemLockKey}))`;
+          const existingInTx = await tx.moneyServiceTransaction.findUnique({
+            where: { idempotencyKey: data.idempotencyKey },
           });
-          if (!acc || acc.status !== 'ACTIVE' || acc.branchId !== branchId) {
-            throw new AppError(404, 'Selected payment account is invalid, inactive, or outside this branch.', 'ACCOUNT_NOT_FOUND');
-          }
-          if (!acc.assignedUserIds.includes(auth.userId)) {
-            throw new AppError(403, `You are not authorized to use account ${acc.name}.`, 'UNAUTHORIZED_ACCOUNT');
+          if (existingInTx) {
+            if (existingInTx.branchId !== branchId) {
+              throw new AppError(403, 'Idempotency key belongs to another branch.', 'CROSS_BRANCH_FORBIDDEN');
+            }
+            return existingInTx;
           }
         }
-      }
 
-      if (data.serviceType === 'SEND_MONEY') {
-        if (!data.cashAccountId || !data.digitalAccountId) {
-          throw new AppError(400, 'Both cashAccountId and digitalAccountId are required for SEND_MONEY.', 'MISSING_ACCOUNTS');
+        if (providerRef && typeof tx.$executeRaw === 'function') {
+          const refLockKey = `ms_ref:${providerName.toLowerCase()}:${providerRef.toLowerCase()}`;
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${refLockKey}))`;
+          const dupInTx = await tx.moneyServiceTransaction.findFirst({
+            where: {
+              providerRef: { equals: providerRef, mode: 'insensitive' },
+              providerName: { equals: providerName, mode: 'insensitive' },
+              status: 'POSTED',
+            },
+          });
+          if (dupInTx) {
+            throw new AppError(409, `Duplicate provider reference "${providerRef}" already posted.`, 'DUPLICATE_PROVIDER_REF');
+          }
         }
-        // Cash till increases by principal + serviceCharge
-        await accountService.postLedgerMovementTx(tx, {
-          accountId: data.cashAccountId,
-          branchId,
-          entryType: 'MONEY_SERVICE',
-          sourceModule: 'MONEY_SERVICE',
-          sourceId: txnNo,
-          referenceNo: txnNo,
-          description: `Send Money Cash Collected (${data.providerName})`,
-          direction: 'IN',
-          amount: roundMoney(principal + serviceCharge),
-          actorUserId: auth.userId,
-        });
-        // Digital wallet decreases by principal
-        await accountService.postLedgerMovementTx(tx, {
-          accountId: data.digitalAccountId,
-          branchId,
-          entryType: 'MONEY_SERVICE',
-          sourceModule: 'MONEY_SERVICE',
-          sourceId: txnNo,
-          referenceNo: txnNo,
-          description: `Send Money Digital Outflow (${data.providerName})`,
-          direction: 'OUT',
-          amount: principal,
-          actorUserId: auth.userId,
-        });
-      } else if (data.serviceType === 'CASH_OUT') {
-        if (!data.cashAccountId || !data.digitalAccountId) {
-          throw new AppError(400, 'Both cashAccountId and digitalAccountId are required for CASH_OUT.', 'MISSING_ACCOUNTS');
+
+        if (data.draftId) {
+          const draft = await tx.moneyServiceDraft.findUnique({ where: { id: data.draftId } });
+          if (!draft) {
+            throw new AppError(404, 'Referenced Money Service draft was not found.', 'DRAFT_NOT_FOUND');
+          }
+          if (draft.branchId !== branchId) {
+            throw new AppError(403, 'Cross-branch draft posting is forbidden.', 'CROSS_BRANCH_FORBIDDEN');
+          }
+          const claim = await tx.moneyServiceDraft.updateMany({
+            where: { id: data.draftId, status: { notIn: ['POSTED', 'CANCELLED'] } },
+            data: { status: 'POSTED' },
+          });
+          if (claim.count === 0) {
+            throw new AppError(
+              409,
+              draft.status === 'POSTED'
+                ? 'This draft has already been posted.'
+                : `Draft cannot be posted in status "${draft.status}".`,
+              draft.status === 'POSTED' ? 'DRAFT_ALREADY_POSTED' : 'DRAFT_NOT_POSTABLE'
+            );
+          }
         }
-        // Digital wallet increases by principal
-        await accountService.postLedgerMovementTx(tx, {
-          accountId: data.digitalAccountId,
-          branchId,
-          entryType: 'MONEY_SERVICE',
-          sourceModule: 'MONEY_SERVICE',
-          sourceId: txnNo,
-          referenceNo: txnNo,
-          description: `Cash Out Digital Received (${data.providerName})`,
-          direction: 'IN',
-          amount: principal,
-          actorUserId: auth.userId,
-        });
-        // Cash till pays out (principal - serviceCharge)
-        const netCashOut = roundMoney(principal - serviceCharge);
-        if (netCashOut > 0) {
+
+        if (data.shiftId) {
+          const shift = await tx.shift.findUnique({ where: { id: data.shiftId } });
+          if (!shift || shift.status !== 'ACTIVE' || shift.branchId !== branchId || shift.userId !== auth.userId) {
+            throw new AppError(403, 'Invalid or unauthorized active shift.', 'INVALID_SHIFT');
+          }
+        }
+
+        if (auth.role === 'SALES') {
+          const checkIds = [data.cashAccountId, data.digitalAccountId].filter(Boolean) as string[];
+          for (const accId of checkIds) {
+            const acc = await tx.paymentAccount.findUnique({
+              where: { id: accId },
+              select: { id: true, name: true, branchId: true, status: true, assignedUserIds: true },
+            });
+            if (!acc || acc.status !== 'ACTIVE' || acc.branchId !== branchId) {
+              throw new AppError(404, 'Selected payment account is invalid, inactive, or outside this branch.', 'ACCOUNT_NOT_FOUND');
+            }
+            if (!acc.assignedUserIds.includes(auth.userId)) {
+              throw new AppError(403, `You are not authorized to use account ${acc.name}.`, 'UNAUTHORIZED_ACCOUNT');
+            }
+          }
+        }
+
+        if (data.serviceType === 'SEND_MONEY') {
+          if (!data.cashAccountId || !data.digitalAccountId) {
+            throw new AppError(400, 'Both cashAccountId and digitalAccountId are required for SEND_MONEY.', 'MISSING_ACCOUNTS');
+          }
+          // Cash till increases by principal + serviceCharge
           await accountService.postLedgerMovementTx(tx, {
             accountId: data.cashAccountId,
             branchId,
@@ -394,30 +408,12 @@ export const moneyServiceEngine = {
             sourceModule: 'MONEY_SERVICE',
             sourceId: txnNo,
             referenceNo: txnNo,
-            description: `Cash Out Paid to Customer (${data.providerName})`,
-            direction: 'OUT',
-          amount: netCashOut,
+            description: `Send Money Cash Collected (${providerName})`,
+            direction: 'IN',
+            amount: roundMoney(principal + serviceCharge),
             actorUserId: auth.userId,
           });
-        }
-      } else {
-        // OTHER_SERVICE
-        if (data.cashAccountId) {
-          const amt = data.direction === 'OUTBOUND' ? roundMoney(principal + serviceCharge) : roundMoney(principal - serviceCharge);
-          await accountService.postLedgerMovementTx(tx, {
-            accountId: data.cashAccountId,
-            branchId,
-            entryType: 'MONEY_SERVICE',
-            sourceModule: 'MONEY_SERVICE',
-            sourceId: txnNo,
-            referenceNo: txnNo,
-            description: `Other Money Service Cash (${data.providerName})`,
-            direction: data.direction === 'INBOUND' ? 'OUT' : 'IN',
-            amount: amt,
-            actorUserId: auth.userId,
-          });
-        }
-        if (data.digitalAccountId) {
+          // Digital wallet decreases by principal
           await accountService.postLedgerMovementTx(tx, {
             accountId: data.digitalAccountId,
             branchId,
@@ -425,62 +421,132 @@ export const moneyServiceEngine = {
             sourceModule: 'MONEY_SERVICE',
             sourceId: txnNo,
             referenceNo: txnNo,
-            description: `Other Money Service Digital (${data.providerName})`,
-            direction: data.direction === 'OUTBOUND' ? 'OUT' : 'IN',
+            description: `Send Money Digital Outflow (${providerName})`,
+            direction: 'OUT',
             amount: principal,
             actorUserId: auth.userId,
           });
+        } else if (data.serviceType === 'CASH_OUT') {
+          if (!data.cashAccountId || !data.digitalAccountId) {
+            throw new AppError(400, 'Both cashAccountId and digitalAccountId are required for CASH_OUT.', 'MISSING_ACCOUNTS');
+          }
+          // Digital wallet increases by principal
+          await accountService.postLedgerMovementTx(tx, {
+            accountId: data.digitalAccountId,
+            branchId,
+            entryType: 'MONEY_SERVICE',
+            sourceModule: 'MONEY_SERVICE',
+            sourceId: txnNo,
+            referenceNo: txnNo,
+            description: `Cash Out Digital Received (${providerName})`,
+            direction: 'IN',
+            amount: principal,
+            actorUserId: auth.userId,
+          });
+          // Cash till pays out (principal - serviceCharge)
+          const netCashOut = roundMoney(principal - serviceCharge);
+          if (netCashOut > 0) {
+            await accountService.postLedgerMovementTx(tx, {
+              accountId: data.cashAccountId,
+              branchId,
+              entryType: 'MONEY_SERVICE',
+              sourceModule: 'MONEY_SERVICE',
+              sourceId: txnNo,
+              referenceNo: txnNo,
+              description: `Cash Out Paid to Customer (${providerName})`,
+              direction: 'OUT',
+              amount: netCashOut,
+              actorUserId: auth.userId,
+            });
+          }
+        } else {
+          // OTHER_SERVICE
+          if (data.cashAccountId) {
+            const amt = data.direction === 'OUTBOUND' ? roundMoney(principal + serviceCharge) : roundMoney(principal - serviceCharge);
+            await accountService.postLedgerMovementTx(tx, {
+              accountId: data.cashAccountId,
+              branchId,
+              entryType: 'MONEY_SERVICE',
+              sourceModule: 'MONEY_SERVICE',
+              sourceId: txnNo,
+              referenceNo: txnNo,
+              description: `Other Money Service Cash (${providerName})`,
+              direction: data.direction === 'INBOUND' ? 'OUT' : 'IN',
+              amount: amt,
+              actorUserId: auth.userId,
+            });
+          }
+          if (data.digitalAccountId) {
+            await accountService.postLedgerMovementTx(tx, {
+              accountId: data.digitalAccountId,
+              branchId,
+              entryType: 'MONEY_SERVICE',
+              sourceModule: 'MONEY_SERVICE',
+              sourceId: txnNo,
+              referenceNo: txnNo,
+              description: `Other Money Service Digital (${providerName})`,
+              direction: data.direction === 'OUTBOUND' ? 'OUT' : 'IN',
+              amount: principal,
+              actorUserId: auth.userId,
+            });
+          }
+        }
+
+        const txn = await tx.moneyServiceTransaction.create({
+          data: {
+            txnNo,
+            branchId,
+            shiftId: data.shiftId ?? null,
+            userId: auth.userId,
+            draftId: data.draftId ?? null,
+            source: data.source || 'MANUAL',
+            providerId: data.providerId ?? null,
+            providerName,
+            serviceType: data.serviceType,
+            direction: data.direction,
+            principalAmount: principal,
+            serviceCharge,
+            commission,
+            cashAccountId: data.cashAccountId ?? null,
+            digitalAccountId: data.digitalAccountId ?? null,
+            senderName: data.senderName?.trim(),
+            senderPhone: data.senderPhone?.trim(),
+            recipientName: data.recipientName?.trim(),
+            recipientPhone: data.recipientPhone?.trim(),
+            providerRef,
+            idempotencyKey: data.idempotencyKey ?? null,
+            status: 'POSTED',
+            notes: data.notes?.trim(),
+          },
+        });
+
+        await tx.auditLog.create({
+          data: {
+            actorUserId: auth.userId,
+            branchId,
+            action: 'MONEY_SERVICE_POSTED',
+            entityType: 'MONEY_SERVICE_TRANSACTION',
+            entityId: txn.id,
+            details: { txnNo, serviceType: data.serviceType, principal, serviceCharge },
+          },
+        });
+
+        return txn;
+      });
+    } catch (err: any) {
+      if (err?.code === 'P2002' && data.idempotencyKey) {
+        const existing = await prisma.moneyServiceTransaction.findUnique({
+          where: { idempotencyKey: data.idempotencyKey },
+        });
+        if (existing) {
+          if (existing.branchId !== branchId) {
+            throw new AppError(403, 'Idempotency key belongs to another branch.', 'CROSS_BRANCH_FORBIDDEN');
+          }
+          return existing;
         }
       }
-
-      if (data.draftId) {
-        await tx.moneyServiceDraft.update({
-          where: { id: data.draftId },
-          data: { status: 'POSTED' },
-        });
-      }
-
-      const txn = await tx.moneyServiceTransaction.create({
-        data: {
-          txnNo,
-          branchId,
-          shiftId: data.shiftId ?? null,
-          userId: auth.userId,
-          draftId: data.draftId ?? null,
-          source: data.source || 'MANUAL',
-          providerId: data.providerId ?? null,
-          providerName: data.providerName.trim(),
-          serviceType: data.serviceType,
-          direction: data.direction,
-          principalAmount: principal,
-          serviceCharge,
-          commission,
-          cashAccountId: data.cashAccountId ?? null,
-          digitalAccountId: data.digitalAccountId ?? null,
-          senderName: data.senderName?.trim(),
-          senderPhone: data.senderPhone?.trim(),
-          recipientName: data.recipientName?.trim(),
-          recipientPhone: data.recipientPhone?.trim(),
-          providerRef,
-          idempotencyKey: data.idempotencyKey ?? null,
-          status: 'POSTED',
-          notes: data.notes?.trim(),
-        },
-      });
-
-      await tx.auditLog.create({
-        data: {
-          actorUserId: auth.userId,
-          branchId,
-          action: 'MONEY_SERVICE_POSTED',
-          entityType: 'MONEY_SERVICE_TRANSACTION',
-          entityId: txn.id,
-          details: { txnNo, serviceType: data.serviceType, principal, serviceCharge },
-        },
-      });
-
-      return txn;
-    });
+      throw err;
+    }
   },
 
   async _reverseMoneyServiceTx(

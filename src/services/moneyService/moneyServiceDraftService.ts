@@ -20,6 +20,8 @@ import { loadPersistedData, savePersistedData } from '../storage/appDataPersiste
 const MS_DRAFTS_KEY = 'lc_store_ms_drafts';
 
 export interface CreateMoneyServiceDraftParams {
+  backendDraftId?: string;
+  aiExtractionId?: string;
   source?: MoneyServiceDraftSource;
   transactionType?: MoneyServiceTransactionType;
   provider?: string;
@@ -53,6 +55,8 @@ class MoneyServiceDraftService {
   createMoneyServiceDraft(params: CreateMoneyServiceDraftParams): MoneyServiceDraft {
     const newDraft: MoneyServiceDraft = {
       id: `DRFT-MS-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
+      backendDraftId: params.backendDraftId,
+      aiExtractionId: params.aiExtractionId,
       source: params.source || 'MANUAL',
       transactionType: params.transactionType || 'SEND_MONEY',
       provider: params.provider || 'JazzCash',
@@ -95,8 +99,8 @@ class MoneyServiceDraftService {
           : scanResult.detectedProvider,
       serviceAmount: scanResult.amount,
       customerMobile: scanResult.senderMobile || scanResult.recipientMobile || '',
-      destinationReference: scanResult.recipientMobile || scanResult.recipientName || '',
-      senderReference: scanResult.senderMobile || scanResult.senderName || '',
+      destinationReference: scanResult.recipientMobile || '',
+      senderReference: scanResult.senderMobile || '',
       officialReference: scanResult.officialReference,
       notes: `AI Scanned Receipt [${scanResult.detectedProvider} - ${scanResult.officialReference}]`,
       extractedConfidence: scanResult.referenceConfidence,

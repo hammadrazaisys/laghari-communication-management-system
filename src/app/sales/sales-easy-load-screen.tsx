@@ -67,6 +67,7 @@ import {
   matchNetworkProvider,
   normalizePakistaniMobile,
 } from '../../utils/pakistanMobileNetwork';
+import { scannerDraftService } from '../../services/scanner/scannerDraftService';
 
 const finiteMoney = (value: unknown): number => {
   const n = Number(value);
@@ -199,12 +200,14 @@ export interface SalesEasyLoadScreenProps {
   onBackToHome?: () => void;
   onNavigateTab?: (tab: string) => void;
   embeddedInPos?: boolean;
+  initialDraftId?: string;
 }
 
 export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
   onBackToHome,
   onNavigateTab,
   embeddedInPos = false,
+  initialDraftId,
 }) => {
   const toast = useToast();
   const { session } = useAuth();
@@ -259,7 +262,9 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
   const [reversalError, setReversalError] = useState<string | null>(null);
   const [isSubmittingReversal, setIsSubmittingReversal] = useState(false);
   const [detailModalTxn, setDetailModalTxn] = useState<DisplayEasyLoadTxn | null>(null);
+  const [loadedDraftNotice, setLoadedDraftNotice] = useState<string | null>(null);
   const saleIdemKeyRef = React.useRef<string>('');
+  const hydratedDraftIdRef = React.useRef<string>('');
 
   // Search in History
   const [historySearch, setHistorySearch] = useState('');
@@ -384,6 +389,47 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
       active = false;
     };
   }, [userId, userRole, branchId]);
+
+  // Hydrate unposted scanner draft once live providers are loaded (never auto-posts)
+  useEffect(() => {
+    if (!initialDraftId || hydratedDraftIdRef.current === initialDraftId || providers.length === 0) {
+      return;
+    }
+    const draft = scannerDraftService.getEasyLoadDraftById(initialDraftId);
+    if (!draft) return;
+    hydratedDraftIdRef.current = initialDraftId;
+    if (draft.status === 'POSTED') {
+      setLoadedDraftNotice('This Easy Load scanner draft was already posted.');
+      return;
+    }
+    setSaleType(draft.saleType || 'LOAD');
+    if (draft.customerMobile) setCustomerMobile(draft.customerMobile);
+    if (draft.faceValue > 0) setFaceValue(String(draft.faceValue));
+    if (draft.customerCharged > 0) setCustomerCharged(String(draft.customerCharged));
+    if (draft.officialReference) setOfficialReference(draft.officialReference);
+    const rawProvName = (draft.providerName || '').trim().toLowerCase();
+    const matched =
+      providers.find((p) => p.id === draft.providerId) ||
+      (rawProvName
+        ? providers.find(
+            (p) =>
+              (p.name || '').toLowerCase().includes(rawProvName) ||
+              rawProvName.includes((p.name || '').toLowerCase()) ||
+              (p.providerCode || (p as any).code || '').toLowerCase() === rawProvName
+          )
+        : undefined) ||
+      (draft.customerMobile
+        ? matchNetworkProvider(providers, detectPakistaniNetworkFromMobile(draft.customerMobile))
+        : undefined);
+    if (matched) {
+      setSelectedProviderId(matched.id);
+      setProviderSelectionMode('AUTO');
+      setDetectedNetworkLabel(matched.name);
+    }
+    setLoadedDraftNotice(
+      `Loaded unposted scanner draft (${draft.source === 'AI_RECEIPT' ? `${draft.overallConfidence}% AI conf.` : 'Manual Entry'}). Verify Selling Price, Wallet, and Account before posting.`
+    );
+  }, [initialDraftId, providers]);
 
   // Set default accounts once available
   useEffect(() => {
@@ -979,6 +1025,18 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
       {/* ========================================================================= */}
       {activeTab === 'NEW_LOAD' && (
         <div className="space-y-4">
+          {loadedDraftNotice && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center justify-between gap-2">
+              <span>{loadedDraftNotice}</span>
+              <button
+                type="button"
+                onClick={() => setLoadedDraftNotice(null)}
+                className="text-amber-800 hover:text-amber-950 font-semibold cursor-pointer shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
           {/* Success Receipt Voucher Banner */}
           {successReceipt && (
             <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 shadow-xs space-y-3 animate-in fade-in duration-200">

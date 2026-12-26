@@ -210,16 +210,17 @@ export const AppRouter: React.FC = () => {
 
         if (isPosOrAlias) {
             const parsed = parseSalesPosRoute(tab);
+            const tabQuery = tab.includes('?') ? new URLSearchParams(tab.split('?')[1]) : null;
+            const draftIdParam = tabQuery?.get('draftId') || '';
             setPosMode(parsed.mode);
             setPosMoneyAction(parsed.moneyAction);
             setSalesTab('pos');
-            const query =
-                parsed.mode === 'sale'
-                    ? ''
-                    : parsed.moneyAction
-                        ? `?mode=${parsed.mode}&action=${parsed.moneyAction}`
-                        : `?mode=${parsed.mode}`;
-            window.location.hash = `#/sales/pos${query}`;
+            const qs = new URLSearchParams();
+            if (parsed.mode !== 'sale') qs.set('mode', parsed.mode);
+            if (parsed.moneyAction) qs.set('action', parsed.moneyAction);
+            if (draftIdParam) qs.set('draftId', draftIdParam);
+            const qStr = qs.toString();
+            window.location.hash = `#/sales/pos${qStr ? `?${qStr}` : ''}`;
             return;
         }
 
@@ -426,6 +427,7 @@ export const AppRouter: React.FC = () => {
                         <SalesPosScreen
                             initialMode={posMode}
                             initialMoneyAction={posMoneyAction}
+                            initialEasyLoadDraftId={queryParams.get('draftId') || undefined}
                             onModeChange={(nextMode) => {
                                 setPosMode(nextMode);
                                 setPosMoneyAction(undefined);

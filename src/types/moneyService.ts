@@ -176,6 +176,8 @@ export type ScannerDraftStatus =
 
 export interface MoneyServiceDraft {
   id: string;
+  backendDraftId?: string;
+  aiExtractionId?: string;
   source: MoneyServiceDraftSource;
   transactionType: MoneyServiceTransactionType;
   provider: string;
