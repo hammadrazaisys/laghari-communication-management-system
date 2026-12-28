@@ -1020,24 +1020,50 @@ export const reportCenterService = {
       fifoByProd.set(l.productId, roundMoney((fifoByProd.get(l.productId) || 0) + l.remainingQty * l.unitCost));
     }
 
+    const mvQtyByProd = new Map<string, { opening: number; inQty: number; outQty: number }>();
+    for (const m of stockMovements) {
+      const cur = mvQtyByProd.get(m.productId) || { opening: 0, inQty: 0, outQty: 0 };
+      const q = Math.abs(Number(m.quantity) || 0);
+      if (m.movementType === 'OPENING_IN') {
+        cur.opening += q;
+      } else if (m.movementType.endsWith('_OUT')) {
+        cur.outQty += q;
+      } else {
+        cur.inQty += q;
+      }
+      mvQtyByProd.set(m.productId, cur);
+    }
+
+    const activeBranchLabel = branchId ? branchMap.get(branchId) || branchId : 'All Branches';
     const stockReconRows = products.map((p) => {
       const qty = stockByProd.get(p.id) || 0;
       const val = fifoByProd.get(p.id) || 0;
+      const mv = mvQtyByProd.get(p.id) || { opening: 0, inQty: 0, outQty: 0 };
       return {
         productId: p.id,
         productName: p.name,
         sku: p.sku,
         categoryName: p.category?.name || '',
+        branchId: branchId || 'ALL',
+        branchName: activeBranchLabel,
         availableQuantity: qty,
+        openingQty: mv.opening,
+        inQty: mv.inQty,
+        outQty: mv.outQty,
+        actualClosingQty: qty,
         reorderLevel: p.reorderLevel,
         costValue: val,
+        closingCostValue: val,
+        isSerialized: Boolean((p as any).imeiTracked),
         status: qty <= 0 ? 'OUT_OF_STOCK' : qty <= p.reorderLevel ? 'LOW_STOCK' : 'IN_STOCK',
       };
     });
 
+    const totalUnits = branchStocks.reduce((s, b) => s + b.quantity, 0);
     const inventoryVal = {
       totalSkus: products.length,
-      totalUnits: branchStocks.reduce((s, b) => s + b.quantity, 0),
+      totalUnits,
+      totalStockUnits: totalUnits,
       totalCostValuation: inventoryCostValue,
       lowStockCount: stockReconRows.filter((r) => r.status === 'LOW_STOCK').length,
       outOfStockCount: stockReconRows.filter((r) => r.status === 'OUT_OF_STOCK').length,

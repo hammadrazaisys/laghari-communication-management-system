@@ -344,15 +344,21 @@ export const InventoryStockFamilyView: React.FC<InventoryStockFamilyProps> = ({
     </div>
 
     <div className="grid grid-cols-2 gap-2">
-      <ReportKpiCard title="FIFO + IMEI Cost" amount={valuation.totalCostValuation} variant="default" icon={<Package className="h-4 w-4" />} />
-      <ReportKpiCard title="Stock Units" count={valuation.totalStockUnits} isCurrency={false} variant="blue" icon={<Package className="h-4 w-4" />} subtitle={`${valuation.lowStockCount} low stock`} />
+      <ReportKpiCard title="FIFO + IMEI Cost" amount={Number(valuation.totalCostValuation ?? 0)} variant="default" icon={<Package className="h-4 w-4" />} />
+      <ReportKpiCard title="Stock Units" count={Number(valuation.totalStockUnits ?? (valuation as any).totalUnits ?? 0)} isCurrency={false} variant="blue" icon={<Package className="h-4 w-4" />} subtitle={`${valuation.lowStockCount ?? 0} low stock`} />
     </div>
 
     {subTab === 'stock' && (
       <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 shadow-2xs overflow-hidden">
-        {reconciliationRows.map((r) => (
+        {reconciliationRows.map((r) => {
+          const closingVal = Number(r.closingCostValue ?? (r as any).costValue ?? 0);
+          const closingQty = Number(r.actualClosingQty ?? (r as any).availableQuantity ?? 0);
+          const openQty = Number(r.openingQty ?? 0);
+          const inQty = Number(r.inQty ?? 0);
+          const outQty = Number(r.outQty ?? 0);
+          return (
           <button
-            key={`${r.productId}-${r.branchId}`}
+            key={`${r.productId}-${r.branchId || 'ALL'}`}
             type="button"
             onClick={() =>
               onNavigateHash(`#/management/inventory/product/${encodeURIComponent(r.productId)}?from=reports`)
@@ -362,17 +368,18 @@ export const InventoryStockFamilyView: React.FC<InventoryStockFamilyProps> = ({
             <div className="min-w-0">
               <span className="font-semibold text-slate-900 block truncate">{r.productName}</span>
               <span className="text-[10.5px] text-slate-500 font-mono">
-                {r.branchName} · Open {r.openingQty} + In {r.inQty} - Out {r.outQty} = {r.actualClosingQty}
+                {r.branchName || 'All Branches'} · Open {openQty} + In {inQty} - Out {outQty} = {closingQty}
               </span>
             </div>
             <div className="text-right shrink-0">
-              <CurrencyText amount={r.closingCostValue} size="sm" className="font-semibold block" />
+              <CurrencyText amount={closingVal} size="sm" className="font-semibold block" />
               <span className="text-[9.5px] text-slate-400">
                 {r.isSerialized ? 'Exact IMEI' : 'FIFO Cost'}
               </span>
             </div>
           </button>
-        ))}
+          );
+        })}
       </div>
     )}
 
