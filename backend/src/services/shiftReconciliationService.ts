@@ -14,6 +14,9 @@ export const shiftReconciliationService = {
     if (auth.role !== 'SUPER_ADMIN' && shift.branchId !== auth.assignedBranchId) {
       throw new AppError(403, 'Cross-branch shift access denied.', 'FORBIDDEN');
     }
+    if (auth.role === 'SALES' && shift.userId !== auth.userId) {
+      throw new AppError(403, 'Sales users can only view their own shift summary.', 'SHIFT_OWNERSHIP_FORBIDDEN');
+    }
 
     const shiftEnd = shift.closedAt ?? new Date();
     const cashAccounts = await prisma.paymentAccount.findMany({
@@ -183,7 +186,7 @@ export const shiftReconciliationService = {
 
   async recordCashCount(
     auth: AuthContext,
-    data: { shiftId: string; branchId: string; actualCash: number; reason?: string; denominations?: any }
+    data: { shiftId: string; branchId: string; actualCash: number; reason?: string | null; denominations?: any }
   ) {
     const branchId = resolveOperationalBranch(auth, data.branchId, true);
     const summary = await this.getShiftSummary(auth, data.shiftId);
@@ -192,8 +195,19 @@ export const shiftReconciliationService = {
     }
 
     const actualCash = roundMoney(data.actualCash);
+    if (!Number.isFinite(actualCash) || actualCash < 0) {
+      throw new AppError(400, 'Actual counted cash must be a non-negative number.', 'INVALID_AMOUNT');
+    }
     const variance = roundMoney(actualCash - summary.expectedCash);
     const varianceType = variance === 0 ? 'BALANCED' : variance < 0 ? 'SHORTAGE' : 'EXCESS';
+    const trimmedReason = data.reason?.trim() || '';
+    if (variance !== 0 && trimmedReason.length < 3) {
+      throw new AppError(
+        400,
+        'Variance reason (at least 3 characters) is required when counted cash differs from expected cash.',
+        'VARIANCE_REASON_REQUIRED'
+      );
+    }
 
     return prisma.shiftCashCount.create({
       data: {
@@ -204,7 +218,7 @@ export const shiftReconciliationService = {
         actualCash,
         variance,
         varianceType,
-        reason: data.reason?.trim() ?? null,
+        reason: trimmedReason || null,
         denominations: data.denominations ?? undefined,
       },
     });
@@ -212,7 +226,7 @@ export const shiftReconciliationService = {
 
   async closeShift(
     auth: AuthContext,
-    data: { shiftId: string; branchId: string; actualCash: number; varianceReason?: string }
+    data: { shiftId: string; branchId: string; actualCash: number; varianceReason?: string | null }
   ) {
     const branchId = resolveOperationalBranch(auth, data.branchId, true);
     const summary = await this.getShiftSummary(auth, data.shiftId);
@@ -227,12 +241,24 @@ export const shiftReconciliationService = {
     }
 
     const actualCash = roundMoney(data.actualCash);
+    if (!Number.isFinite(actualCash) || actualCash < 0) {
+      throw new AppError(400, 'Actual counted cash must be a non-negative number.', 'INVALID_AMOUNT');
+    }
     const variance = roundMoney(actualCash - summary.expectedCash);
+    const trimmedReason = data.varianceReason?.trim() || '';
+    if (variance !== 0 && trimmedReason.length < 3) {
+      throw new AppError(
+        400,
+        'Variance reason (at least 3 characters) is required when actual counted cash differs from expected cash.',
+        'VARIANCE_REASON_REQUIRED'
+      );
+    }
 
+    const closedAt = new Date();
     return prisma.$transaction(async (tx) => {
       const updated = await tx.shift.updateMany({
         where: { id: data.shiftId, status: 'ACTIVE' },
-        data: { status: 'CLOSED', closedAt: new Date() },
+        data: { status: 'CLOSED', closedAt },
       });
       if (updated.count === 0) {
         throw new AppError(409, 'Shift is already closed.', 'SHIFT_ALREADY_CLOSED');
@@ -251,12 +277,39 @@ export const shiftReconciliationService = {
           moneyServiceIn: summary.moneyServiceIn,
           moneyServiceOut: summary.moneyServiceOut,
           easyLoadIn: summary.easyLoadIn,
+          managementCashIn: summary.managementCashIn,
+          supplierRefundsIn: summary.supplierRefundsIn,
           cashExpensesOut: summary.cashExpensesOut,
           handoversOut: summary.handoversOut,
+          cashTransfersOut: summary.cashTransfersOut,
+          cashPurchasesOut: summary.cashPurchasesOut,
+          supplierPaymentsOut: summary.supplierPaymentsOut,
           expectedCash: summary.expectedCash,
           actualCash,
           variance,
-          varianceReason: data.varianceReason?.trim() ?? null,
+          varianceReason: trimmedReason || null,
+          closedAt,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          actorUserId: auth.userId,
+          branchId,
+          action: 'SHIFT_CLOSED',
+          entityType: 'SHIFT',
+          entityId: data.shiftId,
+          details: {
+            shiftNo: summary.shift.shiftNo,
+            shiftOwnerUserId: summary.shift.userId,
+            closedById: auth.userId,
+            expectedCash: summary.expectedCash,
+            actualCash,
+            variance,
+            varianceReason: trimmedReason || null,
+            closedAt: closedAt.toISOString(),
+            ledgerPosted: false,
+          },
         },
       });
 
@@ -1049,33 +1102,80 @@ export const shiftReconciliationService = {
   },
 
   async listShifts(auth: AuthContext, branchId?: string, status?: string) {
+    const scopeBranch = resolveOperationalBranch(auth, branchId, false);
     const where: any = {};
+    if (scopeBranch !== 'ALL') {
+      where.branchId = scopeBranch;
+    }
     if (auth.role === 'SALES') {
-      where.branchId = auth.assignedBranchId;
       where.userId = auth.userId;
-    } else if (auth.role !== 'SUPER_ADMIN') {
-      where.branchId = auth.assignedBranchId;
-    } else if (branchId && branchId !== 'ALL') {
-      where.branchId = branchId;
     }
     if (status === 'ACTIVE' || status === 'CLOSED') where.status = status;
-    return prisma.shift.findMany({
+
+    const shifts = await prisma.shift.findMany({
       where,
-      include: { branch: { select: { id: true, name: true } }, counter: { select: { id: true, name: true, code: true } } },
+      include: {
+        branch: { select: { id: true, name: true, code: true } },
+        counter: { select: { id: true, name: true, code: true } },
+        openingSnapshots: { orderBy: { createdAt: 'asc' } },
+      },
       orderBy: { openedAt: 'desc' },
       take: 200,
+    });
+    if (shifts.length === 0) return [];
+
+    const shiftIds = shifts.map((s) => s.id);
+    const snapshots = await prisma.shiftClosingSnapshot.findMany({
+      where: { shiftId: { in: shiftIds } },
+    });
+    const snapshotMap = new Map(snapshots.map((sn) => [sn.shiftId, sn]));
+
+    const userIds = Array.from(
+      new Set(
+        [
+          ...shifts.map((s) => s.userId),
+          ...snapshots.map((sn) => sn.closedById),
+        ].filter(Boolean) as string[]
+      )
+    );
+    const users = userIds.length
+      ? await prisma.user.findMany({
+          where: { id: { in: userIds } },
+          select: { id: true, fullName: true, role: true },
+        })
+      : [];
+    const userMap = new Map(users.map((u) => [u.id, u]));
+
+    return shifts.map((s) => {
+      const owner = userMap.get(s.userId);
+      const sn = snapshotMap.get(s.id) ?? null;
+      const closer = sn ? userMap.get(sn.closedById) : undefined;
+      return {
+        ...s,
+        userName: owner?.fullName ?? null,
+        userRole: owner?.role ?? null,
+        branchName: s.branch?.name ?? null,
+        branchCode: s.branch?.code ?? null,
+        counterName: s.counter?.name ?? s.counterName,
+        closingSnapshot: sn
+          ? {
+              ...sn,
+              closedByName: closer?.fullName ?? null,
+              closedByRole: closer?.role ?? null,
+            }
+          : null,
+      };
     });
   },
 
   async listClosingSnapshots(auth: AuthContext, branchId?: string) {
+    const scopeBranch = resolveOperationalBranch(auth, branchId, false);
     const where: any = {};
+    if (scopeBranch !== 'ALL') {
+      where.branchId = scopeBranch;
+    }
     if (auth.role === 'SALES') {
-      where.branchId = auth.assignedBranchId;
       where.userId = auth.userId;
-    } else if (auth.role !== 'SUPER_ADMIN') {
-      where.branchId = auth.assignedBranchId;
-    } else if (branchId && branchId !== 'ALL') {
-      where.branchId = branchId;
     }
 
     const snapshots = await prisma.shiftClosingSnapshot.findMany({
@@ -1139,14 +1239,13 @@ export const shiftReconciliationService = {
   },
 
   async listSettlements(auth: AuthContext, branchId?: string, status?: string) {
+    const scopeBranch = resolveOperationalBranch(auth, branchId, false);
     const where: any = {};
+    if (scopeBranch !== 'ALL') {
+      where.branchId = scopeBranch;
+    }
     if (auth.role === 'SALES') {
-      where.branchId = auth.assignedBranchId;
       where.userId = auth.userId;
-    } else if (auth.role !== 'SUPER_ADMIN') {
-      where.branchId = auth.assignedBranchId;
-    } else if (branchId && branchId !== 'ALL') {
-      where.branchId = branchId;
     }
     if (status && ['PENDING', 'APPROVED', 'REJECTED'].includes(status)) where.status = status;
     const rows = await prisma.accountSettlement.findMany({
@@ -1205,14 +1304,13 @@ export const shiftReconciliationService = {
   },
 
   async listHandovers(auth: AuthContext, branchId?: string, status?: string) {
+    const scopeBranch = resolveOperationalBranch(auth, branchId, false);
     const where: any = {};
+    if (scopeBranch !== 'ALL') {
+      where.branchId = scopeBranch;
+    }
     if (auth.role === 'SALES') {
-      where.branchId = auth.assignedBranchId;
       where.fromUserId = auth.userId;
-    } else if (auth.role !== 'SUPER_ADMIN') {
-      where.branchId = auth.assignedBranchId;
-    } else if (branchId && branchId !== 'ALL') {
-      where.branchId = branchId;
     }
     if (status && ['PENDING', 'ACCEPTED', 'REJECTED', 'REVERSED'].includes(status)) where.status = status;
     const rows = await prisma.cashHandover.findMany({

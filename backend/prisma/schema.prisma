@@ -1242,25 +1242,30 @@ model ShiftCashCount {
 }
 
 model ShiftClosingSnapshot {
-  id                String   @id @default(cuid())
-  shiftId           String   @unique
-  branchId          String
-  userId            String
-  closedById        String
-  openingCash       Float
-  posCashIn         Float    @default(0)
-  customerCashIn    Float    @default(0)
-  cashRefundsOut    Float    @default(0)
-  moneyServiceIn    Float    @default(0)
-  moneyServiceOut   Float    @default(0)
-  easyLoadIn        Float    @default(0)
-  cashExpensesOut   Float    @default(0)
-  handoversOut      Float    @default(0)
-  expectedCash      Float
-  actualCash        Float
-  variance          Float
-  varianceReason    String?
-  closedAt          DateTime @default(now())
+  id                  String   @id @default(cuid())
+  shiftId             String   @unique
+  branchId            String
+  userId              String
+  closedById          String
+  openingCash         Float
+  posCashIn           Float    @default(0)
+  customerCashIn      Float    @default(0)
+  cashRefundsOut      Float    @default(0)
+  moneyServiceIn      Float    @default(0)
+  moneyServiceOut     Float    @default(0)
+  easyLoadIn          Float    @default(0)
+  managementCashIn    Float    @default(0)
+  supplierRefundsIn   Float    @default(0)
+  cashExpensesOut     Float    @default(0)
+  handoversOut        Float    @default(0)
+  cashTransfersOut    Float    @default(0)
+  cashPurchasesOut    Float    @default(0)
+  supplierPaymentsOut Float    @default(0)
+  expectedCash        Float
+  actualCash          Float
+  variance            Float
+  varianceReason      String?
+  closedAt            DateTime @default(now())
 }
 
 model CashHandover {

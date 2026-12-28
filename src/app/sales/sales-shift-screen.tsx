@@ -5,80 +5,108 @@ import { salesApiService } from '../../services/sales/salesApiService';
 import { accountApiService } from '../../services/account/accountApiService';
 import { mapApiPaymentAccount } from '../../services/api/domainMappers';
 import { CurrencyText } from '../../components/ui/currency-text';
-import {
-  shiftMockService,
-  ShiftRecord,
-  SHIFT_VARIANCE_TOLERANCE,
-} from '../../services/shift/shiftMockService';
-import { counterApiService } from '../../services/counter/counterApiService';
 import { Counter } from '../../services/counter/counterMockService';
-import { paymentAccountMockService, PaymentAccount } from '../../services/account/paymentAccountMockService';
+import { counterApiService } from '../../services/counter/counterApiService';
+import { PaymentAccount } from '../../services/account/paymentAccountMockService';
 import { StatusBadge } from '../../components/ui/status-badge';
 import {
-  Clock,
-  Building2,
-  Lock,
   Wallet,
   Smartphone,
   Zap,
+  Landmark,
   Play,
   StopCircle,
   AlertCircle,
-  AlertTriangle,
-  CheckCircle2,
-  Banknote,
-  Info,
-  Layers,
-  ArrowRight,
-  ShieldCheck,
-  RotateCcw,
 } from 'lucide-react';
-import { cn } from '../../utils/cn';
 
 export interface SalesShiftScreenProps {
   onBackToHome?: () => void;
   onNavigateTab?: (tab: string) => void;
 }
 
+interface ShiftOpeningSnapshotRow {
+  id?: string;
+  accountId: string;
+  accountName: string;
+  accountType: string;
+  systemExpectedBalance: number;
+  declaredOpeningBalance: number;
+  variance: number;
+}
+
+interface LiveShiftView {
+  id: string;
+  shiftNo: string;
+  userId: string;
+  branchId: string;
+  counterId: string;
+  counterName: string;
+  openedAt: string;
+  status: string;
+  openingCash: number;
+  openingSnapshots: ShiftOpeningSnapshotRow[];
+}
+
+function formatDateTime(iso?: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('en-PK', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function accountTypeIcon(type: string) {
+  if (type === 'JAZZCASH') return <Wallet className="h-3.5 w-3.5 text-red-600 shrink-0" />;
+  if (type === 'EASYPAISA') return <Smartphone className="h-3.5 w-3.5 text-emerald-600 shrink-0" />;
+  if (type === 'LOAD_WALLET') return <Zap className="h-3.5 w-3.5 text-amber-600 shrink-0" />;
+  return <Landmark className="h-3.5 w-3.5 text-blue-600 shrink-0" />;
+}
+
 export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTab }) => {
   const { session } = useAuth();
   const { currentBranch } = useBranch();
-  const userId = session?.user.id || 'usr-sales-001';
+  const userId = session?.user.id || '';
   const branchId = session?.assignedBranch || '';
   const branchName = currentBranch?.name || 'Selected Branch';
 
-  const [activeShift, setActiveShift] = useState<ShiftRecord | undefined>(undefined);
-
+  const [activeShift, setActiveShift] = useState<LiveShiftView | undefined>(undefined);
   const [counters, setCounters] = useState<Counter[]>([]);
-
   const [assignedAccounts, setAssignedAccounts] = useState<PaymentAccount[]>([]);
-
-  // START SHIFT FORM STATE (Starts cleanly from 0 / live backend account state)
-  const carrySuggestion = useMemo(
-    () => ({
-      carryAmount: 0,
-      hasPendingCarry: false,
-      lastClosedAt: undefined as string | undefined,
-      sourceShiftNo: undefined as string | undefined,
-      openingJazzCash: 0,
-      openingEasyPaisa: 0,
-      openingLoadWallet: 0,
-    }),
-    []
-  );
   const [selectedCounterId, setSelectedCounterId] = useState<string>('');
   const [openingCashInput, setOpeningCashInput] = useState<string>('0');
-  const [openingJazzCashInput, setOpeningJazzCashInput] = useState<string>('0');
-  const [openingEasyPaisaInput, setOpeningEasyPaisaInput] = useState<string>('0');
-  const [openingLoadWalletInput, setOpeningLoadWalletInput] = useState<string>('0');
+  const [declaredOpeningByAccountId, setDeclaredOpeningByAccountId] = useState<Record<string, string>>({});
+  const [showStartConfirmModal, setShowStartConfirmModal] = useState<boolean>(false);
+  const [startError, setStartError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState<boolean>(false);
+
+  const digitalAccounts = useMemo(
+    () => assignedAccounts.filter((a) => a.type !== 'PHYSICAL_CASH'),
+    [assignedAccounts]
+  );
+
+  const physicalCashBalance = useMemo(
+    () =>
+      assignedAccounts
+        .filter((a) => a.type === 'PHYSICAL_CASH')
+        .reduce((sum, a) => sum + Number(a.currentBalance || 0), 0),
+    [assignedAccounts]
+  );
+
   useEffect(() => {
-    if (!branchId) return;
+    if (!branchId || !userId) return;
+    let mounted = true;
     Promise.all([
       salesApiService.getActiveShift(branchId),
       accountApiService.listAccounts(branchId),
       counterApiService.listCounters({ branchId, status: 'ACTIVE' }),
     ])
       .then(([shiftRes, accRes, counterRes]) => {
+        if (!mounted) return;
         if (counterRes?.counters) {
           const mappedCounters: Counter[] = counterRes.counters.map((c) => ({
             id: c.id,
@@ -102,50 +130,74 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
           }
         }
         if (shiftRes?.shift) {
-          const openingCash = Number(shiftRes.shift.openingCash || 0);
           setActiveShift({
             id: shiftRes.shift.id,
+            shiftNo: shiftRes.shift.shiftNo || shiftRes.shift.id,
             userId: shiftRes.shift.userId,
-            userName: session?.user.fullName || '',
             branchId: shiftRes.shift.branchId,
-            branchName: branchName || '',
             counterId: shiftRes.shift.counterId || '',
             counterName: shiftRes.shift.counterName || 'Counter',
-            startedAt: shiftRes.shift.openedAt || new Date().toISOString(),
-            openedAt: shiftRes.shift.openedAt || new Date().toISOString(),
+            openedAt: shiftRes.shift.openedAt || '',
             status: shiftRes.shift.status,
-            openingBalances: { cash: openingCash, jazzCash: 0, easyPaisa: 0, loadWallet: 0, accounts: [] },
-            expectedBalances: { cash: openingCash, jazzCash: 0, easyPaisa: 0, loadWallet: 0, accounts: [] },
-          } as ShiftRecord);
+            openingCash: Number(shiftRes.shift.openingCash || 0),
+            openingSnapshots: Array.isArray(shiftRes.shift.openingSnapshots)
+              ? shiftRes.shift.openingSnapshots
+              : [],
+          });
+        } else {
+          setActiveShift(undefined);
         }
         if (accRes?.accounts) {
-          setAssignedAccounts(
-            accRes.accounts
-              .filter((a) => a.status === 'ACTIVE' && (a.assignedUserIds || []).includes(userId))
-              .map((a) => mapApiPaymentAccount(a))
-          );
+          const mapped = accRes.accounts
+            .filter((a) => a.status === 'ACTIVE' && (a.assignedUserIds || []).includes(userId))
+            .map((a) => mapApiPaymentAccount(a));
+          setAssignedAccounts(mapped);
+          setDeclaredOpeningByAccountId((prev) => {
+            const next: Record<string, string> = {};
+            for (const a of mapped) {
+              if (a.type === 'PHYSICAL_CASH') continue;
+              next[a.id] = prev[a.id] !== undefined ? prev[a.id] : String(Number(a.currentBalance || 0));
+            }
+            return next;
+          });
         }
       })
       .catch(() => {
         // Never substitute fake shift/account data on API failure
       });
-  }, [branchId, userId]);
+    return () => {
+      mounted = false;
+    };
+  }, [branchId, userId, branchName]);
 
-  useEffect(() => {
-    if (!activeShift) {
-      setOpeningCashInput(String(carrySuggestion.carryAmount));
-      setOpeningJazzCashInput(String(carrySuggestion.openingJazzCash));
-      setOpeningEasyPaisaInput(String(carrySuggestion.openingEasyPaisa));
-      setOpeningLoadWalletInput(String(carrySuggestion.openingLoadWallet));
+  const selectedCounter = useMemo(
+    () => counters.find((c) => c.id === selectedCounterId) || counters[0],
+    [counters, selectedCounterId]
+  );
+
+  const parsedOpeningBalances = useMemo(() => {
+    const rows: Array<{
+      account: PaymentAccount;
+      declared: number;
+      expected: number;
+      variance: number;
+      valid: boolean;
+    }> = [];
+    for (const acc of digitalAccounts) {
+      const raw = (declaredOpeningByAccountId[acc.id] ?? '').trim();
+      const num = Number(raw);
+      const valid = raw !== '' && Number.isFinite(num) && num >= 0;
+      const expected = Number(acc.currentBalance || 0);
+      rows.push({
+        account: acc,
+        declared: valid ? Math.round(num * 100) / 100 : 0,
+        expected,
+        variance: valid ? Math.round((num - expected) * 100) / 100 : 0,
+        valid,
+      });
     }
-  }, [activeShift, carrySuggestion]);
-  const [startNotesInput, setStartNotesInput] = useState<string>('');
-  const [showStartConfirmModal, setShowStartConfirmModal] = useState<boolean>(false);
-  const [startError, setStartError] = useState<string | null>(null);
-
-  const selectedCounter = useMemo(() => {
-    return counters.find((c) => c.id === selectedCounterId) || counters[0];
-  }, [counters, selectedCounterId]);
+    return rows;
+  }, [digitalAccounts, declaredOpeningByAccountId]);
 
   const handleOpenCloseFlow = () => {
     if (!activeShift) return;
@@ -156,52 +208,82 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
     }
   };
 
+  const handleOpenConfirmModal = () => {
+    setStartError(null);
+    if (!selectedCounter) {
+      setStartError('Please select an active register counter before starting your shift.');
+      return;
+    }
+    const cashNum = Number(openingCashInput);
+    if (openingCashInput.trim() === '' || !Number.isFinite(cashNum) || cashNum < 0) {
+      setStartError('Opening physical till cash must be a non-negative number.');
+      return;
+    }
+    const invalidDigital = parsedOpeningBalances.find((row) => !row.valid);
+    if (invalidDigital) {
+      setStartError(`Enter a valid non-negative opening balance for ${invalidDigital.account.name}.`);
+      return;
+    }
+    setShowStartConfirmModal(true);
+  };
+
   const handleConfirmStartShift = async () => {
+    if (submitting) return;
     setStartError(null);
     if (!selectedCounter) {
       setStartError('Please select an active register counter before starting your shift.');
       setShowStartConfirmModal(false);
       return;
     }
-    const openCash = Math.max(0, Number(openingCashInput) || 0);
+    const openCash = Number(openingCashInput);
+    if (!Number.isFinite(openCash) || openCash < 0) {
+      setStartError('Opening physical till cash must be a non-negative number.');
+      setShowStartConfirmModal(false);
+      return;
+    }
 
+    setSubmitting(true);
     try {
       const res = await salesApiService.startShift({
         branchId,
         counterId: selectedCounter.id,
         counterName: selectedCounter.name,
-        openingCash: openCash,
+        openingCash: Math.round(openCash * 100) / 100,
+        openingBalances: parsedOpeningBalances.map((row) => ({
+          accountId: row.account.id,
+          declaredOpeningBalance: row.declared,
+        })),
       });
       if (!res?.shift) {
         setStartError('Failed to start shift on server.');
         setShowStartConfirmModal(false);
         return;
       }
-      const shiftOpeningCash = Number(res.shift.openingCash || 0);
       setActiveShift({
         id: res.shift.id,
+        shiftNo: res.shift.shiftNo || res.shift.id,
         userId: res.shift.userId,
-        userName: session?.user.fullName || '',
         branchId: res.shift.branchId,
-        branchName: branchName || '',
         counterId: res.shift.counterId || selectedCounter.id,
         counterName: res.shift.counterName || selectedCounter.name,
-        startedAt: res.shift.openedAt || new Date().toISOString(),
-        openedAt: res.shift.openedAt || new Date().toISOString(),
+        openedAt: res.shift.openedAt || '',
         status: res.shift.status,
-        openingBalances: { cash: shiftOpeningCash, jazzCash: 0, easyPaisa: 0, loadWallet: 0, accounts: [] },
-        expectedBalances: { cash: shiftOpeningCash, jazzCash: 0, easyPaisa: 0, loadWallet: 0, accounts: [] },
-      } as ShiftRecord);
+        openingCash: Number(res.shift.openingCash || 0),
+        openingSnapshots: Array.isArray(res.shift.openingSnapshots)
+          ? res.shift.openingSnapshots
+          : [],
+      });
       setShowStartConfirmModal(false);
     } catch (err: any) {
       setStartError(err?.message || 'Failed to start shift.');
       setShowStartConfirmModal(false);
+    } finally {
+      setSubmitting(false);
     }
   };
 
   return (
     <div className="space-y-4">
-      {/* Header */}
       <div>
         <h2 className="text-lg font-semibold text-slate-900 leading-tight">
           {activeShift ? 'My Counter Shift' : 'Start Counter Shift'}
@@ -209,12 +291,11 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
         <p className="text-xs text-slate-500">
           {activeShift
             ? 'Active register session, drawer custody, and closing reconciliation'
-            : 'Capture opening physical cash and digital floating wallet baselines'}
+            : 'Capture opening physical cash and assigned digital wallet snapshots'}
         </p>
       </div>
 
       {!activeShift ? (
-        /* STATE A: START SHIFT FLOW */
         <div className="space-y-4">
           {startError && (
             <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium flex items-start gap-2 shadow-2xs">
@@ -244,7 +325,6 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
               </div>
             </div>
 
-            {/* Counter Selector */}
             <div>
               <label className="text-xs font-semibold text-slate-700 block mb-1">
                 Select Active Register Counter <span className="text-red-500">*</span>
@@ -254,22 +334,31 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
                 onChange={(e) => setSelectedCounterId(e.target.value)}
                 className="w-full h-11 px-3 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:border-orange-500"
               >
-                {counters.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.code})
-                  </option>
-                ))}
+                {counters.length === 0 ? (
+                  <option value="">No active counters available</option>
+                ) : (
+                  counters.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.code})
+                    </option>
+                  ))
+                )}
               </select>
             </div>
 
-            {/* Opening Cash Input */}
             <div className="pt-2 border-t border-slate-100">
-              <label className="text-xs font-semibold text-slate-700 block mb-1">
-                Opening Physical Till Cash (PKR) <span className="text-red-500">*</span>
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-semibold text-slate-700">
+                  Opening Physical Till Cash (PKR) <span className="text-red-500">*</span>
+                </label>
+                <span className="text-[10px] text-slate-500 font-mono">
+                  Ledger: Rs {physicalCashBalance.toLocaleString()}
+                </span>
+              </div>
               <input
                 type="number"
                 min="0"
+                step="0.01"
                 required
                 placeholder="e.g. 5000"
                 value={openingCashInput}
@@ -277,88 +366,67 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
                 className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-900 focus:outline-none focus:border-orange-500 focus:ring-1 focus:ring-orange-500"
               />
               <p className="text-[10px] text-slate-400 mt-1">
-                Count notes and coins in the physical cash drawer before opening sales.
+                Count physical notes and coins in the drawer. Stored separately from ledger custody balances.
               </p>
             </div>
 
-            {/* Opening Digital / Wallet Balances (Assigned Accounts) */}
             <div className="pt-2 border-t border-slate-100 space-y-3">
               <span className="text-xs font-semibold text-slate-800 uppercase tracking-wide block">
-                Opening Float Wallet Balances
+                Assigned Digital &amp; Load Wallet Snapshots
               </span>
-              <p className="text-[11px] text-slate-500">
-                Inspect SIM balances on your counter phone and enter opening baselines:
-              </p>
-
-              <div className="space-y-2.5">
-                <div>
-                  <label className="text-[11px] font-semibold text-slate-700 flex items-center justify-between mb-1">
-                    <span className="flex items-center gap-1.5">
-                      <Wallet className="h-3.5 w-3.5 text-red-600" />
-                      JazzCash Merchant Float (PKR)
-                    </span>
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={openingJazzCashInput}
-                    onChange={(e) => setOpeningJazzCashInput(e.target.value)}
-                    className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:border-orange-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-[11px] font-semibold text-slate-700 flex items-center justify-between mb-1">
-                    <span className="flex items-center gap-1.5">
-                      <Smartphone className="h-3.5 w-3.5 text-emerald-600" />
-                      Easypaisa Float Wallet (PKR)
-                    </span>
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={openingEasyPaisaInput}
-                    onChange={(e) => setOpeningEasyPaisaInput(e.target.value)}
-                    className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:border-orange-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-[11px] font-semibold text-slate-700 flex items-center justify-between mb-1">
-                    <span className="flex items-center gap-1.5">
-                      <Zap className="h-3.5 w-3.5 text-amber-600" />
-                      Jazz Load Wallet Pool (PKR)
-                    </span>
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={openingLoadWalletInput}
-                    onChange={(e) => setOpeningLoadWalletInput(e.target.value)}
-                    className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:border-orange-500"
-                  />
-                </div>
-              </div>
+              {digitalAccounts.length === 0 ? (
+                <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                  No digital or Easy Load wallets are currently assigned to your user.
+                </p>
+              ) : (
+                <>
+                  <p className="text-[11px] text-slate-500">
+                    Declared balances are saved as immutable opening snapshots for this shift without altering account ledgers:
+                  </p>
+                  <div className="space-y-2.5">
+                    {parsedOpeningBalances.map(({ account, expected, variance, valid }) => (
+                      <div
+                        key={account.id}
+                        className="p-2.5 rounded-lg border border-slate-200 bg-slate-50/50 space-y-1.5"
+                      >
+                        <label className="text-[11px] font-semibold text-slate-700 flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 min-w-0 truncate">
+                            {accountTypeIcon(account.type)}
+                            <span className="truncate">{account.name}</span>
+                          </span>
+                          <span className="text-[10px] text-slate-500 font-mono shrink-0">
+                            Ledger: Rs {expected.toLocaleString()}
+                          </span>
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={declaredOpeningByAccountId[account.id] ?? ''}
+                          onChange={(e) =>
+                            setDeclaredOpeningByAccountId((prev) => ({
+                              ...prev,
+                              [account.id]: e.target.value,
+                            }))
+                          }
+                          aria-label={`Declared opening balance for ${account.name}`}
+                          className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:border-orange-500"
+                        />
+                        {valid && variance !== 0 && (
+                          <p className="text-[10px] font-mono text-amber-700">
+                            Opening snapshot variance: {variance > 0 ? '+' : ''}Rs {variance.toLocaleString()}
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
 
-            {/* Notes */}
-            <div>
-              <label className="text-xs font-semibold text-slate-700 block mb-1">
-                Shift Opening Remarks (Optional)
-              </label>
-              <input
-                type="text"
-                placeholder="e.g. Taking over morning shift from safe drop"
-                value={startNotesInput}
-                onChange={(e) => setStartNotesInput(e.target.value)}
-                className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-orange-500"
-              />
-            </div>
-
-            {/* Primary Action Button */}
             <button
               type="button"
-              onClick={() => setShowStartConfirmModal(true)}
+              onClick={handleOpenConfirmModal}
               className="w-full h-12 rounded-xl bg-orange-500 hover:bg-orange-600 active:scale-98 text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-xs transition-all cursor-pointer mt-2"
             >
               <Play className="h-4 w-4 fill-current" />
@@ -367,7 +435,6 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
           </div>
         </div>
       ) : (
-        /* STATE B: ACTIVE SHIFT SALES VIEW */
         <div className="space-y-4">
           <div className="p-5 rounded-xl bg-white border border-emerald-200/90 shadow-2xs space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
@@ -380,7 +447,7 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
             <div className="space-y-2.5 text-xs">
               <div className="flex justify-between text-slate-600">
                 <span className="text-slate-400">Shift Reference:</span>
-                <strong className="text-slate-900 font-mono">{activeShift.id}</strong>
+                <strong className="text-slate-900 font-mono">{activeShift.shiftNo}</strong>
               </div>
               <div className="flex justify-between text-slate-600">
                 <span className="text-slate-400">Counter Desk:</span>
@@ -388,49 +455,66 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
               </div>
               <div className="flex justify-between text-slate-600">
                 <span className="text-slate-400">Started At:</span>
-                <span className="text-slate-800 font-medium">{activeShift.startedAt}</span>
+                <span className="text-slate-800 font-medium">{formatDateTime(activeShift.openedAt)}</span>
               </div>
             </div>
 
-            {/* Expected Balances (Read-Only) */}
             <div className="pt-2 border-t border-slate-100 space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-slate-800 uppercase tracking-wide">
-                  Expected Custody Balances
+                  Opening Snapshots &amp; Live Custody
                 </span>
                 <span className="text-[10px] bg-slate-100 text-slate-500 px-2 py-0.5 rounded font-mono font-semibold">
-                  System Calculated
+                  PostgreSQL Live
                 </span>
               </div>
 
               <div className="grid grid-cols-2 gap-2 text-xs">
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                  <span className="text-[10px] text-slate-400 block font-semibold">Physical Cash</span>
-                  <CurrencyText amount={Number(activeShift.expectedBalances?.cash ?? activeShift.openingBalances?.cash ?? 0)} size="md" className="font-semibold text-slate-900 mt-0.5" />
-                  <span className="text-[9px] text-slate-400 block mt-0.5">Opening: Rs {Number(activeShift.openingBalances?.cash ?? 0).toLocaleString()}</span>
+                  <span className="text-[10px] text-slate-400 block font-semibold">Physical Cash Till</span>
+                  <CurrencyText amount={physicalCashBalance} size="md" className="font-semibold text-slate-900 mt-0.5" />
+                  <span className="text-[9px] text-slate-500 block mt-0.5">
+                    Shift Opening: Rs {Number(activeShift.openingCash || 0).toLocaleString()}
+                  </span>
                 </div>
 
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                  <span className="text-[10px] text-slate-400 block font-semibold">JazzCash Float</span>
-                  <CurrencyText amount={Number(activeShift.expectedBalances?.jazzCash ?? 0)} size="md" className="font-semibold text-slate-900 mt-0.5" />
-                  <span className="text-[9px] text-slate-400 block mt-0.5">Opening: Rs {Number(activeShift.openingBalances?.jazzCash ?? 0).toLocaleString()}</span>
-                </div>
-
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                  <span className="text-[10px] text-slate-400 block font-semibold">Easypaisa Float</span>
-                  <CurrencyText amount={Number(activeShift.expectedBalances?.easyPaisa ?? 0)} size="md" className="font-semibold text-slate-900 mt-0.5" />
-                  <span className="text-[9px] text-slate-400 block mt-0.5">Opening: Rs {Number(activeShift.openingBalances?.easyPaisa ?? 0).toLocaleString()}</span>
-                </div>
-
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                  <span className="text-[10px] text-slate-400 block font-semibold">Load Pool</span>
-                  <CurrencyText amount={Number(activeShift.expectedBalances?.loadWallet ?? 0)} size="md" className="font-semibold text-slate-900 mt-0.5" />
-                  <span className="text-[9px] text-slate-400 block mt-0.5">Opening: Rs {Number(activeShift.openingBalances?.loadWallet ?? 0).toLocaleString()}</span>
-                </div>
+                {activeShift.openingSnapshots.length > 0 ? (
+                  activeShift.openingSnapshots.map((sn) => {
+                    const liveAcc = assignedAccounts.find((a) => a.id === sn.accountId);
+                    const liveBalance = liveAcc ? Number(liveAcc.currentBalance || 0) : Number(sn.systemExpectedBalance || 0);
+                    return (
+                      <div key={sn.accountId} className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                        <span className="text-[10px] text-slate-400 block font-semibold truncate">
+                          {sn.accountName}
+                        </span>
+                        <CurrencyText amount={liveBalance} size="md" className="font-semibold text-slate-900 mt-0.5" />
+                        <span className="text-[9px] text-slate-500 block mt-0.5">
+                          Opening: Rs {Number(sn.declaredOpeningBalance || 0).toLocaleString()}
+                          {Number(sn.variance || 0) !== 0
+                            ? ` (var ${Number(sn.variance) > 0 ? '+' : ''}Rs ${Number(sn.variance).toLocaleString()})`
+                            : ''}
+                        </span>
+                      </div>
+                    );
+                  })
+                ) : (
+                  digitalAccounts.map((acc) => (
+                    <div key={acc.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                      <span className="text-[10px] text-slate-400 block font-semibold truncate">
+                        {acc.name}
+                      </span>
+                      <CurrencyText
+                        amount={Number(acc.currentBalance || 0)}
+                        size="md"
+                        className="font-semibold text-slate-900 mt-0.5"
+                      />
+                      <span className="text-[9px] text-slate-400 block mt-0.5">Live ledger balance</span>
+                    </div>
+                  ))
+                )}
               </div>
             </div>
 
-            {/* Actions Grid */}
             <div className="pt-2 border-t border-slate-100 grid grid-cols-2 gap-2">
               <button
                 type="button"
@@ -454,60 +538,56 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
         </div>
       )}
 
-      {/* CONFIRM START SHIFT MODAL */}
       {showStartConfirmModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-white rounded-xl p-5 shadow-md border border-slate-200 space-y-4">
             <div>
-              <h3 className="text-base font-semibold text-slate-900">
-                Confirm Start Shift
-              </h3>
+              <h3 className="text-base font-semibold text-slate-900">Confirm Start Shift</h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Verify your opening balance baseline before starting counter operations:
+                Verify your opening balance snapshots before opening the register:
               </p>
             </div>
 
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 text-xs text-slate-700">
-              <div className="flex justify-between">
-                <span>Branch & Counter:</span>
-                <strong className="text-slate-900">{branchName} · {selectedCounter?.name}</strong>
+              <div className="flex justify-between gap-2">
+                <span>Branch &amp; Counter:</span>
+                <strong className="text-slate-900 text-right">
+                  {branchName} · {selectedCounter?.name}
+                </strong>
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
                 <span>Opening Cash:</span>
-                <strong className="text-slate-900">Rs {Number(openingCashInput || 0).toLocaleString()}</strong>
+                <strong className="text-slate-900 font-mono">
+                  Rs {Number(openingCashInput || 0).toLocaleString()}
+                </strong>
               </div>
-              <div className="flex justify-between">
-                <span>Opening JazzCash:</span>
-                <strong className="text-slate-900">Rs {Number(openingJazzCashInput || 0).toLocaleString()}</strong>
-              </div>
-              <div className="flex justify-between">
-                <span>Opening Easypaisa:</span>
-                <strong className="text-slate-900">Rs {Number(openingEasyPaisaInput || 0).toLocaleString()}</strong>
-              </div>
-              <div className="flex justify-between">
-                <span>Opening Load:</span>
-                <strong className="text-slate-900">Rs {Number(openingLoadWalletInput || 0).toLocaleString()}</strong>
-              </div>
+              {parsedOpeningBalances.map(({ account, declared, expected, variance }) => (
+                <div key={account.id} className="flex justify-between gap-2">
+                  <span className="truncate">{account.name}:</span>
+                  <strong className="text-slate-900 font-mono shrink-0">
+                    Rs {declared.toLocaleString()}
+                    {variance !== 0 ? ` (sys ${expected.toLocaleString()})` : ''}
+                  </strong>
+                </div>
+              ))}
             </div>
-
-            <p className="text-[11px] text-slate-500 italic">
-              "Start this shift with the entered opening balances?"
-            </p>
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
               <button
                 type="button"
+                disabled={submitting}
                 onClick={() => setShowStartConfirmModal(false)}
-                className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 font-semibold text-xs hover:bg-slate-50 cursor-pointer"
+                className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 font-semibold text-xs hover:bg-slate-50 cursor-pointer disabled:opacity-50"
               >
                 Review
               </button>
               <button
                 type="button"
+                disabled={submitting}
                 onClick={handleConfirmStartShift}
-                className="px-4 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold text-xs shadow-xs cursor-pointer"
+                className="px-4 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold text-xs shadow-xs cursor-pointer disabled:opacity-50"
               >
-                Confirm & Open
+                {submitting ? 'Opening...' : 'Confirm & Open'}
               </button>
             </div>
           </div>

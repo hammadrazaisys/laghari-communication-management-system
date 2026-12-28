@@ -64,4 +64,13 @@ export const reportController = {
       next(err);
     }
   },
+
+  async getAuditLogs(req: Request, res: Response, next: NextFunction) {
+    try {
+      const data = await reportService.getAuditLogs(req.auth!, req.query as any);
+      res.json({ success: true, ...data });
+    } catch (err) {
+      next(err);
+    }
+  },
 };

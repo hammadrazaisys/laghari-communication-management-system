@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
@@ -61,17 +62,20 @@ export const authService = {
     }
 
     const expiresAt = new Date(Date.now() + 12 * 60 * 60 * 1000);
-    const session = await prisma.session.create({
-      data: { userId: user.id, tokenHash: 'pending', expiresAt },
-    });
+    const sessionId = crypto.randomUUID();
+    const jti = crypto.randomUUID();
 
-    const token = jwt.sign({ sub: user.id, sid: session.id, role: user.role }, env.JWT_SECRET, {
+    const token = jwt.sign({ sub: user.id, sid: sessionId, jti, role: user.role }, env.JWT_SECRET, {
       expiresIn: env.JWT_EXPIRES_IN as any,
     });
 
-    await prisma.session.update({
-      where: { id: session.id },
-      data: { tokenHash: hashToken(token) },
+    const session = await prisma.session.create({
+      data: {
+        id: sessionId,
+        userId: user.id,
+        tokenHash: hashToken(token),
+        expiresAt,
+      },
     });
 
     await recordAuditLog({

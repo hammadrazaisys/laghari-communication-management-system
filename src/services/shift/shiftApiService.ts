@@ -83,8 +83,13 @@ export interface ShiftClosingSnapshotRecord {
   moneyServiceIn: number;
   moneyServiceOut: number;
   easyLoadIn: number;
+  managementCashIn: number;
+  supplierRefundsIn: number;
   cashExpensesOut: number;
   handoversOut: number;
+  cashTransfersOut: number;
+  cashPurchasesOut: number;
+  supplierPaymentsOut: number;
   expectedCash: number;
   actualCash: number;
   variance: number;

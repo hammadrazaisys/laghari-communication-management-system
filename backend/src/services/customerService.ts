@@ -27,9 +27,12 @@ export const customerService = {
     });
   },
 
-  async getCustomerById(id: string) {
+  async getCustomerById(auth: AuthContext, id: string) {
     const customer = await prisma.customer.findUnique({ where: { id } });
     if (!customer) throw new AppError(404, 'Customer not found.', 'NOT_FOUND');
+    if (customer.branchId) {
+      resolveOperationalBranch(auth, customer.branchId, false);
+    }
     return customer;
   },
 
@@ -48,6 +51,15 @@ export const customerService = {
     }
   ) {
     const targetBranch = data.branchId ? resolveOperationalBranch(auth, data.branchId, true) : undefined;
+    const openingBal = roundMoney(Number(data.openingBalance || 0));
+    if (openingBal !== 0 && !targetBranch) {
+      throw new AppError(
+        400,
+        'Concrete branch is required when setting a customer opening balance.',
+        'BRANCH_REQUIRED'
+      );
+    }
+
     const code = (data.customerCode || `CUST-${Date.now().toString().slice(-6)}`).trim().toUpperCase();
 
     const dup = await prisma.customer.findUnique({ where: { customerCode: code } });
@@ -62,15 +74,15 @@ export const customerService = {
           email: data.email?.trim().toLowerCase(),
           address: data.address?.trim(),
           customerType: data.customerType,
-          openingBalance: roundMoney(data.openingBalance),
+          openingBalance: openingBal,
           notes: data.notes?.trim(),
           branchId: targetBranch ?? null,
           createdById: auth.userId,
         },
       });
 
-      if (data.openingBalance !== 0 && targetBranch) {
-        const amt = roundMoney(Math.abs(data.openingBalance));
+      if (openingBal !== 0 && targetBranch) {
+        const amt = roundMoney(Math.abs(openingBal));
         await tx.customerLedgerEntry.create({
           data: {
             customerId: customer.id,
@@ -78,8 +90,8 @@ export const customerService = {
             entryType: 'OPENING_RECEIVABLE',
             referenceNo: code,
             description: 'Opening Customer Balance',
-            debit: data.openingBalance > 0 ? amt : 0,
-            credit: data.openingBalance < 0 ? amt : 0,
+            debit: openingBal > 0 ? amt : 0,
+            credit: openingBal < 0 ? amt : 0,
             actorUserId: auth.userId,
           },
         });
@@ -92,7 +104,7 @@ export const customerService = {
           action: 'CUSTOMER_CREATED',
           entityType: 'CUSTOMER',
           entityId: customer.id,
-          details: { customerCode: customer.customerCode, name: customer.name },
+          details: { customerCode: customer.customerCode, name: customer.name, openingBalance: openingBal },
         },
       });
 
@@ -103,6 +115,12 @@ export const customerService = {
   async updateCustomer(auth: AuthContext, id: string, data: any) {
     const existing = await prisma.customer.findUnique({ where: { id } });
     if (!existing) throw new AppError(404, 'Customer not found.', 'NOT_FOUND');
+
+    if (existing.branchId) {
+      resolveOperationalBranch(auth, existing.branchId, true);
+    } else if (auth.role !== 'SUPER_ADMIN') {
+      throw new AppError(403, 'Only Super Admin can update global customers.', 'FORBIDDEN');
+    }
 
     const updated = await prisma.customer.update({ where: { id }, data });
     await recordAuditLog({
@@ -118,6 +136,12 @@ export const customerService = {
 
   async getCustomerLedger(auth: AuthContext, customerId: string, requestedBranch?: string) {
     const scopeBranch = resolveOperationalBranch(auth, requestedBranch, false);
+    const customer = await prisma.customer.findUnique({ where: { id: customerId } });
+    if (!customer) throw new AppError(404, 'Customer not found.', 'NOT_FOUND');
+    if (customer.branchId && auth.role !== 'SUPER_ADMIN' && customer.branchId !== auth.assignedBranchId) {
+      throw new AppError(403, 'Cross-branch access is forbidden.', 'CROSS_BRANCH_FORBIDDEN');
+    }
+
     const entries = await prisma.customerLedgerEntry.findMany({
       where: {
         customerId,

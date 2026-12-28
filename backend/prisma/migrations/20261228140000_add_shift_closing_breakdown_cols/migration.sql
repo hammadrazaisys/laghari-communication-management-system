@@ -1,0 +1,7 @@
+-- AlterTable (Non-destructive additive columns for BUG-SHF-04)
+ALTER TABLE "ShiftClosingSnapshot"
+  ADD COLUMN "managementCashIn" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  ADD COLUMN "supplierRefundsIn" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  ADD COLUMN "cashTransfersOut" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  ADD COLUMN "cashPurchasesOut" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  ADD COLUMN "supplierPaymentsOut" DOUBLE PRECISION NOT NULL DEFAULT 0;

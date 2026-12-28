@@ -27,7 +27,13 @@ export const salesApiService = {
     apiRequest<{ success: boolean; shift: any }>(
       `/sales/shifts/active${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`
     ),
-  startShift: (data: { branchId: string; counterId?: string; counterName: string; openingCash: number }) =>
+  startShift: (data: {
+    branchId: string;
+    counterId?: string;
+    counterName: string;
+    openingCash: number;
+    openingBalances?: Array<{ accountId: string; declaredOpeningBalance: number }>;
+  }) =>
     apiRequest<{ success: boolean; shift: any }>('/sales/shifts/start', { method: 'POST', body: data }),
 
   // Sales & Returns
@@ -44,7 +50,7 @@ export const salesApiService = {
       `/sales/returns${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`
     ),
   postSaleReturn: (data: any) =>
-    apiRequest<{ success: boolean; saleReturn: any }>('/sales/returns', { method: 'POST', body: data }),
+    apiRequest<{ success: boolean; return: any }>('/sales/returns', { method: 'POST', body: data }),
   listVoidRequests: (params?: { branchId?: string; status?: string }) => {
     const qs = new URLSearchParams();
     if (params?.branchId) qs.set('branchId', params.branchId);

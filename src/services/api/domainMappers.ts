@@ -39,11 +39,23 @@ function num(v: unknown, fallback = 0): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
-export function mapApiPaymentAccount(a: RawApiRecord, branchNameOverride?: string): PaymentAccount {
+export function mapApiPaymentAccount(
+  a: RawApiRecord,
+  branchNameOverride?: string
+): PaymentAccount & { branchCode?: string; masterAccountId?: string } {
   const accountNumber = str(a.accountNumber);
   const createdAt = str(a.createdAt, new Date().toISOString());
   const branchObj = a.branch as RawApiRecord | undefined;
   const branchId = str(a.branchId);
+  const branchCode = str(branchObj?.code, str(a.branchCode));
+  const rawBranchName = str(branchObj?.name, str(a.branchName));
+  const formattedBranch =
+    branchNameOverride ||
+    (rawBranchName
+      ? branchCode && !rawBranchName.includes(`(${branchCode})`)
+        ? `${rawBranchName} (${branchCode})`
+        : rawBranchName
+      : branchId);
   const assignedRaw = Array.isArray(a.assignedUserIds) ? a.assignedUserIds : [];
 
   return {
@@ -54,7 +66,9 @@ export function mapApiPaymentAccount(a: RawApiRecord, branchNameOverride?: strin
     accountNumber,
     maskedNumber: str(a.maskedNumber, maskAccountNumber(accountNumber)),
     branchId,
-    branchName: branchNameOverride || str(branchObj?.name, str(a.branchName, branchId)),
+    branchName: formattedBranch,
+    branchCode: branchCode || undefined,
+    masterAccountId: a.masterAccountId ? str(a.masterAccountId) : undefined,
     openingBalance: num(a.openingBalance),
     openingDate: createdAt ? createdAt.split('T')[0] : '',
     currentBalance: num(a.currentBalance),
@@ -72,15 +86,40 @@ export function mapApiPaymentAccount(a: RawApiRecord, branchNameOverride?: strin
   };
 }
 
-export function mapApiTransfer(t: RawApiRecord, branchNameOverride?: string): AccountTransferRecord {
+export function mapApiTransfer(
+  t: RawApiRecord,
+  branchNameOverride?: string
+): Omit<AccountTransferRecord, 'status'> & {
+  status: 'COMPLETED' | 'CANCELLED' | 'REVERSED';
+  branchCode?: string;
+  reversedByName?: string | null;
+  reversalReason?: string | null;
+  reversedAt?: string | null;
+} {
   const fromObj = t.fromAccount as RawApiRecord | undefined;
   const toObj = t.toAccount as RawApiRecord | undefined;
   const branchObj = t.branch as RawApiRecord | undefined;
   const userObj = t.createdBy as RawApiRecord | undefined;
   const branchId = str(t.branchId);
+  const branchCode = str(branchObj?.code, str(t.branchCode));
+  const rawBranchName = str(branchObj?.name, str(t.branchName));
+  const formattedBranch =
+    branchNameOverride ||
+    (rawBranchName
+      ? branchCode && !rawBranchName.includes(`(${branchCode})`)
+        ? `${rawBranchName} (${branchCode})`
+        : rawBranchName
+      : branchId);
   const fromId = str(t.fromAccountId);
   const toId = str(t.toAccountId);
   const ts = str(t.createdAt, new Date().toISOString());
+  const rawStatus = str(t.status, 'COMPLETED').toUpperCase();
+  const mappedStatus =
+    rawStatus === 'REVERSED'
+      ? ('REVERSED' as any)
+      : rawStatus === 'CANCELLED'
+        ? 'CANCELLED'
+        : 'COMPLETED';
 
   return {
     id: str(t.id),
@@ -91,12 +130,16 @@ export function mapApiTransfer(t: RawApiRecord, branchNameOverride?: string): Ac
     toAccountName: str(toObj?.name, str(t.toAccountName, toId)),
     amount: num(t.amount),
     timestamp: ts,
-    userId: str(t.createdById, str(t.userId)),
-    userName: str(userObj?.fullName, str(t.userName, 'Authorized Admin')),
+    userId: str(t.actorUserId, str(t.createdById, str(t.userId))),
+    userName: str(t.actorUserName, str(userObj?.fullName, str(t.userName, 'Authorized Admin'))),
     branchId,
-    branchName: branchNameOverride || str(branchObj?.name, str(t.branchName, branchId)),
-    status: str(t.status, 'COMPLETED') === 'CANCELLED' ? 'CANCELLED' : 'COMPLETED',
+    branchName: formattedBranch,
+    branchCode: branchCode || undefined,
+    status: mappedStatus,
     notes: t.notes ? str(t.notes) : undefined,
+    reversedByName: t.reversedByName ? str(t.reversedByName) : null,
+    reversalReason: t.reversalReason ? str(t.reversalReason) : null,
+    reversedAt: t.reversedAt ? str(t.reversedAt) : null,
   };
 }
 
@@ -253,32 +296,91 @@ export function mapApiPurchaseReturn(r: RawApiRecord): PurchaseReturn {
 
 export function mapApiSalesInvoice(s: RawApiRecord): SalesInvoice {
   const branchObj = s.branch as RawApiRecord | undefined;
+  const shiftObj = s.shift as RawApiRecord | undefined;
   const custObj = s.customer as RawApiRecord | undefined;
   const soldBy = s.soldBy as RawApiRecord | undefined;
+  const voidInfo = s.voidInfo as RawApiRecord | undefined;
   const rawLines = Array.isArray(s.lines) ? (s.lines as RawApiRecord[]) : [];
-  const rawPayments = Array.isArray(s.payments) ? (s.payments as RawApiRecord[]) : [];
+  const rawPayments = Array.isArray(s.allPayments)
+    ? (s.allPayments as RawApiRecord[])
+    : Array.isArray(s.payments)
+      ? (s.payments as RawApiRecord[])
+      : [];
+  const rawReturns = Array.isArray(s.returns) ? (s.returns as RawApiRecord[]) : [];
+
+  const docStatus = str(s.status, 'POSTED').toUpperCase();
+  const isReversed = docStatus === 'REVERSED';
+  const payStatus = str(s.paymentStatus, 'PAID').toUpperCase();
+  const mappedStatus: SalesInvoiceStatus = isReversed
+    ? 'REVERSED'
+    : (payStatus as SalesInvoiceStatus);
+
   const grandTotal = num(s.grandTotal);
   const amountPaid = num(s.paidAmount ?? s.amountPaid);
-  const outstanding = num(s.outstandingAmt ?? s.outstanding, Math.max(0, grandTotal - amountPaid));
+  const outstanding = isReversed
+    ? 0
+    : num(s.outstandingAmount ?? s.outstandingAmt ?? s.outstanding, Math.max(0, grandTotal - amountPaid));
   const taxTotal = num(s.taxAmount ?? s.taxTotal);
-  const totalCOGS = num(s.totalCogs ?? s.totalCOGS);
-  const salesRevenue = Math.max(0, grandTotal - taxTotal);
+  const rawNetSales = s.netSales !== undefined ? num(s.netSales) : Math.max(0, grandTotal - taxTotal);
+  const rawTotalCOGS = num(s.totalCogs ?? s.totalCOGS);
+  const rawGrossProfit = s.grossProfit !== undefined ? num(s.grossProfit) : rawNetSales - rawTotalCOGS;
+  const salesRevenue = isReversed ? 0 : rawNetSales;
+  const totalCOGS = isReversed ? 0 : rawTotalCOGS;
+  const grossRetailProfit = isReversed ? 0 : rawGrossProfit;
+
   const createdAt = str(s.createdAt, new Date().toISOString());
   const invoiceNo = str(s.invoiceNo, str(s.id));
   const branchId = str(s.branchId);
+  const branchCode = str(branchObj?.code);
+  const rawBranchName = str(branchObj?.name);
+  const formattedBranchName = rawBranchName
+    ? branchCode && !rawBranchName.includes(`(${branchCode})`)
+      ? `${rawBranchName} (${branchCode})`
+      : rawBranchName
+    : branchId;
+  const shiftLabel = shiftObj?.shiftNo
+    ? str(shiftObj.shiftNo)
+    : s.shiftId
+      ? str(s.shiftId)
+      : '—';
+
+  const returnedQtyByProduct = new Map<string, number>();
+  const returnedDevsByProduct = new Map<string, string[]>();
+  for (const ret of rawReturns) {
+    const retLines = Array.isArray(ret.lines) ? (ret.lines as RawApiRecord[]) : [];
+    for (const rl of retLines) {
+      const pid = str(rl.productId);
+      returnedQtyByProduct.set(pid, (returnedQtyByProduct.get(pid) || 0) + num(rl.quantity));
+      if (Array.isArray(rl.deviceIds)) {
+        const list = returnedDevsByProduct.get(pid) || [];
+        list.push(...rl.deviceIds.map((d) => str(d)));
+        returnedDevsByProduct.set(pid, list);
+      }
+    }
+  }
+
+  let totalSoldQty = 0;
+  let totalReturnedQty = 0;
 
   const lines: SalesInvoiceLine[] = rawLines.map((l) => {
     const prod = l.product as RawApiRecord | undefined;
+    const pid = str(l.productId);
     const qty = num(l.quantity);
     const unitPrice = num(l.unitPrice);
     const lineGross = qty * unitPrice;
     const discAmt = num(l.discountAmt);
     const lineTotal = num(l.lineTotal);
     const lineCogs = num(l.cogsTotal);
+    const retQty = Math.min(qty, returnedQtyByProduct.get(pid) || 0);
+    totalSoldQty += qty;
+    totalReturnedQty += retQty;
+    const devIds = Array.isArray(l.deviceIds) ? l.deviceIds.map((d) => str(d)) : [];
+    const imeis = Array.isArray(l.imeis) ? l.imeis.map((i) => str(i)) : [];
+    const retDevIds = (returnedDevsByProduct.get(pid) || []).filter((d) => devIds.includes(d));
     return {
       id: str(l.id),
       invoiceId: str(s.id),
-      productId: str(l.productId),
+      productId: pid,
       productName: str(prod?.name, 'Product'),
       sku: str(prod?.sku),
       quantity: qty,
@@ -301,35 +403,51 @@ export function mapApiSalesInvoice(s: RawApiRecord): SalesInvoice {
       lineTotal,
       unitCostSnapshot: qty > 0 ? lineCogs / qty : 0,
       lineCOGS: lineCogs,
-      returnedQuantity: 0,
+      returnedQuantity: retQty,
+      selectedDeviceIds: devIds.length > 0 ? devIds : undefined,
+      imeis: imeis.length > 0 ? imeis : undefined,
+      returnedDeviceIds: retDevIds.length > 0 ? retDevIds : undefined,
     };
   });
+
+  const returnStatus =
+    totalReturnedQty <= 0
+      ? 'NOT_RETURNED'
+      : totalReturnedQty >= totalSoldQty
+        ? 'FULLY_RETURNED'
+        : 'PARTIALLY_RETURNED';
 
   const payments: SalesPayment[] = rawPayments.map((p) => {
     const acc = p.paymentAccount as RawApiRecord | undefined;
     const applied = num(p.appliedAmount ?? p.amount);
     const pTs = str(p.createdAt, createdAt);
+    const isLater =
+      str(p.paymentSource).toUpperCase() === 'LATER_COLLECTION' ||
+      str(p.sourceType).toUpperCase() === 'LATER_CUSTOMER_PAYMENT';
     return {
       id: str(p.id),
-      paymentId: str(p.id),
+      paymentId: str(p.receiptNo, str(p.id)),
+      receiptNo: p.receiptNo ? str(p.receiptNo) : undefined,
       invoiceId: str(s.id),
       invoiceNo,
       customerId: s.customerId ? str(s.customerId) : undefined,
       customerName: str(s.customerName, str(custObj?.name, 'Walk-in Customer')),
       branchId,
-      shiftId: s.shiftId ? str(s.shiftId) : undefined,
+      shiftId: shiftLabel,
       paymentAccountId: str(p.paymentAccountId),
-      paymentAccountName: str(acc?.name, str(p.paymentAccountId)),
+      paymentAccountName: str(acc?.name, str(p.paymentAccountName, str(p.paymentAccountId))),
       paymentMethod: str(p.paymentMethod, 'CASH') as SalesPaymentMethod,
       appliedAmount: applied,
       amount: applied,
-      tenderedAmount: p.tenderedAmount !== undefined ? num(p.tenderedAmount) : undefined,
-      changeAmount: p.changeAmount !== undefined ? num(p.changeAmount) : undefined,
-      actorUserId: str(s.soldById),
-      actorUserName: str(soldBy?.fullName, 'Sales Staff'),
-      sourceType: 'POS_SALE_PAYMENT',
-      paymentSource: 'INITIAL_CHECKOUT',
-      remainingOutstandingAfter: outstanding,
+      tenderedAmount: p.tenderedAmount !== undefined && p.tenderedAmount !== null ? num(p.tenderedAmount) : undefined,
+      changeAmount: p.changeAmount !== undefined && p.changeAmount !== null ? num(p.changeAmount) : undefined,
+      reference: p.reference ? str(p.reference) : undefined,
+      actorUserId: str(p.actorUserId, str(s.soldById)),
+      actorUserName: str(p.actorUserName, str(soldBy?.fullName, 'Authorized Staff')),
+      sourceType: isLater ? 'LATER_CUSTOMER_PAYMENT' : 'POS_SALE_PAYMENT',
+      paymentSource: isLater ? 'LATER_COLLECTION' : 'INITIAL_CHECKOUT',
+      remainingOutstandingAfter:
+        p.remainingOutstandingAfter !== undefined ? num(p.remainingOutstandingAfter) : outstanding,
       timestamp: pTs,
       collectedAt: pTs,
     };
@@ -339,27 +457,30 @@ export function mapApiSalesInvoice(s: RawApiRecord): SalesInvoice {
     id: str(s.id),
     invoiceNo,
     branchId,
-    branchName: str(branchObj?.name, branchId),
-    shiftId: str(s.shiftId),
+    branchName: formattedBranchName,
+    shiftId: shiftLabel,
     customerId: s.customerId ? str(s.customerId) : undefined,
     customerName: str(s.customerName, str(custObj?.name, 'Walk-in Customer')),
     customerMobile: custObj?.mobile ? str(custObj.mobile) : undefined,
-    status: (str(s.paymentStatus ?? s.status, 'PAID') as SalesInvoiceStatus),
-    returnStatus: 'NOT_RETURNED',
-    subtotal: num(s.subtotal, grandTotal),
+    status: mappedStatus,
+    returnStatus,
+    subtotal: num(s.grossSales ?? s.subtotal, grandTotal),
     discountTotal: num(s.discountAmount),
     taxTotal,
     grandTotal,
     salesRevenue,
-    taxLiability: taxTotal,
+    taxLiability: isReversed ? 0 : taxTotal,
     totalCOGS,
-    grossRetailProfit: num(s.grossProfit, salesRevenue - totalCOGS),
+    grossRetailProfit,
     amountPaid,
     outstanding,
     lines,
     payments,
+    reversalReason: voidInfo?.reason ? str(voidInfo.reason) : undefined,
+    reversedBy: voidInfo?.reviewedByName ? str(voidInfo.reviewedByName) : undefined,
+    reversedAt: voidInfo?.reviewedAt ? str(voidInfo.reviewedAt) : undefined,
     createdBy: str(s.soldById),
-    createdByName: str(soldBy?.fullName, 'Sales Staff'),
+    createdByName: str(soldBy?.fullName, 'Authorized Staff'),
     createdAt,
   };
 }
@@ -367,7 +488,7 @@ export function mapApiSalesInvoice(s: RawApiRecord): SalesInvoice {
 export function mapApiSalesReturn(r: RawApiRecord): SalesReturn {
   const sale = r.sale as RawApiRecord | undefined;
   const rawLines = Array.isArray(r.lines) ? (r.lines as RawApiRecord[]) : [];
-  const totalVal = num(r.totalReturnValue);
+  const totalVal = num(r.totalReturnVal ?? r.totalReturnValue);
   const refundAmt = num(r.refundAmount);
   const createdAt = str(r.createdAt, new Date().toISOString());
 
@@ -385,6 +506,7 @@ export function mapApiSalesReturn(r: RawApiRecord): SalesReturn {
       const unitPrice = num(l.unitPrice);
       const lineTotal = num(l.lineTotal);
       const cogsRev = num(l.cogsTotal);
+      const condRaw = str(l.condition, 'RESALABLE').toUpperCase();
       return {
         productId: str(l.productId),
         productName: str(prod?.name, 'Product'),
@@ -393,7 +515,7 @@ export function mapApiSalesReturn(r: RawApiRecord): SalesReturn {
         lineReturnValue: lineTotal,
         refundAmount: lineTotal,
         returnStockCondition:
-          str(l.condition, 'RETURN_TO_STOCK') === 'DAMAGED_RETURN'
+          condRaw === 'DAMAGED' || condRaw === 'DAMAGED_RETURN'
             ? 'DAMAGED_RETURN'
             : 'RETURN_TO_STOCK',
         unitCostSnapshot: qty > 0 ? cogsRev / qty : 0,
@@ -403,19 +525,20 @@ export function mapApiSalesReturn(r: RawApiRecord): SalesReturn {
     }),
     totalReturnValue: totalVal,
     outstandingBefore: num(r.outstandingBefore),
-    outstandingReduction: num(r.outstandingReduction),
+    outstandingReduction: num(r.outstandingReduction, Math.max(0, totalVal - refundAmt)),
     refundDue: num(r.refundDue, refundAmt),
     outstandingAfter: num(r.outstandingAfter),
     totalRefundAmount: refundAmt,
-    totalCOGSReversal: num(r.totalCogsReversal),
+    totalCOGSReversal: num(r.totalCogsRev ?? r.totalCogsReversal),
     totalTaxReversal: num(r.totalTaxReversal),
     totalNetSalesReduction: num(r.totalNetSalesReduction, totalVal),
+    isFullVoid: Boolean(r.isFullVoid),
     refundMethod: str(r.refundMethod, 'CASH') as SalesRefundMethod,
     refundAccountId: str(r.refundAccountId),
     refundAccountName: str(r.refundAccountName),
     reason: str(r.reason),
-    userId: str(r.createdById, 'System'),
-    userName: str(r.createdById, 'System'),
+    userId: str(r.actorUserId ?? r.createdById, 'System'),
+    userName: str(r.actorUserName, str(r.actorUserId ?? r.createdById, 'Authorized User')),
     createdAt,
   };
 }

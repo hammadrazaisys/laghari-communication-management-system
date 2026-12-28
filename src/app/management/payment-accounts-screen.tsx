@@ -1,8 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
-import {
-  paymentAccountMockService,
+import type {
   PaymentAccount,
   PaymentAccountFormData,
   PaymentAccountType,
@@ -162,10 +161,19 @@ export const PaymentAccountsScreen: React.FC = () => {
   const branchNameMap = useMemo(() => {
     const map: Record<string, string> = {};
     branches.forEach((b) => {
-      map[b.id] = b.name;
+      map[b.id] = b.code ? `${b.name} (${b.code})` : b.name;
     });
     return map;
   }, [branches]);
+
+  const formatAccountBranch = useCallback(
+    (acc: PaymentAccount) => {
+      if (branchNameMap[acc.branchId]) return branchNameMap[acc.branchId];
+      if (acc.branchName && acc.branchName !== acc.branchId) return acc.branchName;
+      return 'Branch';
+    },
+    [branchNameMap]
+  );
 
   const filteredAccounts = useMemo(() => {
     return accounts.filter((a) => {
@@ -707,7 +715,7 @@ export const PaymentAccountsScreen: React.FC = () => {
                   <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
                     <div className="text-slate-500">
                       <span className="text-[10.5px] font-medium text-slate-600 block">
-                        {formatAccountTypeLabel(acc.type)} · {acc.branchName}
+                        {formatAccountTypeLabel(acc.type)} · {formatAccountBranch(acc)}
                       </span>
                       <span className="text-[10.5px] text-slate-400 tabular-nums">
                         Opening: Rs {acc.openingBalance.toLocaleString()}
@@ -807,7 +815,7 @@ export const PaymentAccountsScreen: React.FC = () => {
             <div className="pt-2 border-t border-slate-100 space-y-2.5 text-xs">
               <div className="flex items-center justify-between text-[11px] text-slate-500">
                 <span>
-                  {formatAccountTypeLabel(selectedAccount.type)} · {selectedAccount.branchName}
+                  {formatAccountTypeLabel(selectedAccount.type)} · {formatAccountBranch(selectedAccount)}
                 </span>
                 <span>
                   Opening Date: {selectedAccount.openingDate || selectedAccount.createdAt.slice(0, 10)}
@@ -940,7 +948,7 @@ export const PaymentAccountsScreen: React.FC = () => {
                 </div>
                 <div className="flex justify-between py-1 border-b border-slate-100">
                   <span className="text-slate-400">Branch:</span>
-                  <span className="font-semibold text-slate-800">{selectedAccount.branchName}</span>
+                  <span className="font-semibold text-slate-800">{formatAccountBranch(selectedAccount)}</span>
                 </div>
                 <div className="flex justify-between py-1 border-b border-slate-100">
                   <span className="text-slate-400">Provider:</span>

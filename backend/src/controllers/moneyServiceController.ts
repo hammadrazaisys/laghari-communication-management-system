@@ -32,7 +32,7 @@ export const moneyServiceController = {
 
   async getFeeRule(req: Request, res: Response, next: NextFunction) {
     try {
-      const feeRule = await moneyServiceEngine.getFeeRuleById(String(req.params.id));
+      const feeRule = await moneyServiceEngine.getFeeRuleById(req.auth!, String(req.params.id));
       res.json({ success: true, feeRule });
     } catch (err) {
       next(err);

@@ -260,7 +260,7 @@ export const FinancialFamilyViews: React.FC<FinancialFamilyViewsProps> = ({
 
                 {[
                   { label: 'Gross Retail Sales', val: incomeStatement.grossRetailSales },
-                  { label: 'Less: Discounts & Returns / Reversals', val: -(incomeStatement.discounts + incomeStatement.totalReturnsAndReversalsNet), cls: 'text-rose-700' },
+                  { label: 'Less: Discounts & Returns / Reversals', val: -(Number(incomeStatement.discounts ?? 0) + Number(incomeStatement.totalReturnsAndReversalsNet ?? (incomeStatement as any).salesReturns ?? 0)), cls: 'text-rose-700' },
                   { label: 'Net Retail Sales', val: incomeStatement.netRetailSales, bold: true },
                   { label: 'Less: Retail COGS (FIFO / Exact IMEI)', val: -incomeStatement.retailCOGS, cls: 'text-rose-700' },
                   { label: 'Retail Gross Profit', val: incomeStatement.retailGrossProfit, bold: true, cls: 'text-emerald-700' },
@@ -322,9 +322,9 @@ export const FinancialFamilyViews: React.FC<FinancialFamilyViewsProps> = ({
                             <CurrencyText amount={bc.operatingProfit} size="sm" className="text-emerald-700" />
                           </div>
                           <div className="flex justify-between text-[10.5px] text-slate-500 tabular-nums">
-                            <span>Net Sales: Rs {bc.netSales.toLocaleString()}</span>
-                            <span>Exp: Rs {bc.expenses.toLocaleString()}</span>
-                            <span>Var: Rs {bc.cashVariance.toLocaleString()}</span>
+                            <span>Net Sales: Rs {Number(bc.netSales ?? 0).toLocaleString()}</span>
+                            <span>Exp: Rs {Number(bc.expenses ?? (bc as any).operatingExpenses ?? 0).toLocaleString()}</span>
+                            <span>Var: Rs {Number(bc.cashVariance ?? 0).toLocaleString()}</span>
                           </div>
                         </div>
                       ))}

@@ -22,9 +22,19 @@ export const expenseService = {
     if (auth.role === 'SALES') {
       throw new AppError(403, 'Sales users cannot configure expense categories.', 'FORBIDDEN');
     }
-    const branchId = data.branchId ? resolveOperationalBranch(auth, data.branchId, true) : null;
+    const branchId =
+      auth.role !== 'SUPER_ADMIN'
+        ? resolveOperationalBranch(auth, data.branchId || auth.assignedBranchId || undefined, true)
+        : data.branchId
+          ? resolveOperationalBranch(auth, data.branchId, true)
+          : null;
     const name = data.name.trim();
-    const dup = await prisma.expenseCategory.findFirst({ where: { name, branchId } });
+    const dup = await prisma.expenseCategory.findFirst({
+      where: {
+        name: { equals: name, mode: 'insensitive' },
+        ...(branchId ? { OR: [{ branchId }, { branchId: null }] } : {}),
+      },
+    });
     if (dup) throw new AppError(409, `Expense category "${name}" already exists.`, 'DUPLICATE_CATEGORY');
 
     return prisma.expenseCategory.create({
@@ -97,6 +107,14 @@ export const expenseService = {
   ) {
     const branchId = resolveOperationalBranch(auth, data.branchId, true);
 
+    if (auth.role === 'SALES' && !auth.permissions.includes('CREATE_EXPENSE')) {
+      throw new AppError(
+        403,
+        'You do not have permission to record operating expenses.',
+        'FORBIDDEN'
+      );
+    }
+
     if (data.idempotencyKey) {
       const existing = await prisma.expense.findUnique({ where: { idempotencyKey: data.idempotencyKey } });
       if (existing) return existing;
@@ -111,6 +129,22 @@ export const expenseService = {
     const expenseNo = `EXP-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
 
     return prisma.$transaction(async (tx) => {
+      const payAccount = await tx.paymentAccount.findUnique({ where: { id: data.paymentAccountId } });
+      if (!payAccount || payAccount.status !== 'ACTIVE') {
+        throw new AppError(404, 'Payment account not found or inactive.', 'ACCOUNT_NOT_FOUND');
+      }
+      if (payAccount.branchId !== branchId) {
+        throw new AppError(403, 'Payment account belongs to another branch.', 'CROSS_BRANCH_FORBIDDEN');
+      }
+      if (auth.role === 'SALES') {
+        if (payAccount.isManagementVault || payAccount.custodyTier === 'MANAGEMENT_SAFE') {
+          throw new AppError(403, 'Sales users cannot pay expenses from a management vault account.', 'UNAUTHORIZED_ACCOUNT');
+        }
+        if (!(payAccount.assignedUserIds || []).includes(auth.userId)) {
+          throw new AppError(403, `You are not authorized to use account ${payAccount.name}.`, 'UNAUTHORIZED_ACCOUNT');
+        }
+      }
+
       let effectiveShiftId: string | null = data.shiftId ?? null;
 
       if (effectiveShiftId) {
@@ -119,8 +153,7 @@ export const expenseService = {
           throw new AppError(403, 'Invalid or closed shift.', 'INVALID_SHIFT');
         }
       } else if (data.paymentMethod === 'CASH') {
-        const payAccount = await tx.paymentAccount.findUnique({ where: { id: data.paymentAccountId } });
-        if (payAccount && payAccount.type === 'PHYSICAL_CASH' && payAccount.custodyTier === 'SALES_CUSTODY') {
+        if (payAccount.type === 'PHYSICAL_CASH' && payAccount.custodyTier === 'SALES_CUSTODY') {
           const activeShiftForTill = await tx.shift.findFirst({
             where: {
               branchId,
@@ -193,41 +226,53 @@ export const expenseService = {
       throw new AppError(403, 'Sales users cannot reverse expenses.', 'FORBIDDEN');
     }
 
-    const expense = await prisma.expense.findUnique({ where: { id: data.expenseId } });
-    if (!expense || expense.branchId !== branchId) {
-      throw new AppError(404, 'Expense not found in this branch.', 'EXPENSE_NOT_FOUND');
-    }
-    if (expense.status === 'REVERSED') {
-      throw new AppError(409, 'Expense is already reversed.', 'ALREADY_REVERSED');
-    }
+    try {
+      return await prisma.$transaction(async (tx) => {
+        const expense = await tx.expense.findUnique({ where: { id: data.expenseId } });
+        if (!expense || expense.branchId !== branchId) {
+          throw new AppError(404, 'Expense not found in this branch.', 'EXPENSE_NOT_FOUND');
+        }
 
-    return prisma.$transaction(async (tx) => {
-      const revRef = `REV-${expense.expenseNo}`;
-      await accountService.postLedgerMovementTx(tx, {
-        accountId: expense.paymentAccountId,
-        branchId,
-        entryType: 'EXPENSE_REVERSAL',
-        sourceModule: 'EXPENSE_REVERSAL',
-        sourceId: revRef,
-        referenceNo: revRef,
-        description: `Reversal of ${expense.expenseNo}: ${data.reason.trim()}`,
-        direction: 'IN',
-        amount: expense.amount,
-        actorUserId: auth.userId,
-      });
+        // Atomic status claim prevents concurrent double-reversal race (returns [201, 409])
+        const claim = await tx.expense.updateMany({
+          where: { id: expense.id, branchId, status: 'POSTED' },
+          data: { status: 'REVERSED' },
+        });
+        if (claim.count === 0) {
+          throw new AppError(409, 'Expense is already reversed.', 'ALREADY_REVERSED');
+        }
 
-      await tx.expense.update({ where: { id: expense.id }, data: { status: 'REVERSED' } });
-
-      return tx.expenseReversal.create({
-        data: {
-          expenseId: expense.id,
+        const revRef = `REV-${expense.expenseNo}`;
+        await accountService.postLedgerMovementTx(tx, {
+          accountId: expense.paymentAccountId,
           branchId,
-          requestedById: auth.userId,
-          approvedById: auth.userId,
-          reason: data.reason.trim(),
-        },
+          entryType: 'EXPENSE_REVERSAL',
+          sourceModule: 'EXPENSE_REVERSAL',
+          sourceId: revRef,
+          referenceNo: revRef,
+          description: `Reversal of ${expense.expenseNo}: ${data.reason.trim()}`,
+          direction: 'IN',
+          amount: expense.amount,
+          actorUserId: auth.userId,
+          idempotencyKey: `exp-rev:${expense.id}`,
+        });
+
+        return tx.expenseReversal.create({
+          data: {
+            expenseId: expense.id,
+            branchId,
+            requestedById: auth.userId,
+            approvedById: auth.userId,
+            reason: data.reason.trim(),
+          },
+        });
       });
-    });
+    } catch (err: any) {
+      if (err?.code === 'P2002') {
+        throw new AppError(409, 'Expense is already reversed.', 'ALREADY_REVERSED');
+      }
+      throw err;
+    }
   },
 
   async listExpenses(auth: AuthContext, branchId?: string) {

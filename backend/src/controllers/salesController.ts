@@ -14,7 +14,7 @@ export const salesController = {
 
   async getCustomer(req: Request, res: Response, next: NextFunction) {
     try {
-      const customer = await customerService.getCustomerById(String(req.params.id));
+      const customer = await customerService.getCustomerById(req.auth!, String(req.params.id));
       res.json({ success: true, customer });
     } catch (err) {
       next(err);
@@ -80,7 +80,7 @@ export const salesController = {
 
   async getSale(req: Request, res: Response, next: NextFunction) {
     try {
-      const sale = await salesService.getSaleById(String(req.params.id));
+      const sale = await salesService.getSaleById(req.auth!, String(req.params.id));
       res.json({ success: true, sale });
     } catch (err) {
       next(err);

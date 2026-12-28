@@ -1,10 +1,8 @@
 /**
- * Money Services Reporting Engine
- * Reads strictly from canonical moneyServiceMockService.
- *
- * Core Rule:
- * 1. Service principal volume is NOT business revenue!
- * 2. Fee income is the business income.
+ * @deprecated LEGACY OFFLINE TEST HELPER ONLY (BUG-MS-04).
+ * Zero live UI screens (`src/app/**`, `src/components/**`) call this module.
+ * All production/live reporting uses PostgreSQL-backed `GET /api/v1/reports/center`.
+ * Retained solely for legacy offline unit tests under `src/tests/`.
  */
 
 import { moneyServiceMockService } from '../moneyService/moneyServiceMockService';

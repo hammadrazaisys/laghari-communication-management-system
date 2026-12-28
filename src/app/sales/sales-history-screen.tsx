@@ -23,8 +23,15 @@ import { cn } from '../../utils/cn';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
 import { SalesInvoice, Customer } from '../../types/sales';
-import { getCanonicalInvoicePaymentMethod } from '../../services/sales/salesMockService';
 import type { EasyLoadTransaction } from '../../services/easyLoad/easyLoadMockService';
+
+function getInvoicePaymentLabel(inv: SalesInvoice): string {
+  if (inv.status === 'REVERSED' || inv.returnStatus === 'FULLY_RETURNED') return 'VOIDED';
+  const methods = Array.from(new Set(inv.payments.map((p) => p.paymentMethod).filter(Boolean)));
+  if (methods.length === 0) return inv.outstanding <= 0 && inv.amountPaid > 0 ? 'PAID' : 'CREDIT';
+  if (methods.length === 1) return methods[0];
+  return 'SPLIT';
+}
 import { MoneyServiceTransaction } from '../../types/moneyService';
 import { ReceiptModal } from '../../components/sales/receipt-modal';
 import { CurrencyText } from '../../components/ui/currency-text';
@@ -374,8 +381,16 @@ export const SalesHistoryScreen: React.FC = () => {
                   new Set(inv.payments.map((p) => p.paymentAccountName).filter(Boolean))
                 );
                 const paymentSummary =
-                  accountNames.length > 0 ? accountNames.join(' + ') : 'Credit / Unpaid';
-                const methodSummary = getCanonicalInvoicePaymentMethod(inv);
+                  inv.status === 'REVERSED' || inv.returnStatus === 'FULLY_RETURNED'
+                    ? 'Voided'
+                    : accountNames.length > 0
+                      ? accountNames.join(' + ')
+                      : inv.outstanding <= 0 && inv.amountPaid > 0
+                        ? 'Paid'
+                        : inv.amountPaid > 0
+                          ? 'Partial Credit'
+                          : 'Credit / Unpaid';
+                const methodSummary = getInvoicePaymentLabel(inv);
 
                 return (
                   <div

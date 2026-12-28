@@ -596,11 +596,41 @@ export const SettlementsOperationsPanel: React.FC<SettlementsOperationsPanelProp
                     </div>
                   </div>
 
-                  <p className="text-[10px] text-slate-500 tabular-nums">
-                    Open Rs {Number(sn.openingCash || 0).toLocaleString()} · POS Cash Rs{' '}
-                    {Number(sn.posCashIn || 0).toLocaleString()} · Handovers Out Rs{' '}
-                    {Number(sn.handoversOut || 0).toLocaleString()} · Expenses Rs{' '}
-                    {Number(sn.cashExpensesOut || 0).toLocaleString()}
+                  <p className="text-[10px] text-slate-500 tabular-nums leading-relaxed">
+                    Open Rs {Number(sn.openingCash || 0).toLocaleString()}
+                    {' · '}POS Cash +Rs {Number(sn.posCashIn || 0).toLocaleString()}
+                    {Number(sn.customerCashIn || 0) > 0
+                      ? ` · Cust Cash +Rs ${Number(sn.customerCashIn).toLocaleString()}`
+                      : ''}
+                    {Number(sn.moneyServiceIn || 0) > 0
+                      ? ` · MS In +Rs ${Number(sn.moneyServiceIn).toLocaleString()}`
+                      : ''}
+                    {Number(sn.easyLoadIn || 0) > 0
+                      ? ` · Load +Rs ${Number(sn.easyLoadIn).toLocaleString()}`
+                      : ''}
+                    {Number(sn.managementCashIn || 0) > 0
+                      ? ` · Mgmt In +Rs ${Number(sn.managementCashIn).toLocaleString()}`
+                      : ''}
+                    {Number(sn.supplierRefundsIn || 0) > 0
+                      ? ` · Sup Ref +Rs ${Number(sn.supplierRefundsIn).toLocaleString()}`
+                      : ''}
+                    {Number(sn.cashRefundsOut || 0) > 0
+                      ? ` · Refunds -Rs ${Number(sn.cashRefundsOut).toLocaleString()}`
+                      : ''}
+                    {Number(sn.moneyServiceOut || 0) > 0
+                      ? ` · MS Out -Rs ${Number(sn.moneyServiceOut).toLocaleString()}`
+                      : ''}
+                    {' · '}Expenses -Rs {Number(sn.cashExpensesOut || 0).toLocaleString()}
+                    {' · '}Handovers Out -Rs {Number(sn.handoversOut || 0).toLocaleString()}
+                    {Number(sn.cashTransfersOut || 0) > 0
+                      ? ` · Trf Out -Rs ${Number(sn.cashTransfersOut).toLocaleString()}`
+                      : ''}
+                    {Number(sn.cashPurchasesOut || 0) > 0
+                      ? ` · Cash Pur -Rs ${Number(sn.cashPurchasesOut).toLocaleString()}`
+                      : ''}
+                    {Number(sn.supplierPaymentsOut || 0) > 0
+                      ? ` · Sup Pay -Rs ${Number(sn.supplierPaymentsOut).toLocaleString()}`
+                      : ''}
                   </p>
 
                   {sn.varianceReason ? (

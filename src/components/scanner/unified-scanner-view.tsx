@@ -1012,10 +1012,11 @@ export const UnifiedScannerView: React.FC<UnifiedScannerViewProps> = ({
       // Attempt image-element barcode detection before fallback notice
       if (previewImageUrl && typeof Image !== 'undefined') {
         const img = new Image();
-        img.src = previewImageUrl;
         await new Promise((res) => {
           img.onload = res;
           img.onerror = res;
+          img.src = previewImageUrl;
+          if (img.complete && img.naturalWidth > 0) res(null);
         });
         const detected = await detectBarcodeFromSource(img);
         if (detected) {

@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { salesController } from '../controllers/salesController.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireRole } from '../middleware/auth.js';
 import { validateBody, validateParams, validateQuery } from '../middleware/validate.js';
 import {
   collectCustomerPaymentSchema,
@@ -33,7 +33,7 @@ salesRouter.post('/shifts/start', validateBody(startShiftSchema), salesControlle
 
 // Sales, Returns & Void Approval Requests
 salesRouter.get('/returns', validateQuery(salesQuerySchema), salesController.listSaleReturns);
-salesRouter.post('/returns', validateBody(createSaleReturnSchema), salesController.postSaleReturn);
+salesRouter.post('/returns', requireRole('SUPER_ADMIN', 'ADMIN'), validateBody(createSaleReturnSchema), salesController.postSaleReturn);
 salesRouter.get('/void-requests', validateQuery(salesQuerySchema), salesController.listVoidRequests);
 salesRouter.post('/void-requests', validateBody(createSaleVoidRequestSchema), salesController.createVoidRequest);
 salesRouter.post('/void-requests/:id/approve', validateParams(idParamSchema), validateBody(reviewSaleVoidRequestSchema), salesController.approveVoidRequest);

@@ -30,8 +30,18 @@ function buildDateFilter(from?: string | Date, to?: string | Date) {
   if (f && t && f > t) {
     throw new AppError(400, 'Invalid date range: "from" must be before "to".', 'INVALID_DATE_RANGE');
   }
-  if (t && typeof to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(to)) {
-    t.setHours(23, 59, 59, 999);
+  // Joi.date().iso() converts YYYY-MM-DD strings into Date objects at 00:00:00.000Z.
+  // Bump midnight-UTC / date-only end bounds to end-of-day so Today/This Month include all records.
+  if (t) {
+    const isDateOnlyStr = typeof to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(to);
+    const isMidnightUtc =
+      t.getUTCHours() === 0 &&
+      t.getUTCMinutes() === 0 &&
+      t.getUTCSeconds() === 0 &&
+      t.getUTCMilliseconds() === 0;
+    if (isDateOnlyStr || isMidnightUtc) {
+      t.setUTCHours(23, 59, 59, 999);
+    }
   }
   return {
     ...(f ? { gte: f } : {}),
@@ -102,6 +112,8 @@ export const reportCenterService = {
       bsExpenses,
       elPkgOpenMovs,
       elPurchasesAll,
+      bsAdjMovements,
+      latestShiftSnapshots,
     ] = await Promise.all([
       prisma.branch.findMany({ select: { id: true, name: true, code: true } }),
       prisma.user.findMany({ select: { id: true, fullName: true, role: true, assignedBranchId: true } }),
@@ -219,6 +231,16 @@ export const reportCenterService = {
         where: bsAsOfWhere,
         select: { packageId: true, faceValue: true, purchaseCost: true },
       }),
+      prisma.stockMovement.findMany({
+        where: { ...bsAsOfWhere, movementType: { in: ['ADJUSTMENT_IN', 'ADJUSTMENT_OUT'] } },
+        select: { movementType: true, totalCost: true },
+      }),
+      prisma.shiftClosingSnapshot.findMany({
+        where: branchWhere,
+        orderBy: { closedAt: 'desc' },
+        take: 200,
+        select: { shiftId: true, userId: true, variance: true },
+      }),
     ]);
 
     const branchMap = new Map(branches.map((b) => [b.id, b.name]));
@@ -290,7 +312,9 @@ export const reportCenterService = {
       branchId: branchId ?? 'ALL',
       dateRangeLabel: dateLabel,
       grossRetailSales,
+      discounts: roundMoney(postedSales.reduce((s, x) => s + Number(x.discountAmount || 0), 0)),
       salesReturns: salesReturnsTotal,
+      totalReturnsAndReversalsNet: salesReturnsTotal,
       netRetailSales,
       retailCOGS,
       retailGrossProfit,
@@ -482,8 +506,14 @@ export const reportCenterService = {
     );
     const openingRetailInventory = roundMoney(
       fifoLayers
-        .filter((l) => l.sourceType === 'OPENING')
+        .filter((l) => l.sourceType === 'OPENING' || l.sourceType === 'OPENING_IN')
         .reduce((s, l) => s + l.initialQty * l.unitCost, 0)
+    );
+    const inventoryAndVarianceAdjustments = roundMoney(
+      bsAdjMovements.reduce(
+        (s, m) => s + (m.movementType === 'ADJUSTMENT_IN' ? Number(m.totalCost || 0) : -Number(m.totalCost || 0)),
+        0
+      )
     );
     const openingPackageStock = roundMoney(
       elPkgOpenMovs
@@ -596,7 +626,7 @@ export const reportCenterService = {
     const totalLiabilities = roundMoney(
       supplierPayablesTotal + loadVendorPayablesTotal + customerAdvancesTotal
     );
-    const totalEquity = roundMoney(openingEquity + cumulativeOperatingProfit);
+    const totalEquity = roundMoney(openingEquity + cumulativeOperatingProfit + inventoryAndVarianceAdjustments);
     const bsDiff = roundMoney(totalAssets - (totalLiabilities + totalEquity));
 
     const openingAccountsNote =
@@ -666,6 +696,16 @@ export const reportCenterService = {
       ...(openingLoadVendorPayables !== 0
         ? [{ accountCode: '3015', label: 'Less: Opening Load Vendor Payables (Net)', amount: roundMoney(-openingLoadVendorPayables) }]
         : []),
+      ...(inventoryAndVarianceAdjustments !== 0
+        ? [
+            {
+              accountCode: '3030',
+              label: 'Inventory & Stock Variance Adjustments (Net)',
+              amount: inventoryAndVarianceAdjustments,
+              note: 'Derived directly from StockMovement ADJUSTMENT_IN minus ADJUSTMENT_OUT (zero fabricated plugs).',
+            },
+          ]
+        : []),
       {
         accountCode: '3020',
         label: `Retained & Cumulative Operating Profit (through ${asOfLabel})`,
@@ -705,7 +745,7 @@ export const reportCenterService = {
       equity: {
         openingCapitalAndSeedBaseline: openingEquity,
         currentPeriodOperatingProfit: cumulativeOperatingProfit,
-        inventoryAndVarianceAdjustments: 0,
+        inventoryAndVarianceAdjustments,
         netRetainedEarnings: cumulativeOperatingProfit,
         items: equityItems,
         totalEquity,
@@ -742,6 +782,18 @@ export const reportCenterService = {
         dr: openingEquity < 0 ? Math.abs(openingEquity) : 0,
         cr: openingEquity >= 0 ? openingEquity : 0,
       },
+      ...(inventoryAndVarianceAdjustments !== 0
+        ? [
+            {
+              code: '3030',
+              name: 'Inventory & Stock Variance Adjustments',
+              cat: 'EQUITY',
+              nb: 'CREDIT',
+              dr: inventoryAndVarianceAdjustments < 0 ? Math.abs(inventoryAndVarianceAdjustments) : 0,
+              cr: inventoryAndVarianceAdjustments >= 0 ? inventoryAndVarianceAdjustments : 0,
+            },
+          ]
+        : []),
       { code: '4010', name: 'Net Retail Sales', cat: 'INCOME', nb: 'CREDIT', dr: 0, cr: bsNetRetailSales },
       { code: '4020', name: 'Money Services Fee Income', cat: 'INCOME', nb: 'CREDIT', dr: 0, cr: bsMsFeeIncome },
       { code: '4030', name: 'Easy Load Package Margin & Comm', cat: 'INCOME', nb: 'CREDIT', dr: 0, cr: roundMoney(bsElPackageMargin + bsElCommission) },
@@ -785,18 +837,46 @@ export const reportCenterService = {
       auth.role === 'SUPER_ADMIN'
         ? branches.map((b) => {
             const bSales = postedSales.filter((s) => s.branchId === b.id);
+            const bReturns = saleReturns.filter((r) => r.branchId === b.id);
+            const bMs = postedMsTxns.filter((t) => t.branchId === b.id);
+            const bEl = postedElTxns.filter((e) => e.branchId === b.id);
             const bExp = postedExpenses.filter((e) => e.branchId === b.id);
             const bAccs = accounts.filter((a) => a.branchId === b.id);
-            const bNetSales = roundMoney(bSales.reduce((s, x) => s + x.grandTotal, 0));
-            const bGp = roundMoney(bSales.reduce((s, x) => s + x.grossProfit, 0));
-            const bOpExp = roundMoney(bExp.reduce((s, e) => s + e.amount, 0));
+            const bNetSales = roundMoney(
+              bSales.reduce((s, x) => s + Number(x.grandTotal || 0), 0) -
+                bReturns.reduce((s, r) => s + Number(r.totalReturnVal || 0), 0)
+            );
+            const bCogs = roundMoney(
+              bSales.reduce((s, x) => s + Number(x.totalCogs || 0), 0) -
+                bReturns.reduce((s, r) => s + Number(r.totalCogsRev || 0), 0)
+            );
+            const bGp = roundMoney(bNetSales - bCogs);
+            const bMsIncome = roundMoney(bMs.reduce((s, t) => s + Number(t.serviceCharge || 0) + Number(t.commission || 0), 0));
+            const bElLoadAdj = computeEasyLoadFaceVsCostAdjustments({
+              loadPurchases: elPurchases.filter((p) => p.branchId === b.id),
+              vendorReturnEntries: periodElVendorReturns.filter((e) => e.branchId === b.id),
+              accountReturnEntries: periodElAccReturns.filter((e) => e.branchId === b.id),
+            });
+            const bElIncome = roundMoney(
+              bEl
+                .filter((e) => e.stockMode !== 'UNIT_STOCK')
+                .reduce((s, e) => s + Number(e.commission || 0) + (Number(e.customerPaid || 0) - Number(e.loadAmount || 0)), 0) +
+                bEl.filter((e) => e.stockMode === 'UNIT_STOCK').reduce((s, e) => s + Number(e.grossMargin || 0), 0) +
+                bElLoadAdj.netAdjustment
+            );
+            const bOpExp = roundMoney(bExp.reduce((s, e) => s + Number(e.amount || 0), 0));
+            const bOpProfit = roundMoney(bGp + bMsIncome + bElIncome - bOpExp);
             return {
               branchId: b.id,
               branchName: b.name,
               netSales: bNetSales,
               grossProfit: bGp,
+              serviceIncome: roundMoney(bMsIncome + bElIncome),
+              easyLoadNetLoadAdjustment: bElLoadAdj.netAdjustment,
               operatingExpenses: bOpExp,
-              operatingProfit: roundMoney(bGp - bOpExp),
+              expenses: bOpExp,
+              cashVariance: 0,
+              operatingProfit: bOpProfit,
               physicalCash: roundMoney(
                 bAccs.filter((a) => a.type === 'PHYSICAL_CASH').reduce((s, a) => s + a.currentBalance, 0)
               ),
@@ -813,7 +893,7 @@ export const reportCenterService = {
       discountsTotal: roundMoney(postedSales.reduce((s, x) => s + x.discountAmount, 0)),
       netSalesBeforeTax: netRetailSales,
       salesReturnsTotal,
-      taxCollected: 0,
+      taxCollected: roundMoney(postedSales.reduce((s, x) => s + Number(x.taxAmount || 0), 0)),
       grandTotal: netRetailSales,
       totalCOGS: retailCOGS,
       grossRetailProfit: retailGrossProfit,
@@ -1122,7 +1202,7 @@ export const reportCenterService = {
     }
     const elSummary = {
       faceValue: roundMoney(postedElTxns.reduce((s, e) => s + e.loadAmount, 0)),
-      totalIncome: roundMoney(easyLoadPackageMargin + easyLoadCommission),
+      totalIncome: roundMoney(easyLoadPackageMargin + easyLoadCommission + easyLoadNetLoadAdjustment),
       marginProfit: easyLoadPackageMargin,
       providerCommission: easyLoadCommission,
       totalVendorPayables: loadVendorPayablesTotal,
@@ -1360,7 +1440,7 @@ export const reportCenterService = {
         ),
         pendingSettlement: pendingHand,
         currentCashHeld: roundMoney(a.currentBalance),
-        variance: 0,
+        variance: roundMoney(latestShiftSnapshots.find((sn) => sn.userId === uid)?.variance ?? 0),
       };
     });
 
@@ -1414,16 +1494,20 @@ export const reportCenterService = {
             actor: userMap.get(r.actorUserId)?.fullName || r.actorUserId,
             date: r.createdAt.toISOString(),
           })),
-          ...purchaseReturnRows.map((p) => ({
-            id: `PR-${p.returnId}`,
-            refNo: p.returnNo,
-            type: 'PURCHASE_RETURN' as const,
-            party: p.supplierName,
-            quantity: 1,
-            costValue: p.totalReturnValue,
-            actor: p.userName,
-            date: p.createdAt,
-          })),
+          ...purchaseReturnRows.map((p) => {
+            const origPr = purchaseReturns.find((pr) => pr.id === p.returnId);
+            const qty = origPr ? origPr.lines.reduce((s, l) => s + Number(l.quantity || 0), 0) : 0;
+            return {
+              id: `PR-${p.returnId}`,
+              refNo: p.returnNo,
+              type: 'PURCHASE_RETURN' as const,
+              party: p.supplierName,
+              quantity: qty,
+              costValue: p.totalReturnValue,
+              actor: p.userName,
+              date: p.createdAt,
+            };
+          }),
         ],
       },
       purchasesSuppliers: {
@@ -1454,7 +1538,7 @@ export const reportCenterService = {
         accountItems,
         ledgerEntries: ledgerEntriesOut,
         transfers: transferRows,
-        cashTransfers: [],
+        cashTransfers: transferRows,
         settlements: settlementRows,
         userCashRows,
       },

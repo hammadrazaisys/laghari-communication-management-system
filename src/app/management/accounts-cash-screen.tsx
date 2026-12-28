@@ -6,7 +6,7 @@ import { reportDateRangeService } from '../../services/reports/reportDateRangeSe
 import { accountApiService } from '../../services/account/accountApiService';
 import { shiftApiService, CashHandoverRecord } from '../../services/shift/shiftApiService';
 import { apiRequest } from '../../services/api/apiClient';
-import { generalLedgerReportService } from '../../services/reports/generalLedgerReportService';
+import { reportApiService } from '../../services/reports/reportApiService';
 import { InterBranchCashTransferPanel } from '../../components/accounts/inter-branch-cash-transfer-modal';
 import { SettlementsOperationsPanel } from '../../components/accounts/settlements-operations-panel';
 import { CurrencyText } from '../../components/ui/currency-text';
@@ -57,10 +57,15 @@ export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
   const [liveSettlements, setLiveSettlements] = useState<any[]>([]);
   const [liveUsers, setLiveUsers] = useState<any[]>([]);
   const [liveLedgerEntries, setLiveLedgerEntries] = useState<any[]>([]);
+  const [liveBalanceSheet, setLiveBalanceSheet] = useState<any | null>(null);
+  const [bsLoading, setBsLoading] = useState<boolean>(false);
+  const [bsError, setBsError] = useState<string | null>(null);
 
   const loadLiveOverview = useCallback(() => {
     let active = true;
     const scope = currentBranchId && currentBranchId !== 'ALL' ? currentBranchId : undefined;
+    setBsLoading(true);
+    setBsError(null);
     Promise.all([
       accountApiService.listAccounts(currentBranchId),
       shiftApiService.listHandovers({ branchId: scope }),
@@ -68,16 +73,31 @@ export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
       apiRequest<{ success: boolean; users: any[] }>(
         `/users${scope ? `?branchId=${encodeURIComponent(scope)}` : ''}`
       ).catch(() => ({ success: false, users: [] })),
+      reportApiService
+        .getCenter({ branchId: currentBranchId || 'ALL' })
+        .catch((err: any) => ({ success: false, balanceSheet: null, _err: err?.message || 'Report unavailable' })),
     ])
-      .then(([accRes, hoRes, setRes, usrRes]) => {
+      .then(([accRes, hoRes, setRes, usrRes, repRes]: any[]) => {
         if (!active) return;
         setLiveAccounts(accRes?.accounts || []);
         setLiveHandovers(hoRes?.handovers || []);
         setLiveSettlements(setRes?.settlements || []);
         setLiveUsers(usrRes?.users || []);
+        const bsData = repRes?.financial?.balanceSheet || repRes?.balanceSheet;
+        if (bsData) {
+          setLiveBalanceSheet(bsData);
+          setBsError(null);
+        } else {
+          setLiveBalanceSheet(null);
+          setBsError(repRes?._err || 'Live Balance Sheet snapshot unavailable.');
+        }
+        setBsLoading(false);
       })
       .catch(() => {
-        // Never substitute mock/localStorage financial data on API failure
+        if (!active) return;
+        setLiveBalanceSheet(null);
+        setBsError('Failed to load live financial overview.');
+        setBsLoading(false);
       });
     return () => {
       active = false;
@@ -108,7 +128,7 @@ export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
               accountName: acc.name,
               type: e.entryType,
               reference: e.referenceNo,
-              userName: userMap.get(e.actorUserId) || e.actorUserId || 'System',
+              userName: e.actorUserName || userMap.get(e.actorUserId) || 'System',
               timestamp: e.createdAt,
               moneyIn: Number(e.credit || 0),
               moneyOut: Number(e.debit || 0),
@@ -208,7 +228,9 @@ export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
     for (const acc of activeCash) {
       const assignedIds: string[] = Array.isArray(acc.assignedUserIds) ? acc.assignedUserIds : [];
       const pendingForAcc = pendingByAccount[acc.id] || 0;
-      const branchLabel = acc.branch?.name || acc.branchId || 'Branch';
+      const branchLabel = acc.branch?.name
+        ? `${acc.branch.name}${acc.branch.code ? ` (${acc.branch.code})` : ''}`
+        : acc.branchName || 'Branch';
 
       if (assignedIds.length === 0) {
         rows.push({
@@ -266,24 +288,26 @@ export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
       (s, it) => s + Number(it.submittedAmount ?? 0),
       0
     );
-    const bs = generalLedgerReportService.getBalanceSheet(currentBranchId);
+    const bs = liveBalanceSheet;
     return {
       physicalCash: custodyBreakdown.totalPhysicalCash,
       digitalBalance,
       loadFaceValue,
-      loadCostBasis: bs.assets.easyLoadCostBasis,
+      loadCostBasis: bs ? Number(bs.assets?.easyLoadCostBasis ?? 0) : null,
       pendingHandoverCount: pendingHandovers.length,
       pendingHandoverAmt,
       pendingSettlementCount: pendingSettlements.length,
       pendingSettlementAmt: pendingClosedAmt,
-      totalAssets: bs.assets.totalAssets,
-      totalLiabilities: bs.liabilities.totalLiabilities,
-      customerReceivables: bs.assets.customerReceivables,
-      supplierPayables: bs.liabilities.supplierPayables,
-      loadVendorPayables: bs.liabilities.loadVendorPayables,
-      netEquity: bs.equity.totalEquity,
+      totalAssets: bs ? Number(bs.assets?.totalAssets ?? 0) : null,
+      totalLiabilities: bs ? Number(bs.liabilities?.totalLiabilities ?? 0) : null,
+      customerReceivables: bs ? Number(bs.assets?.customerReceivables ?? 0) : null,
+      supplierPayables: bs ? Number(bs.liabilities?.supplierPayables ?? 0) : null,
+      loadVendorPayables: bs ? Number(bs.liabilities?.loadVendorPayables ?? 0) : null,
+      netEquity: bs ? Number(bs.equity?.totalEquity ?? 0) : null,
+      isBalanced: bs ? Boolean(bs.isBalanced) : null,
+      bsDiff: bs ? Number(bs.difference ?? 0) : null,
     };
-  }, [currentBranchId, custodyBreakdown, liveAccounts, liveHandovers, liveSettlements]);
+  }, [custodyBreakdown, liveAccounts, liveBalanceSheet, liveHandovers, liveSettlements]);
 
   const tabs: Array<{ id: AccountsCashTab; label: string; icon: React.ReactNode }> = [
     { id: 'overview', label: 'Overview', icon: <LayoutGrid className="h-3.5 w-3.5" /> },
@@ -295,7 +319,7 @@ export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
 
   return (
     <div className="space-y-3 pb-4">
-      <div className="flex gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200/80 overflow-x-auto no-scrollbar">
+      <div className="flex gap-1 bg-slate-100 p-1 pr-2 rounded-xl border border-slate-200/80 overflow-x-auto no-scrollbar">
         {tabs.map((tab) => {
           const isSelected = activeTab === tab.id;
           return (
@@ -361,7 +385,12 @@ export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
                 </span>
                 <CurrencyText amount={overviewStats.loadFaceValue} size="md" className="text-amber-700 mt-0.5 block" />
                 <span className="text-[10px] text-slate-400">
-                  Cost: Rs {overviewStats.loadCostBasis.toLocaleString()}
+                  Cost:{' '}
+                  {overviewStats.loadCostBasis !== null
+                    ? `Rs ${overviewStats.loadCostBasis.toLocaleString()}`
+                    : bsLoading
+                      ? 'Loading...'
+                      : 'Unavailable'}
                 </span>
               </button>
             </div>
@@ -411,15 +440,32 @@ export const AccountsCashScreen: React.FC<AccountsCashScreenProps> = ({
               className="bg-slate-50 rounded-xl border border-slate-200 p-3.5 shadow-2xs text-left hover:border-orange-300 transition-colors cursor-pointer flex items-center justify-between gap-2"
             >
               <div>
-                <span className="text-[11px] font-medium text-slate-600 block">
-                  Balance Sheet Snapshot
-                </span>
-                <span className="text-xs font-semibold text-slate-900 tabular-nums mt-0.5 block">
-                  Assets Rs {overviewStats.totalAssets.toLocaleString()} · Liab Rs {overviewStats.totalLiabilities.toLocaleString()}
-                </span>
-                <span className="text-[10.5px] text-slate-600 tabular-nums block mt-0.5">
-                  Receivables Rs {overviewStats.customerReceivables.toLocaleString()} · Suppliers Rs {overviewStats.supplierPayables.toLocaleString()} · Load Vendors Rs {overviewStats.loadVendorPayables.toLocaleString()}
-                </span>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-[11px] font-medium text-slate-600">
+                    Balance Sheet Snapshot (Live PostgreSQL)
+                  </span>
+                  {overviewStats.isBalanced === false && (
+                    <Badge variant="warning" className="text-[9.5px]">
+                      Diff: Rs {Number(overviewStats.bsDiff || 0).toLocaleString()}
+                    </Badge>
+                  )}
+                </div>
+                {bsLoading && overviewStats.totalAssets === null ? (
+                  <span className="text-xs text-slate-500 mt-0.5 block">
+                    Loading canonical ledger totals...
+                  </span>
+                ) : bsError && overviewStats.totalAssets === null ? (
+                  <span className="text-xs text-rose-600 mt-0.5 block">{bsError}</span>
+                ) : (
+                  <>
+                    <span className="text-xs font-semibold text-slate-900 tabular-nums mt-0.5 block">
+                      Assets Rs {(overviewStats.totalAssets ?? 0).toLocaleString()} · Liab Rs {(overviewStats.totalLiabilities ?? 0).toLocaleString()}
+                    </span>
+                    <span className="text-[10.5px] text-slate-600 tabular-nums block mt-0.5">
+                      Receivables Rs {(overviewStats.customerReceivables ?? 0).toLocaleString()} · Suppliers Rs {(overviewStats.supplierPayables ?? 0).toLocaleString()} · Load Vendors Rs {(overviewStats.loadVendorPayables ?? 0).toLocaleString()}
+                    </span>
+                  </>
+                )}
                 <span className="text-[10px] text-orange-700 font-medium">
                   Open P&amp;L, Trial Balance &amp; Balance Sheet
                 </span>

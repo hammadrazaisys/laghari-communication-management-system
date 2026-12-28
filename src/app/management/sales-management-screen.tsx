@@ -167,21 +167,37 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
     session?.user.role === 'ADMIN' ||
     session?.permissions.includes('VIEW_MARGIN');
 
-  // KPI Calculations (strictly from live PostgreSQL invoices)
+  // KPI Calculations (strictly from live PostgreSQL invoices & returns, excluding tax and REVERSED)
   const todayKey = new Date().toISOString().slice(0, 10);
   const todayInvoices = invoices.filter(
     (inv) =>
       inv.status !== 'REVERSED' &&
       String(inv.createdAt || '').slice(0, 10) === todayKey
   );
+  const todayReturns = returns.filter(
+    (ret) => String(ret.createdAt || '').slice(0, 10) === todayKey
+  );
+  const todayNetReturns = todayReturns.reduce((s, r) => s + Number(r.totalNetSalesReduction || 0), 0);
+  const todayTaxReversals = todayReturns.reduce((s, r) => s + Number(r.totalTaxReversal || 0), 0);
+  const todayCogsRev = todayReturns.reduce((s, r) => s + Number(r.totalCOGSReversal || 0), 0);
+  const todayNetSales = Math.max(
+    0,
+    todayInvoices.reduce((s, i) => s + Number(i.salesRevenue ?? 0), 0) - todayNetReturns
+  );
+  const todayCogs = Math.max(
+    0,
+    todayInvoices.reduce((s, i) => s + Number(i.totalCOGS ?? 0), 0) - todayCogsRev
+  );
+  const todayTax = Math.max(
+    0,
+    todayInvoices.reduce((s, i) => s + Number(i.taxLiability ?? i.taxTotal ?? 0), 0) - todayTaxReversals
+  );
   const todayStats = {
-    netSales: todayInvoices.reduce((s, i) => s + Number(i.grandTotal || 0), 0),
+    netSales: todayNetSales,
+    taxLiability: todayTax,
     invoiceCount: todayInvoices.length,
-    cogs: todayInvoices.reduce((s, i) => s + Number((i as any).totalCogs ?? 0), 0),
-    grossProfit: todayInvoices.reduce(
-      (s, i) => s + (Number(i.grandTotal || 0) - Number((i as any).totalCogs ?? 0)),
-      0
-    ),
+    cogs: todayCogs,
+    grossProfit: todayNetSales - todayCogs,
     collectionsToday: todayInvoices.reduce((s, i) => s + Number(i.amountPaid ?? 0), 0),
   };
 
@@ -337,7 +353,7 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
           <div className="mt-2 min-w-0">
             <CurrencyText amount={todayStats.netSales} size="lg" className="font-semibold text-slate-900" />
             <p className="text-[10px] text-slate-400 mt-0.5 font-medium truncate">
-              {todayStats.invoiceCount} invoices recorded today
+              {todayStats.invoiceCount} active today{todayStats.taxLiability > 0 ? ` · Tax: Rs ${todayStats.taxLiability.toLocaleString()}` : ''}
             </p>
           </div>
         </div>
@@ -746,9 +762,9 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
                             window.location.hash = `#/management/sales/invoices/${encodeURIComponent(ret.invoiceId)}`;
                           }
                         }}
-                        className="p-3.5 flex items-center justify-between hover:bg-slate-50 transition-colors cursor-pointer select-none"
+                        className="p-3.5 flex items-center justify-between gap-3 hover:bg-slate-50 transition-colors cursor-pointer select-none"
                       >
-                        <div className="flex items-start gap-2.5 min-w-0">
+                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
                           <div className="p-2 rounded-xl border border-rose-100 bg-rose-50 text-rose-600 shadow-2xs shrink-0 mt-0.5">
                             <RotateCcw className="h-4 w-4" />
                           </div>
@@ -758,7 +774,9 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
                               <span className="text-xs font-semibold text-slate-900 font-mono">
                                 {ret.voidRef || ret.returnNo}
                               </span>
-                              <Badge variant="warning">{ret.isFullVoid ? 'VOIDED' : 'PARTIAL VOID'}</Badge>
+                              <Badge variant={ret.isFullVoid ? 'error' : 'warning'}>
+                                {ret.isFullVoid ? 'FULL VOID' : 'PARTIAL VOID'}
+                              </Badge>
                               <Badge variant="outline">{voidTypeLabel}</Badge>
                             </div>
 
@@ -781,13 +799,13 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
                           </div>
                         </div>
 
-                        <div className="text-right shrink-0">
+                        <div className="text-right shrink-0 pl-2">
                           <CurrencyText
                             amount={ret.totalReturnValue ?? ret.totalRefundAmount}
                             size="sm"
                             className="font-semibold text-rose-600 block"
                           />
-                          <span className="text-[10px] text-slate-400 block">
+                          <span className="text-[10px] text-slate-400 block whitespace-nowrap mt-0.5">
                             {ret.refundDue > 0
                               ? `Refunded Rs ${ret.refundDue.toLocaleString()}`
                               : `AR Reduced Rs ${ret.outstandingReduction.toLocaleString()}`}

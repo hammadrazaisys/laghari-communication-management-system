@@ -27,6 +27,7 @@ import {
   ChevronRight,
   AlertCircle,
   RefreshCw,
+  ShieldCheck,
 } from 'lucide-react';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
@@ -769,6 +770,33 @@ export const ReportingCenterScreen: React.FC<ReportingCenterScreenProps> = ({
               <ChevronRight className="h-4 w-4 text-slate-400 shrink-0" />
             </button>
           ))}
+
+          {/* System Audit Trail — Permission-aware Management Entry (NEW-BUG-REP-01) */}
+          {(session?.user.role === 'SUPER_ADMIN' || session?.user.role === 'ADMIN') && (
+            <button
+              type="button"
+              onClick={() => navigateHash('#/management/scanner/audit')}
+              className="w-full bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs hover:border-orange-300 transition-colors cursor-pointer flex items-center justify-between gap-3 text-left"
+              data-testid="open-audit-trail-btn"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="h-9 w-9 rounded-xl bg-slate-100 border border-slate-200/80 flex items-center justify-center shrink-0">
+                  <ShieldCheck className="h-4 w-4 text-slate-700" />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-sm font-semibold text-slate-900 block truncate">
+                    System Audit Trail
+                  </span>
+                  <span className="text-[11px] text-slate-500 block truncate mt-0.5">
+                    {isSuperAdmin
+                      ? 'Global PostgreSQL audit logs, actions & actor attribution'
+                      : 'Branch-scoped PostgreSQL audit logs & actor attribution'}
+                  </span>
+                </div>
+              </div>
+              <ChevronRight className="h-4 w-4 text-slate-400 shrink-0" />
+            </button>
+          )}
         </div>
       )}
 

@@ -53,12 +53,15 @@ export const moneyServiceEngine = {
     });
   },
 
-  async getFeeRuleById(id: string) {
+  async getFeeRuleById(auth: AuthContext, id: string) {
     const rule = await prisma.moneyServiceFeeRule.findUnique({
       where: { id },
       include: { provider: { select: { id: true, name: true, code: true } }, slabs: { orderBy: { minAmount: 'asc' } } },
     });
     if (!rule) throw new AppError(404, 'Fee rule not found.', 'FEE_RULE_NOT_FOUND');
+    if (auth.role !== 'SUPER_ADMIN' && rule.branchId !== 'ALL' && rule.branchId !== auth.assignedBranchId) {
+      throw new AppError(403, 'Cross-branch fee rule access denied.', 'FORBIDDEN');
+    }
     return rule;
   },
 
@@ -81,8 +84,8 @@ export const moneyServiceEngine = {
       slabs: Array<{ minAmount: number; maxAmount: number; feeAmount: number }>;
     }
   ) {
-    if (auth.role === 'SALES') {
-      throw new AppError(403, 'Sales users cannot configure fee rules.', 'FORBIDDEN');
+    if (auth.role !== 'SUPER_ADMIN') {
+      throw new AppError(403, 'Only Super Admin can create fee rules.', 'FORBIDDEN');
     }
     const normalizedFeeType = data.feeType === 'FIXED' ? 'FLAT' : data.feeType;
     if (normalizedFeeType === 'SLAB') {
@@ -220,18 +223,36 @@ export const moneyServiceEngine = {
     });
   },
 
-  async calculateServiceFee(providerId: string | undefined, serviceType: string, principalAmount: number): Promise<number> {
-    const rule = await prisma.moneyServiceFeeRule.findFirst({
+  async calculateServiceFee(
+    providerId: string | undefined,
+    serviceType: string,
+    principalAmount: number,
+    branchId?: string
+  ): Promise<number> {
+    const scopedBranch = branchId && branchId !== 'ALL' ? branchId : null;
+    const candidates = await prisma.moneyServiceFeeRule.findMany({
       where: {
         isActive: true,
         serviceType,
-        OR: providerId ? [{ providerId }, { providerId: null }] : [{ providerId: null }],
+        AND: [
+          scopedBranch ? { OR: [{ branchId: scopedBranch }, { branchId: 'ALL' }] } : { branchId: 'ALL' },
+          providerId ? { OR: [{ providerId }, { providerId: null }] } : { providerId: null },
+        ],
       },
       include: { slabs: true },
-      orderBy: [{ providerId: 'desc' }, { createdAt: 'desc' }],
+      orderBy: { createdAt: 'desc' },
     });
 
-    if (!rule) return 0;
+    if (candidates.length === 0) return 0;
+
+    // Priority: exact branch + exact provider > exact branch + any provider > ALL + exact provider > ALL + any provider
+    const score = (r: { branchId: string; providerId: string | null }) => {
+      const branchMatch = scopedBranch && r.branchId === scopedBranch ? 2 : 0;
+      const providerMatch = providerId && r.providerId === providerId ? 1 : 0;
+      return branchMatch + providerMatch;
+    };
+    candidates.sort((a, b) => score(b) - score(a) || b.createdAt.getTime() - a.createdAt.getTime());
+    const rule = candidates[0];
 
     let fee = 0;
     if (rule.feeType === 'FLAT') {
@@ -253,7 +274,7 @@ export const moneyServiceEngine = {
     const fee =
       data.serviceCharge !== undefined
         ? roundMoney(data.serviceCharge)
-        : await this.calculateServiceFee(data.providerId, data.serviceType, data.principalAmount);
+        : await this.calculateServiceFee(data.providerId, data.serviceType, data.principalAmount, branchId);
 
     return prisma.moneyServiceDraft.create({
       data: {
@@ -283,6 +304,14 @@ export const moneyServiceEngine = {
 
   async postMoneyService(auth: AuthContext, data: any) {
     const branchId = resolveOperationalBranch(auth, data.branchId, true);
+
+    if (auth.role === 'SALES' && !data.shiftId) {
+      throw new AppError(
+        400,
+        'An active counter shift is required for Sales users to post money service transactions.',
+        'SHIFT_REQUIRED'
+      );
+    }
 
     if (data.idempotencyKey) {
       const existing = await prisma.moneyServiceTransaction.findUnique({
@@ -315,7 +344,7 @@ export const moneyServiceEngine = {
     const serviceCharge =
       data.serviceChargeOverride !== undefined
         ? roundMoney(data.serviceChargeOverride)
-        : await this.calculateServiceFee(data.providerId, data.serviceType, principal);
+        : await this.calculateServiceFee(data.providerId, data.serviceType, principal, branchId);
     const commission = roundMoney(data.commission || 0);
     const txnNo = `MS-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
 
@@ -1053,12 +1082,30 @@ export const moneyServiceEngine = {
     } else if (branchId && branchId !== 'ALL') {
       where.branchId = branchId;
     }
-    return prisma.moneyServiceTransaction.findMany({
+    const rows = await prisma.moneyServiceTransaction.findMany({
       where,
       include: { reversal: true },
       orderBy: { createdAt: 'desc' },
       take: 100,
     });
+    if (rows.length === 0) return [];
+    const branchIds = Array.from(new Set(rows.map((r) => r.branchId).filter(Boolean) as string[]));
+    const userIds = Array.from(new Set(rows.map((r) => r.userId).filter(Boolean) as string[]));
+    const [branches, users] = await Promise.all([
+      branchIds.length
+        ? prisma.branch.findMany({ where: { id: { in: branchIds } }, select: { id: true, name: true, code: true } })
+        : [],
+      userIds.length
+        ? prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, fullName: true } })
+        : [],
+    ]);
+    const brMap = new Map(branches.map((b) => [b.id, `${b.name} (${b.code})`]));
+    const uMap = new Map(users.map((u) => [u.id, u.fullName]));
+    return rows.map((r) => ({
+      ...r,
+      branchName: brMap.get(r.branchId) || r.branchId,
+      userName: uMap.get(r.userId) || r.userId,
+    }));
   },
 
   async listEasyLoadNetworks() {
@@ -1088,6 +1135,15 @@ export const moneyServiceEngine = {
 
   async postEasyLoad(auth: AuthContext, data: any) {
     const branchId = resolveOperationalBranch(auth, data.branchId, true);
+
+    if (auth.role === 'SALES' && !String(data.shiftId || '').trim()) {
+      throw new AppError(
+        400,
+        'An active counter shift is required for Sales users to post Easy Load transactions.',
+        'SHIFT_REQUIRED'
+      );
+    }
+
     const rawIdemKey = data.idempotencyKey?.trim() || null;
 
     if (rawIdemKey) {

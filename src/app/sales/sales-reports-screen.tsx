@@ -120,7 +120,7 @@ export const SalesReportsScreen: React.FC<SalesReportsScreenProps> = () => {
   const myInvoices = useMemo(
     () =>
       rawSales
-        .filter((s) => isUserMatch(s.userId || s.createdBy, userId) && inDateRange(s.createdAt, dateRange))
+        .filter((s) => isUserMatch(s.soldById || s.userId || s.createdBy, userId) && inDateRange(s.createdAt, dateRange))
         .map((s) => ({
           id: s.id,
           invoiceNo: s.invoiceNo || s.id,
@@ -128,7 +128,9 @@ export const SalesReportsScreen: React.FC<SalesReportsScreenProps> = () => {
           createdAt: s.createdAt,
           grandTotal: Number(s.grandTotal ?? s.totalAmount ?? 0),
           paidAmount: Number(s.paidAmount ?? s.amountPaid ?? 0),
-          itemsCount: Array.isArray(s.items) ? s.items.reduce((sum: number, i: any) => sum + Number(i.quantity || 1), 0) : 0,
+          itemsCount: Array.isArray(s.lines || s.items)
+            ? (s.lines || s.items).reduce((sum: number, i: any) => sum + Number(i.quantity || 1), 0)
+            : 0,
           payments: Array.isArray(s.payments) ? s.payments : [{ paymentMethod: s.paymentMethod || 'CASH' }],
         })),
     [rawSales, userId, dateRange]
@@ -147,7 +149,7 @@ export const SalesReportsScreen: React.FC<SalesReportsScreenProps> = () => {
   );
   const myMs = useMemo(() => ({
     principalVolume: myMsFiltered.reduce((s, t) => s + Number(t.principalAmount ?? t.amount ?? 0), 0),
-    feeIncome: myMsFiltered.reduce((s, t) => s + Number(t.feeAmount ?? t.fee ?? 0), 0),
+    feeIncome: myMsFiltered.reduce((s, t) => s + Number(t.serviceCharge ?? t.feeAmount ?? t.fee ?? 0), 0),
     postedCount: myMsFiltered.length,
   }), [myMsFiltered]);
 
@@ -173,14 +175,14 @@ export const SalesReportsScreen: React.FC<SalesReportsScreenProps> = () => {
   const myShifts = useMemo(
     () =>
       rawShifts
-        .filter((s) => isUserMatch(s.userId || s.openedBy, userId) && inDateRange(s.startedAt || s.createdAt, dateRange))
+        .filter((s) => isUserMatch(s.userId || s.openedBy, userId) && inDateRange(s.openedAt || s.startedAt || s.createdAt, dateRange))
         .map((s) => ({
           id: s.id,
           status: s.status,
           openingBalances: { cash: Number(s.openingCash ?? 0) },
           expectedCash: Number(s.expectedCash ?? s.openingCash ?? 0),
           variances: { totalVariance: Number(s.variance ?? 0) },
-          startedAt: s.startedAt || s.createdAt,
+          startedAt: s.openedAt || s.startedAt || s.createdAt,
           closedAt: s.closedAt,
         })),
     [rawShifts, userId, dateRange]
@@ -189,13 +191,13 @@ export const SalesReportsScreen: React.FC<SalesReportsScreenProps> = () => {
   const mySettlements = useMemo(
     () =>
       rawSettlements
-        .filter((s) => isUserMatch(s.userId || s.submittedByUserId, userId))
+        .filter((s) => isUserMatch(s.userId || s.submittedById || s.submittedByUserId, userId))
         .map((s) => ({
           id: s.id,
           settlementNo: s.settlementNo || s.id,
           status: s.status,
-          recipientSupervisorName: s.approvedBy?.fullName || s.reviewerName || 'Supervisor',
-          handoverAmount: Number(s.amount ?? s.handoverAmount ?? 0),
+          recipientSupervisorName: s.approvedByName || s.approvedBy?.fullName || s.reviewerName || 'Supervisor',
+          handoverAmount: Number(s.submittedAmount ?? s.amount ?? s.handoverAmount ?? 0),
           submittedAt: s.createdAt || s.submittedAt || '',
         })),
     [rawSettlements, userId]
@@ -422,7 +424,7 @@ export const SalesReportsScreen: React.FC<SalesReportsScreenProps> = () => {
                 <div key={s.id} className="p-3.5 space-y-1 text-xs hover:bg-slate-50">
                   <div className="flex items-center justify-between">
                     <span className="font-mono font-semibold text-slate-900">{s.settlementNo}</span>
-                    <Badge variant={s.status === 'ACKNOWLEDGED' ? 'success' : 'warning'}>
+                    <Badge variant={s.status === 'ACKNOWLEDGED' || s.status === 'APPROVED' ? 'success' : 'warning'}>
                       {s.status}
                     </Badge>
                   </div>

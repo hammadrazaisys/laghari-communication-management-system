@@ -1,15 +1,60 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
 import { shiftApiService } from '../../services/shift/shiftApiService';
 import { salesApiService } from '../../services/sales/salesApiService';
 import { counterApiService } from '../../services/counter/counterApiService';
-import { ShiftRecord } from '../../services/shift/shiftMockService';
-import { userMockService } from '../../services/user/userMockService';
 import { Badge } from '../../components/ui/badge';
 import { useToast } from '../../components/ui/toast';
-import { Clock, Plus, Building2, Users, ArrowLeft, AlertCircle } from 'lucide-react';
+import { Clock, Plus, Building2, User, ArrowLeft, AlertCircle, RefreshCw, Layers } from 'lucide-react';
 import { cn } from '../../utils/cn';
+
+interface ShiftSessionRow {
+  id: string;
+  shiftNo: string;
+  userId: string;
+  userName?: string | null;
+  userRole?: string | null;
+  branchId: string;
+  branchName?: string | null;
+  branchCode?: string | null;
+  counterId?: string | null;
+  counterName: string;
+  openingCash: number;
+  status: 'ACTIVE' | 'CLOSED';
+  openedAt: string;
+  closedAt?: string | null;
+  openingSnapshots?: Array<{
+    accountId: string;
+    accountName: string;
+    accountType: string;
+    systemExpectedBalance: number;
+    declaredOpeningBalance: number;
+    variance: number;
+  }>;
+  closingSnapshot?: {
+    expectedCash: number;
+    actualCash: number;
+    variance: number;
+    varianceReason?: string | null;
+    closedById: string;
+    closedByName?: string | null;
+    closedAt: string;
+  } | null;
+}
+
+function formatDateTime(iso?: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('en-PK', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
 
 export const ShiftsScreen: React.FC = () => {
   const { session } = useAuth();
@@ -19,11 +64,12 @@ export const ShiftsScreen: React.FC = () => {
 
   const scopedBranchId = isSuperAdmin ? currentBranchId : session?.assignedBranch || '';
 
-  const [shifts, setShifts] = useState<ShiftRecord[]>([]);
-  const [viewMode, setViewMode] = useState<'list' | 'add'>('list');
+  const [shifts, setShifts] = useState<ShiftSessionRow[]>([]);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'list' | 'open'>('list');
 
-  // Add Shift Form
-  const [shiftName, setShiftName] = useState('Day Shift');
+  // Open Shift form (honest operational session for signed-in operator)
   const [branchId, setBranchId] = useState(() =>
     isSuperAdmin
       ? currentBranchId !== 'ALL'
@@ -31,114 +77,106 @@ export const ShiftsScreen: React.FC = () => {
         : branches[0]?.id || ''
       : session?.assignedBranch || ''
   );
-  const [startTimeLabel, setStartTimeLabel] = useState('12:00 AM');
-  const [endTimeLabel, setEndTimeLabel] = useState('12:00 PM');
-  const [assignedUserId, setAssignedUserId] = useState('');
-  const [status, setStatus] = useState<'ACTIVE' | 'CLOSED'>('ACTIVE');
+  const [counters, setCounters] = useState<Array<{ id: string; name: string; code: string }>>([]);
+  const [counterId, setCounterId] = useState<string>('');
+  const [openingCashInput, setOpeningCashInput] = useState<string>('0');
   const [formError, setFormError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState<boolean>(false);
 
-  const refreshShifts = async () => {
+  const refreshShifts = useCallback(async () => {
+    setIsLoading(true);
+    setLoadError(null);
     try {
-      const res = await shiftApiService.listShifts({ branchId: scopedBranchId && scopedBranchId !== 'ALL' ? scopedBranchId : undefined });
-      setShifts(
-        (res.shifts || []).map((s: any) => {
-          const openCash = Number(s.openingCash || 0);
-          return {
-            id: s.id,
-            shiftName: s.shiftNo || s.counterName || 'Shift',
-            userId: s.userId,
-            userName: s.userId,
-            branchId: s.branchId,
-            branchName: s.branch?.name || s.branchId,
-            counterId: s.counterId || '',
-            counterName: s.counter?.name || s.counterName || 'Counter',
-            startedAt: s.openedAt || new Date().toISOString(),
-            openedAt: s.openedAt || new Date().toISOString(),
-            closedAt: s.closedAt || undefined,
-            status: s.status,
-            openingBalances: { cash: openCash, jazzCash: 0, easyPaisa: 0, loadWallet: 0, accounts: [] },
-            expectedBalances: { cash: openCash, jazzCash: 0, easyPaisa: 0, loadWallet: 0, accounts: [] },
-          } as ShiftRecord;
-        })
-      );
-    } catch {
+      const res = await shiftApiService.listShifts({
+        branchId: scopedBranchId && scopedBranchId !== 'ALL' ? scopedBranchId : undefined,
+      });
+      setShifts(Array.isArray(res?.shifts) ? res.shifts : []);
+    } catch (err: any) {
+      setLoadError(err?.message || 'Failed to load shift sessions.');
       setShifts([]);
+    } finally {
+      setIsLoading(false);
     }
-  };
+  }, [scopedBranchId]);
 
   useEffect(() => {
     refreshShifts();
-    userMockService.refreshUsers().catch(() => {});
-  }, [scopedBranchId]);
+  }, [refreshShifts]);
 
-  const branchSalesUsers = useMemo(() => {
-    const allUsers = userMockService.getUsers(
-      session?.user.role || 'ADMIN',
-      session?.assignedBranch || null
-    );
-    return allUsers.filter(
-      (u) =>
-        u.role === 'SALES' &&
-        u.status === 'ACTIVE' &&
-        (!branchId || u.assignedBranchId === branchId)
-    );
-  }, [session, branchId]);
+  useEffect(() => {
+    if (viewMode !== 'open' || !branchId || branchId === 'ALL') {
+      setCounters([]);
+      setCounterId('');
+      return;
+    }
+    let mounted = true;
+    counterApiService
+      .listCounters({ branchId, status: 'ACTIVE' })
+      .then((res) => {
+        if (!mounted) return;
+        const rows = (res.counters || []).map((c) => ({ id: c.id, name: c.name, code: c.code }));
+        setCounters(rows);
+        setCounterId((prev) => (prev && rows.some((r) => r.id === prev) ? prev : rows[0]?.id || ''));
+      })
+      .catch(() => {
+        if (mounted) setCounters([]);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [viewMode, branchId]);
 
-  const handleOpenAdd = () => {
+  const handleOpenStartForm = () => {
     const defaultBranch = isSuperAdmin
       ? currentBranchId !== 'ALL'
         ? currentBranchId
         : branches[0]?.id || ''
       : session?.assignedBranch || '';
-    setShiftName('Day Shift');
     setBranchId(defaultBranch);
-    setStartTimeLabel('12:00 AM');
-    setEndTimeLabel('12:00 PM');
-    setAssignedUserId('');
-    setStatus('ACTIVE');
+    setOpeningCashInput('0');
     setFormError(null);
-    setViewMode('add');
+    setViewMode('open');
   };
 
-  const handleSaveShift = async (e: React.FormEvent) => {
+  const handleStartShift = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setFormError(null);
 
-    if (!shiftName.trim()) {
-      setFormError('Shift Name is required.');
-      return;
-    }
     if (!branchId || branchId === 'ALL') {
       setFormError('Please select a concrete branch.');
       return;
     }
+    const targetCounter = counters.find((c) => c.id === counterId);
+    if (!targetCounter) {
+      setFormError('No active Counter exists in this branch yet. Add a counter first.');
+      return;
+    }
+    const openCash = Number(openingCashInput);
+    if (openingCashInput.trim() === '' || !Number.isFinite(openCash) || openCash < 0) {
+      setFormError('Opening cash must be a non-negative number.');
+      return;
+    }
 
+    setSubmitting(true);
     try {
-      const ctrRes = await counterApiService.listCounters({ branchId, status: 'ACTIVE' });
-      const targetCounter = (ctrRes.counters || [])[0];
-      if (!targetCounter) {
-        setFormError('No active Counter exists in this branch yet. Add Counter 1 first.');
-        return;
-      }
-      await salesApiService.startShift({
+      const res = await salesApiService.startShift({
         branchId,
         counterId: targetCounter.id,
         counterName: targetCounter.name,
-        openingCash: 0,
+        openingCash: Math.round(openCash * 100) / 100,
       });
-      toast.success(`Shift "${shiftName.trim()}" started and saved to database.`);
+      toast.success(`Shift ${res?.shift?.shiftNo || ''} opened successfully.`);
       await refreshShifts();
       setViewMode('list');
     } catch (err: any) {
-      setFormError(err?.message || 'Could not create shift.');
+      setFormError(err?.message || 'Could not start shift.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  const handleToggleStatus = (_shiftId: string) => {
-    toast.info('Close an active shift through Shift Reconciliation to maintain cash integrity.');
-  };
-
-  if (viewMode === 'add') {
+  if (viewMode === 'open') {
     return (
       <div className="space-y-4">
         <div className="flex items-center gap-2">
@@ -150,12 +188,14 @@ export const ShiftsScreen: React.FC = () => {
             <ArrowLeft className="h-5 w-5" />
           </button>
           <div>
-            <h2 className="text-lg font-semibold text-slate-900 leading-tight">Add Shift</h2>
-            <p className="text-xs text-slate-500">Configure a branch operational shift schedule</p>
+            <h2 className="text-lg font-semibold text-slate-900 leading-tight">Open Counter Shift</h2>
+            <p className="text-xs text-slate-500">
+              Starts a live operational shift session for {session?.user.fullName || 'current user'}
+            </p>
           </div>
         </div>
 
-        <form onSubmit={handleSaveShift} className="space-y-3.5">
+        <form onSubmit={handleStartShift} className="space-y-3.5">
           <div className="p-4 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-3.5">
             {formError && (
               <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-medium flex items-start gap-2">
@@ -166,29 +206,12 @@ export const ShiftsScreen: React.FC = () => {
 
             <div>
               <label className="text-xs font-semibold text-slate-700 block mb-1">
-                Shift Name <span className="text-rose-500">*</span>
-              </label>
-              <input
-                type="text"
-                required
-                placeholder="e.g. Day Shift"
-                value={shiftName}
-                onChange={(e) => setShiftName(e.target.value)}
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-orange-500"
-              />
-            </div>
-
-            <div>
-              <label className="text-xs font-semibold text-slate-700 block mb-1">
                 Branch <span className="text-rose-500">*</span>
               </label>
               {isSuperAdmin ? (
                 <select
                   value={branchId}
-                  onChange={(e) => {
-                    setBranchId(e.target.value);
-                    setAssignedUserId('');
-                  }}
+                  onChange={(e) => setBranchId(e.target.value)}
                   className="w-full h-11 px-3 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-orange-500"
                 >
                   <option value="">Select Branch</option>
@@ -205,71 +228,54 @@ export const ShiftsScreen: React.FC = () => {
               )}
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs font-semibold text-slate-700 block mb-1">
-                  Start Time <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="12:00 AM"
-                  value={startTimeLabel}
-                  onChange={(e) => setStartTimeLabel(e.target.value)}
-                  className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-orange-500"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-semibold text-slate-700 block mb-1">
-                  End Time <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="12:00 PM"
-                  value={endTimeLabel}
-                  onChange={(e) => setEndTimeLabel(e.target.value)}
-                  className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-orange-500"
-                />
-              </div>
+            <div>
+              <label className="text-xs font-semibold text-slate-700 block mb-1">
+                Active Counter <span className="text-rose-500">*</span>
+              </label>
+              <select
+                value={counterId}
+                onChange={(e) => setCounterId(e.target.value)}
+                className="w-full h-11 px-3 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-orange-500"
+              >
+                {counters.length === 0 ? (
+                  <option value="">No active counters in selected branch</option>
+                ) : (
+                  counters.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.code})
+                    </option>
+                  ))
+                )}
+              </select>
             </div>
 
             <div>
               <label className="text-xs font-semibold text-slate-700 block mb-1">
-                Assigned Users (Cashier)
+                Opening Physical Cash (PKR) <span className="text-rose-500">*</span>
               </label>
-              <select
-                value={assignedUserId}
-                onChange={(e) => setAssignedUserId(e.target.value)}
-                className="w-full h-11 px-3 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-orange-500"
-              >
-                <option value="">Auto-assign active branch Cashier</option>
-                {branchSalesUsers.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.fullName}
-                  </option>
-                ))}
-              </select>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                required
+                value={openingCashInput}
+                onChange={(e) => setOpeningCashInput(e.target.value)}
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-orange-500"
+              />
             </div>
 
-            <div>
-              <label className="text-xs font-semibold text-slate-700 block mb-1">Status</label>
-              <select
-                value={status}
-                onChange={(e) => setStatus(e.target.value as 'ACTIVE' | 'CLOSED')}
-                className="w-full h-11 px-3 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-orange-500"
-              >
-                <option value="ACTIVE">Active</option>
-                <option value="CLOSED">Inactive</option>
-              </select>
-            </div>
+            <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+              Note: Opening a shift from this screen creates a live register session under your
+              signed-in account. Closed shifts are immutable and cannot be re-activated.
+            </p>
           </div>
 
           <button
             type="submit"
-            className="w-full h-11 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold text-xs shadow-xs cursor-pointer"
+            disabled={submitting}
+            className="w-full h-11 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold text-xs shadow-xs cursor-pointer disabled:opacity-50"
           >
-            Save Shift
+            {submitting ? 'Opening Shift...' : 'Open Shift'}
           </button>
         </form>
       </div>
@@ -280,42 +286,60 @@ export const ShiftsScreen: React.FC = () => {
     <div className="space-y-3.5">
       <div className="flex items-center justify-between gap-2">
         <div>
-          <h2 className="text-lg font-semibold text-slate-900 leading-tight">Shifts</h2>
+          <h2 className="text-lg font-semibold text-slate-900 leading-tight">Shift Sessions</h2>
           <p className="text-xs text-slate-500">
             {isSuperAdmin
-              ? 'Branch shift schedules and cashier assignments'
-              : `Shift schedule for ${currentBranch?.name || 'Assigned Branch'}`}
+              ? 'Operational cashier shifts and closing reconciliations across branches'
+              : `Operational shift sessions for ${currentBranch?.name || 'Assigned Branch'}`}
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleOpenAdd}
-          className="h-10 px-3.5 rounded-xl bg-orange-500 hover:bg-orange-600 active:scale-98 text-white font-semibold text-xs flex items-center gap-1.5 shadow-xs transition-all cursor-pointer shrink-0"
-        >
-          <Plus className="h-4 w-4" />
-          <span>Add Shift</span>
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={refreshShifts}
+            disabled={isLoading}
+            aria-label="Refresh shift sessions"
+            className="h-10 w-10 rounded-xl border border-slate-200 bg-white text-slate-600 hover:text-slate-900 flex items-center justify-center cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={cn('h-4 w-4', isLoading && 'animate-spin')} />
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenStartForm}
+            className="h-10 px-3.5 rounded-xl bg-orange-500 hover:bg-orange-600 active:scale-98 text-white font-semibold text-xs flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
+          >
+            <Plus className="h-4 w-4" />
+            <span>Open Shift</span>
+          </button>
+        </div>
       </div>
 
-      {shifts.length === 0 ? (
+      {loadError && (
+        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-start gap-2">
+          <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+          <span>{loadError}</span>
+        </div>
+      )}
+
+      {isLoading ? (
+        <div className="p-8 rounded-xl bg-white border border-slate-200/90 shadow-2xs text-center text-xs text-slate-400">
+          Loading shift sessions from PostgreSQL...
+        </div>
+      ) : shifts.length === 0 ? (
         <div className="p-8 rounded-xl bg-white border border-slate-200/90 shadow-2xs text-center flex flex-col items-center justify-center">
           <Clock className="h-8 w-8 text-slate-300 mb-2" />
-          <h4 className="text-xs font-semibold text-slate-800">No shifts configured</h4>
+          <h4 className="text-xs font-semibold text-slate-800">No shift sessions recorded</h4>
           <p className="text-[11px] text-slate-500 mt-0.5">
-            Tap Add Shift to configure Day Shift for this branch.
+            Shifts opened by cashiers or managers appear here with opening and closing snapshots.
           </p>
         </div>
       ) : (
         <div className="space-y-2.5">
           {shifts.map((shift) => {
             const isActive = shift.status === 'ACTIVE';
-            const assignedCount = shift.assignedUserIds?.length || (shift.userId ? 1 : 0);
-            const displayTitle = shift.shiftName || 'Day Shift';
-            const timeWindow =
-              shift.startTimeLabel && shift.endTimeLabel
-                ? `${shift.startTimeLabel} - ${shift.endTimeLabel}`
-                : '12:00 AM - 12:00 PM';
+            const snap = shift.closingSnapshot;
+            const varianceNum = snap ? Number(snap.variance || 0) : 0;
 
             return (
               <div
@@ -324,50 +348,120 @@ export const ShiftsScreen: React.FC = () => {
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="h-10 w-10 rounded-xl bg-orange-50 border border-orange-200 text-orange-600 flex items-center justify-center shrink-0">
+                    <div
+                      className={cn(
+                        'h-10 w-10 rounded-xl border flex items-center justify-center shrink-0',
+                        isActive
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-600'
+                          : 'bg-slate-50 border-slate-200 text-slate-500'
+                      )}
+                    >
                       <Clock className="h-5 w-5" />
                     </div>
                     <div className="min-w-0">
-                      <h3 className="text-sm font-semibold text-slate-900 leading-tight truncate">
-                        {displayTitle}
+                      <h3 className="text-sm font-mono font-semibold text-slate-900 leading-tight truncate">
+                        {shift.shiftNo}
                       </h3>
-                      <p className="text-xs text-slate-600 font-medium mt-0.5">{timeWindow}</p>
+                      <p className="text-xs text-slate-600 font-medium mt-0.5 flex items-center gap-1 flex-wrap">
+                        <Layers className="h-3 w-3 text-slate-400 shrink-0" />
+                        <span>{shift.counterName}</span>
+                        <span className="text-slate-300">·</span>
+                        <span>Opened {formatDateTime(shift.openedAt)}</span>
+                      </p>
+                      {!isActive && shift.closedAt && (
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Closed {formatDateTime(shift.closedAt)}
+                          {snap?.closedByName && snap.closedById !== shift.userId
+                            ? ` · By ${snap.closedByName}`
+                            : ''}
+                        </p>
+                      )}
                     </div>
                   </div>
 
                   <Badge variant={isActive ? 'success' : 'default'} size="sm">
-                    {isActive ? 'Active' : 'Inactive'}
+                    {isActive ? 'ACTIVE' : 'CLOSED'}
                   </Badge>
                 </div>
 
-                <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-xs text-slate-600">
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                    <span className="inline-flex items-center gap-1">
-                      <Building2 className="h-3.5 w-3.5 text-slate-400" />
-                      <span>Branch: {shift.branchName}</span>
+                <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+                  <span className="inline-flex items-center gap-1">
+                    <Building2 className="h-3.5 w-3.5 text-slate-400" />
+                    <span>
+                      {shift.branchName || shift.branchId}
+                      {shift.branchCode ? ` (${shift.branchCode})` : ''}
                     </span>
-                    <span className="inline-flex items-center gap-1">
-                      <Users className="h-3.5 w-3.5 text-slate-400" />
-                      <span>
-                        Assigned Users: {assignedCount}
-                        {shift.userName ? ` (${shift.userName})` : ''}
-                      </span>
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <User className="h-3.5 w-3.5 text-slate-400" />
+                    <span>
+                      Cashier: <strong className="text-slate-900">{shift.userName || 'Unknown User'}</strong>
                     </span>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => handleToggleStatus(shift.id)}
-                    className={cn(
-                      'px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer shrink-0',
-                      isActive
-                        ? 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                        : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                    )}
-                  >
-                    {isActive ? 'Set Inactive' : 'Activate'}
-                  </button>
+                  </span>
                 </div>
+
+                <div
+                  className={cn(
+                    'grid gap-1.5 text-[11px] bg-slate-50 rounded-lg px-2.5 py-2 border border-slate-100 tabular-nums',
+                    snap ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-1'
+                  )}
+                >
+                  <div>
+                    <span className="text-slate-400 block text-[9.5px]">Opening Cash</span>
+                    <strong className="font-mono text-slate-900">
+                      Rs {Number(shift.openingCash || 0).toLocaleString()}
+                    </strong>
+                  </div>
+                  {snap && (
+                    <>
+                      <div>
+                        <span className="text-slate-400 block text-[9.5px]">Expected Cash</span>
+                        <strong className="font-mono text-slate-800">
+                          Rs {Number(snap.expectedCash || 0).toLocaleString()}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 block text-[9.5px]">Counted Cash</span>
+                        <strong className="font-mono text-slate-900">
+                          Rs {Number(snap.actualCash || 0).toLocaleString()}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 block text-[9.5px]">Variance</span>
+                        <strong
+                          className={cn(
+                            'font-mono',
+                            varianceNum === 0 ? 'text-emerald-700' : 'text-rose-700'
+                          )}
+                        >
+                          {varianceNum > 0 ? '+' : ''}Rs {varianceNum.toLocaleString()}
+                        </strong>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {snap?.varianceReason && (
+                  <p className="text-[10.5px] text-slate-600 italic bg-slate-50 px-2.5 py-1.5 rounded-lg border border-slate-100">
+                    Closing Remarks / Variance Reason: {snap.varianceReason}
+                  </p>
+                )}
+
+                {Array.isArray(shift.openingSnapshots) && shift.openingSnapshots.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {shift.openingSnapshots.map((os) => (
+                      <span
+                        key={os.accountId}
+                        className="text-[10px] font-mono bg-blue-50 text-blue-800 border border-blue-200 px-2 py-0.5 rounded-md"
+                      >
+                        {os.accountName}: Rs {Number(os.declaredOpeningBalance || 0).toLocaleString()}
+                        {Number(os.variance || 0) !== 0
+                          ? ` (var ${Number(os.variance) > 0 ? '+' : ''}Rs ${Number(os.variance).toLocaleString()})`
+                          : ''}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
             );
           })}

@@ -67,7 +67,7 @@ export const ReportHeader: React.FC<ReportHeaderProps> = ({
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            title="Export Excel CSV"
+            title="Export Excel (.xlsx)"
             onClick={() => handleOpenExport('EXCEL')}
             className="p-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-200 text-slate-600 cursor-pointer transition-colors shadow-2xs"
           >

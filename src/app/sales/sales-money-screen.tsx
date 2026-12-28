@@ -25,9 +25,8 @@ import {
 import { cn } from '../../utils/cn';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
-import { paymentAccountMockService, PaymentAccount } from '../../services/account/paymentAccountMockService';
-import { shiftMockService, ShiftRecord } from '../../services/shift/shiftMockService';
-import { moneyServiceMockService } from '../../services/moneyService/moneyServiceMockService';
+import type { PaymentAccount } from '../../services/account/paymentAccountMockService';
+import type { ShiftRecord } from '../../services/shift/shiftMockService';
 import { moneyServiceDraftService } from '../../services/moneyService/moneyServiceDraftService';
 import { MoneyServiceTransaction, MoneyServiceTransactionType, MoneyServiceDraft } from '../../types/moneyService';
 import { moneyServicesApiService } from '../../services/moneyService/moneyServicesApiService';

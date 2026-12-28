@@ -1,9 +1,8 @@
 /**
- * Expenses Reporting Engine
- * Reads strictly from canonical expenseMockService.
- *
- * Core Rule:
- * Inventory purchases and supplier payments are NOT operating expenses!
+ * @deprecated LEGACY OFFLINE TEST HELPER ONLY (BUG-EL-03).
+ * Zero live UI screens (`src/app/**`, `src/components/**`) call this module.
+ * All production/live reporting uses PostgreSQL-backed `GET /api/v1/reports/center`.
+ * Retained solely for legacy offline unit tests under `src/tests/`.
  */
 
 import { expenseMockService } from '../expense/expenseMockService';

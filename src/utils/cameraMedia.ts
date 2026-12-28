@@ -126,10 +126,14 @@ export function captureVideoFrameDataUrl(video: HTMLVideoElement): string | null
   }
 }
 
+import { decodeCode128FromSource } from './code128Decoder';
+
 export async function detectBarcodeFromSource(
   source: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement
 ): Promise<string | null> {
   if (typeof window === 'undefined') return null;
+
+  // 1. Native BarcodeDetector when available (Android WebView, ChromeOS, macOS)
   const BarcodeDetectorCtor = (
     window as unknown as {
       BarcodeDetector?: new (opts?: { formats?: string[] }) => {
@@ -137,14 +141,22 @@ export async function detectBarcodeFromSource(
       };
     }
   ).BarcodeDetector;
-  if (!BarcodeDetectorCtor) return null;
+  if (BarcodeDetectorCtor) {
+    try {
+      const detector = new BarcodeDetectorCtor({
+        formats: ['code_128', 'code_39', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'qr_code'],
+      });
+      const results = await detector.detect(source);
+      const val = results?.[0]?.rawValue?.trim();
+      if (val) return val;
+    } catch {
+      // Fall through to pure-TS Code 128 decoder
+    }
+  }
+
+  // 2. Cross-browser pure-TS Code 128 decoder fallback (Windows Chrome, Firefox, Safari)
   try {
-    const detector = new BarcodeDetectorCtor({
-      formats: ['code_128', 'code_39', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'qr_code'],
-    });
-    const results = await detector.detect(source);
-    const val = results?.[0]?.rawValue?.trim();
-    return val || null;
+    return decodeCode128FromSource(source);
   } catch {
     return null;
   }

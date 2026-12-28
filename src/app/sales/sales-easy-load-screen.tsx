@@ -1125,13 +1125,18 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setSaleType('PACKAGE')}
+                onClick={() => {
+                  setSaleType('PACKAGE');
+                  if (!selectedProviderId && packages.length > 0) {
+                    setSelectedProviderId(packages[0].providerId);
+                  }
+                }}
                 className={cn(
                   'py-1.5 rounded-lg font-semibold transition-all cursor-pointer',
                   saleType === 'PACKAGE' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
                 )}
               >
-                Package Sale ({providerPackages.length})
+                Package Sale ({selectedProviderId ? providerPackages.length : packages.length})
               </button>
             </div>
 

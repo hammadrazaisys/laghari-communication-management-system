@@ -52,6 +52,16 @@ export const ManagementMoneyScreen: React.FC = () => {
   const canManageAccounts = session?.user.role === 'SUPER_ADMIN' || session?.user.role === 'ADMIN';
   const branchScope = isSuperAdmin ? currentBranchId : session?.assignedBranch || '';
 
+  const resolveBranchLabel = useCallback(
+    (branchIdOrName?: string): string => {
+      if (!branchIdOrName) return '—';
+      const found = branches.find((b) => b.id === branchIdOrName || b.code === branchIdOrName);
+      if (found) return `${found.name} (${found.code})`;
+      return branchIdOrName;
+    },
+    [branches]
+  );
+
   const [activeTab, setActiveTab] = useState<SimpleMoneyTab>('accounts');
   const [discardDraftId, setDiscardDraftId] = useState<string | null>(null);
   const [historyAccountId, setHistoryAccountId] = useState<string | null>(null);
@@ -395,7 +405,7 @@ export const ManagementMoneyScreen: React.FC = () => {
             <h2 className="text-base font-semibold text-slate-900">{historyAccount.name}</h2>
             <p className="text-[11px] text-slate-500 font-mono">
               {historyAccount.provider} ({historyAccount.type}) · {historyAccount.accountNumber} ·{' '}
-              {historyAccount.branchName}
+              {resolveBranchLabel(historyAccount.branchName || historyAccount.branchId)}
             </p>
             <div className="mt-1 flex items-center gap-2 flex-wrap text-[10px]">
               <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
@@ -784,7 +794,7 @@ export const ManagementMoneyScreen: React.FC = () => {
                       </p>
                       <p className="text-[10.5px] text-slate-400 inline-flex items-center gap-1 mt-0.5">
                         <Building2 className="h-3 w-3" />
-                        <span>{acc.branchName}</span>
+                        <span>{resolveBranchLabel(acc.branchName || acc.branchId)}</span>
                         {acc.capabilities?.includes('BUSINESS_PAYMENT') &&
                           acc.capabilities?.includes('MONEY_SERVICE') && (
                             <span className="ml-1 px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 text-[9.5px] font-medium">
@@ -1019,7 +1029,7 @@ export const ManagementMoneyScreen: React.FC = () => {
                       <span className="font-mono">{txn.officialReference}</span>
                     </p>
                     <p className="text-[10px] text-slate-400 mt-0.5 truncate">
-                      {txn.userName} · {txn.branchName} · {new Date(txn.postedAt || txn.createdAt).toLocaleString()}
+                      {txn.userName} · {resolveBranchLabel(txn.branchName || txn.branchId)} · {new Date(txn.postedAt || txn.createdAt).toLocaleString()}
                     </p>
                   </div>
 

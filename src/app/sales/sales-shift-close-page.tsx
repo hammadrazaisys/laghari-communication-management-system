@@ -3,6 +3,7 @@ import { AlertCircle, AlertTriangle, StopCircle } from 'lucide-react';
 import { useAuth } from '../../store/authContext';
 import { shiftApiService } from '../../services/shift/shiftApiService';
 import { salesApiService } from '../../services/sales/salesApiService';
+import { accountApiService } from '../../services/account/accountApiService';
 import { useBranch } from '../../store/branchContext';
 import { SHIFT_VARIANCE_TOLERANCE } from '../../services/shift/shiftMockService';
 import { WorkflowPageLayout } from '../../components/layout/workflow-page-layout';
@@ -20,31 +21,45 @@ export const SalesShiftClosePage: React.FC<SalesShiftClosePageProps> = ({
 }) => {
   const { session } = useAuth();
   const { currentBranch } = useBranch();
-  const userId = session?.user.id || 'usr-sales-001';
+  const userId = session?.user.id || '';
   const branchId = session?.assignedBranch || currentBranch?.id || '';
   const branchName = currentBranch?.name || 'Selected Branch';
 
   const [activeShift, setActiveShift] = useState<any | null>(null);
+  const [summaryData, setSummaryData] = useState<any | null>(null);
+  const [digitalAccounts, setDigitalAccounts] = useState<any[]>([]);
   const [expectedCashAmount, setExpectedCashAmount] = useState<number>(0);
   const [loadingShift, setLoadingShift] = useState<boolean>(true);
   const [actualCashInput, setActualCashInput] = useState<string>('');
-  const [actualJazzCashInput, setActualJazzCashInput] = useState<string>('0');
-  const [actualEasyPaisaInput, setActualEasyPaisaInput] = useState<string>('0');
-  const [actualLoadWalletInput, setActualLoadWalletInput] = useState<string>('0');
+  const [varianceReasonInput, setVarianceReasonInput] = useState<string>('');
+  const [closeError, setCloseError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState<boolean>(false);
 
   useEffect(() => {
     let active = true;
     setLoadingShift(true);
-    salesApiService
-      .getActiveShift(branchId && branchId !== 'ALL' ? branchId : undefined)
-      .then(async (res) => {
+    const scopeBranch = branchId && branchId !== 'ALL' ? branchId : undefined;
+    Promise.all([
+      salesApiService.getActiveShift(scopeBranch),
+      scopeBranch ? accountApiService.listAccounts(scopeBranch).catch(() => ({ accounts: [] })) : Promise.resolve({ accounts: [] }),
+    ])
+      .then(async ([res, accRes]) => {
         if (!active) return;
         const sh = res?.shift || null;
         setActiveShift(sh);
+        setDigitalAccounts(
+          (accRes?.accounts || []).filter(
+            (a: any) =>
+              a.status === 'ACTIVE' &&
+              a.type !== 'PHYSICAL_CASH' &&
+              (a.assignedUserIds || []).includes(userId)
+          )
+        );
         if (sh) {
           try {
             const sum = await shiftApiService.getShiftSummary(sh.id);
             if (!active) return;
+            setSummaryData(sum);
             const exp = Number(sum?.expectedCash ?? sh.openingCash ?? 0);
             setExpectedCashAmount(exp);
             setActualCashInput(String(exp));
@@ -65,55 +80,52 @@ export const SalesShiftClosePage: React.FC<SalesShiftClosePageProps> = ({
       active = false;
     };
   }, [userId, branchId]);
-  const [varianceReasonInput, setVarianceReasonInput] = useState<string>('');
-  const [closeNotesInput, setCloseNotesInput] = useState<string>('');
-  const [closeError, setCloseError] = useState<string | null>(null);
 
-  const closeVariances = useMemo(() => {
-  if (!activeShift) {
-      return { cashVar: 0, jcVar: 0, epVar: 0, loadVar: 0, totalVar: 0 };
-    }
-    const actCash = Number(actualCashInput) || 0;
-    const actJc = Number(actualJazzCashInput) || 0;
-    const actEp = Number(actualEasyPaisaInput) || 0;
-    const actLoad = Number(actualLoadWalletInput) || 0;
+  const parsedActual = useMemo(() => {
+    const raw = actualCashInput.trim();
+    const num = Number(raw);
+    const valid = raw !== '' && Number.isFinite(num) && num >= 0;
+    const rounded = valid ? Math.round(num * 100) / 100 : 0;
+    const cashVar = valid ? Math.round((rounded - expectedCashAmount) * 100) / 100 : 0;
+    return { valid, amount: rounded, cashVar };
+  }, [actualCashInput, expectedCashAmount]);
 
-    const expJc = Number(activeShift.expectedBalances?.jazzCash ?? 0);
-    const expEp = Number(activeShift.expectedBalances?.easyPaisa ?? 0);
-    const expLoad = Number(activeShift.expectedBalances?.loadWallet ?? 0);
-    const cashVar = actCash - expectedCashAmount;
-    const jcVar = actJc - expJc;
-    const epVar = actEp - expEp;
-    const loadVar = actLoad - expLoad;
-    const totalVar = Math.abs(cashVar) + Math.abs(jcVar) + Math.abs(epVar) + Math.abs(loadVar);
-
-    return { cashVar, jcVar, epVar, loadVar, totalVar };
-  }, [
-    activeShift,
-    expectedCashAmount,
-    actualCashInput,
-    actualJazzCashInput,
-    actualEasyPaisaInput,
-    actualLoadWalletInput,
-  ]);
+  const requiresVarianceReason = parsedActual.valid && parsedActual.cashVar !== 0;
+  const exceedsTolerance =
+    parsedActual.valid && Math.abs(parsedActual.cashVar) > SHIFT_VARIANCE_TOLERANCE;
 
   const handleConfirmCloseShift = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!activeShift) return;
+    if (!activeShift || submitting) return;
     setCloseError(null);
 
-    const actCash = Math.max(0, Number(actualCashInput) || 0);
+    if (!parsedActual.valid) {
+      setCloseError('Please enter a valid non-negative counted cash amount.');
+      return;
+    }
+
+    const trimmedReason = varianceReasonInput.trim();
+    if (requiresVarianceReason && trimmedReason.length < 3) {
+      setCloseError(
+        'A variance explanation reason (at least 3 characters) is required whenever counted cash differs from expected cash.'
+      );
+      return;
+    }
+
+    setSubmitting(true);
     try {
       await shiftApiService.closeShift({
         shiftId: activeShift.id,
         branchId: activeShift.branchId || session?.assignedBranch || '',
-        actualCash: actCash,
-        varianceReason: varianceReasonInput.trim() || closeNotesInput.trim() || undefined,
+        actualCash: parsedActual.amount,
+        varianceReason: trimmedReason || undefined,
       });
       if (onSuccess) onSuccess();
       else onBack();
     } catch (err: any) {
       setCloseError(err?.message || 'Failed to submit shift closing.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -157,10 +169,14 @@ export const SalesShiftClosePage: React.FC<SalesShiftClosePageProps> = ({
     );
   }
 
+  const openingSnapshots: any[] = Array.isArray(activeShift.openingSnapshots)
+    ? activeShift.openingSnapshots
+    : [];
+
   return (
     <WorkflowPageLayout
       title="Close Shift Reconciliation"
-      subtitle={`${activeShift.id} · ${activeShift.counterName || 'Counter'}`}
+      subtitle={`${activeShift.shiftNo || activeShift.id} · ${activeShift.counterName || 'Counter'}`}
       branchLabel={branchName}
       isBranchLocked={true}
       onBack={onBack}
@@ -171,6 +187,7 @@ export const SalesShiftClosePage: React.FC<SalesShiftClosePageProps> = ({
             type="button"
             variant="outline"
             onClick={onBack}
+            disabled={submitting}
             className="flex-1 h-10 text-xs font-semibold border-stone-300 text-stone-700"
           >
             Cancel
@@ -178,17 +195,18 @@ export const SalesShiftClosePage: React.FC<SalesShiftClosePageProps> = ({
           <Button
             type="button"
             variant="destructive"
+            disabled={submitting}
             onClick={() => handleConfirmCloseShift()}
             className="flex-[1.5] h-10 text-xs font-semibold"
           >
-            Submit Shift Closing
+            {submitting ? 'Closing Shift...' : 'Submit Shift Closing'}
           </Button>
         </>
       }
     >
       <p className="text-xs text-slate-600 leading-relaxed">
-        Count actual physical cash and SIM/wallet balances. System expected balances are read-only
-        to enforce tamper-proof custody variance auditing.
+        Count actual physical cash in your drawer. System expected cash is calculated from live
+        shift transactions and cannot be edited. Any non-zero variance requires a written explanation.
       </p>
 
       {closeError && (
@@ -199,10 +217,9 @@ export const SalesShiftClosePage: React.FC<SalesShiftClosePageProps> = ({
       )}
 
       <form onSubmit={handleConfirmCloseShift} className="space-y-3.5 text-xs">
-        {/* 1. Physical Till Cash */}
-        <div className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-2">
+        <div className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-2.5">
           <div className="flex items-center justify-between font-semibold text-slate-800 gap-2">
-            <span>1. Physical Cash Till</span>
+            <span>Physical Cash Till Reconciliation</span>
             <span className="text-[11px] text-slate-500 font-normal">
               Expected:{' '}
               <strong className="text-slate-900 font-mono">
@@ -210,13 +227,60 @@ export const SalesShiftClosePage: React.FC<SalesShiftClosePageProps> = ({
               </strong>
             </span>
           </div>
+
+          {summaryData && (
+            <p className="text-[10px] text-slate-500 bg-slate-50 border border-slate-100 rounded-lg px-2.5 py-1.5 tabular-nums">
+              Open Rs {Number(summaryData.openingCash || 0).toLocaleString()}
+              {Number(summaryData.posCashIn || 0) > 0
+                ? ` · +POS Rs ${Number(summaryData.posCashIn).toLocaleString()}`
+                : ''}
+              {Number(summaryData.customerCashIn || 0) > 0
+                ? ` · +Cust Rs ${Number(summaryData.customerCashIn).toLocaleString()}`
+                : ''}
+              {Number(summaryData.moneyServiceIn || 0) > 0
+                ? ` · +MS In Rs ${Number(summaryData.moneyServiceIn).toLocaleString()}`
+                : ''}
+              {Number(summaryData.easyLoadIn || 0) > 0
+                ? ` · +Load Rs ${Number(summaryData.easyLoadIn).toLocaleString()}`
+                : ''}
+              {Number(summaryData.managementCashIn || 0) > 0
+                ? ` · +Trf In Rs ${Number(summaryData.managementCashIn).toLocaleString()}`
+                : ''}
+              {Number(summaryData.supplierRefundsIn || 0) > 0
+                ? ` · +Sup Ref Rs ${Number(summaryData.supplierRefundsIn).toLocaleString()}`
+                : ''}
+              {Number(summaryData.cashRefundsOut || 0) > 0
+                ? ` · -Refund Rs ${Number(summaryData.cashRefundsOut).toLocaleString()}`
+                : ''}
+              {Number(summaryData.moneyServiceOut || 0) > 0
+                ? ` · -MS Out Rs ${Number(summaryData.moneyServiceOut).toLocaleString()}`
+                : ''}
+              {Number(summaryData.cashExpensesOut || 0) > 0
+                ? ` · -Exp Rs ${Number(summaryData.cashExpensesOut).toLocaleString()}`
+                : ''}
+              {Number(summaryData.handoversOut || 0) > 0
+                ? ` · -Handover Rs ${Number(summaryData.handoversOut).toLocaleString()}`
+                : ''}
+              {Number(summaryData.cashTransfersOut || 0) > 0
+                ? ` · -Trf Out Rs ${Number(summaryData.cashTransfersOut).toLocaleString()}`
+                : ''}
+              {Number(summaryData.cashPurchasesOut || 0) > 0
+                ? ` · -Pur Rs ${Number(summaryData.cashPurchasesOut).toLocaleString()}`
+                : ''}
+              {Number(summaryData.supplierPaymentsOut || 0) > 0
+                ? ` · -Sup Pay Rs ${Number(summaryData.supplierPaymentsOut).toLocaleString()}`
+                : ''}
+            </p>
+          )}
+
           <div>
             <label className="text-[11px] font-semibold text-slate-600 block mb-1">
-              Counted Actual Cash (PKR)
+              Counted Actual Cash (PKR) <span className="text-red-500">*</span>
             </label>
             <input
               type="number"
               min="0"
+              step="0.01"
               required
               value={actualCashInput}
               onChange={(e) => setActualCashInput(e.target.value)}
@@ -228,131 +292,71 @@ export const SalesShiftClosePage: React.FC<SalesShiftClosePageProps> = ({
             <span
               className={cn(
                 'font-semibold font-mono',
-                closeVariances.cashVar === 0 ? 'text-emerald-700' : 'text-rose-600'
+                !parsedActual.valid || parsedActual.cashVar === 0 ? 'text-emerald-700' : 'text-rose-600'
               )}
             >
-              {closeVariances.cashVar > 0 ? '+' : ''}Rs {closeVariances.cashVar.toLocaleString()}
+              {parsedActual.valid
+                ? `${parsedActual.cashVar > 0 ? '+' : ''}Rs ${parsedActual.cashVar.toLocaleString()}`
+                : 'Invalid amount'}
             </span>
           </div>
         </div>
 
-        {/* 2. JazzCash */}
-        <div className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-2">
-          <div className="flex items-center justify-between font-semibold text-slate-800 gap-2">
-            <span>2. JazzCash Merchant SIM</span>
-            <span className="text-[11px] text-slate-500 font-normal">
-              Expected:{' '}
-              <strong className="text-slate-900 font-mono">
-                Rs {Number(activeShift.expectedBalances?.jazzCash ?? 0).toLocaleString()}
-              </strong>
-            </span>
+        {(openingSnapshots.length > 0 || digitalAccounts.length > 0) && (
+          <div className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-slate-800">
+                Digital &amp; Load Wallets (Ledger Reference)
+              </span>
+              <span className="text-[10px] text-slate-400 font-medium">Read-only</span>
+            </div>
+            <div className="space-y-1.5">
+              {(openingSnapshots.length > 0
+                ? openingSnapshots.map((sn) => {
+                    const live = digitalAccounts.find((a) => a.id === sn.accountId);
+                    return {
+                      id: sn.accountId,
+                      name: sn.accountName,
+                      opening: Number(sn.declaredOpeningBalance || 0),
+                      current: live ? Number(live.currentBalance || 0) : Number(sn.systemExpectedBalance || 0),
+                    };
+                  })
+                : digitalAccounts.map((a) => ({
+                    id: a.id,
+                    name: a.name,
+                    opening: null as number | null,
+                    current: Number(a.currentBalance || 0),
+                  }))
+              ).map((w) => (
+                <div
+                  key={w.id}
+                  className="flex items-center justify-between text-[11px] bg-slate-50 rounded-lg px-2.5 py-2 border border-slate-100"
+                >
+                  <span className="font-medium text-slate-700 truncate pr-2">{w.name}</span>
+                  <span className="font-mono text-slate-900 shrink-0">
+                    Rs {w.current.toLocaleString()}
+                    {w.opening !== null ? (
+                      <span className="text-[10px] text-slate-400">
+                        {' '}
+                        (Open Rs {w.opening.toLocaleString()})
+                      </span>
+                    ) : null}
+                  </span>
+                </div>
+              ))}
+            </div>
           </div>
-          <div>
-            <label className="text-[11px] font-semibold text-slate-600 block mb-1">
-              Actual Phone Balance (PKR)
-            </label>
-            <input
-              type="number"
-              min="0"
-              required
-              value={actualJazzCashInput}
-              onChange={(e) => setActualJazzCashInput(e.target.value)}
-              className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white font-semibold text-xs text-slate-900 focus:outline-none focus:border-orange-500"
-            />
-          </div>
-          <div className="flex justify-between text-[11px]">
-            <span className="text-slate-400">JazzCash Variance:</span>
-            <span
-              className={cn(
-                'font-semibold font-mono',
-                closeVariances.jcVar === 0 ? 'text-emerald-700' : 'text-rose-600'
-              )}
-            >
-              {closeVariances.jcVar > 0 ? '+' : ''}Rs {closeVariances.jcVar.toLocaleString()}
-            </span>
-          </div>
-        </div>
+        )}
 
-        {/* 3. Easypaisa */}
-        <div className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-2">
-          <div className="flex items-center justify-between font-semibold text-slate-800 gap-2">
-            <span>3. Easypaisa Float Wallet</span>
-            <span className="text-[11px] text-slate-500 font-normal">
-              Expected:{' '}
-              <strong className="text-slate-900 font-mono">
-                Rs {Number(activeShift.expectedBalances?.easyPaisa ?? 0).toLocaleString()}
-              </strong>
-            </span>
-          </div>
-          <div>
-            <label className="text-[11px] font-semibold text-slate-600 block mb-1">
-              Actual Phone Balance (PKR)
-            </label>
-            <input
-              type="number"
-              min="0"
-              required
-              value={actualEasyPaisaInput}
-              onChange={(e) => setActualEasyPaisaInput(e.target.value)}
-              className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white font-semibold text-xs text-slate-900 focus:outline-none focus:border-orange-500"
-            />
-          </div>
-          <div className="flex justify-between text-[11px]">
-            <span className="text-slate-400">Easypaisa Variance:</span>
-            <span
-              className={cn(
-                'font-semibold font-mono',
-                closeVariances.epVar === 0 ? 'text-emerald-700' : 'text-rose-600'
-              )}
-            >
-              {closeVariances.epVar > 0 ? '+' : ''}Rs {closeVariances.epVar.toLocaleString()}
-            </span>
-          </div>
-        </div>
-
-        {/* 4. Load Wallet */}
-        <div className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-2">
-          <div className="flex items-center justify-between font-semibold text-slate-800 gap-2">
-            <span>4. Easy Load Balance Pool</span>
-            <span className="text-[11px] text-slate-500 font-normal">
-              Expected:{' '}
-              <strong className="text-slate-900 font-mono">
-                Rs {Number(activeShift.expectedBalances?.loadWallet ?? 0).toLocaleString()}
-              </strong>
-            </span>
-          </div>
-          <div>
-            <label className="text-[11px] font-semibold text-slate-600 block mb-1">
-              Actual Load Balance (PKR)
-            </label>
-            <input
-              type="number"
-              min="0"
-              required
-              value={actualLoadWalletInput}
-              onChange={(e) => setActualLoadWalletInput(e.target.value)}
-              className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white font-semibold text-xs text-slate-900 focus:outline-none focus:border-orange-500"
-            />
-          </div>
-          <div className="flex justify-between text-[11px]">
-            <span className="text-slate-400">Load Variance:</span>
-            <span
-              className={cn(
-                'font-semibold font-mono',
-                closeVariances.loadVar === 0 ? 'text-emerald-700' : 'text-rose-600'
-              )}
-            >
-              {closeVariances.loadVar > 0 ? '+' : ''}Rs {closeVariances.loadVar.toLocaleString()}
-            </span>
-          </div>
-        </div>
-
-        {/* VARIANCE EXPLANATION RULE */}
-        {closeVariances.totalVar > SHIFT_VARIANCE_TOLERANCE && (
+        {requiresVarianceReason && (
           <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 space-y-1.5">
             <div className="flex items-center gap-1.5 font-semibold text-amber-900 text-xs">
               <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
-              <span>Variance Exceeds Tolerance Threshold (Rs {SHIFT_VARIANCE_TOLERANCE})</span>
+              <span>
+                {exceedsTolerance
+                  ? `Cash Variance Exceeds Tolerance (Rs ${SHIFT_VARIANCE_TOLERANCE}) — Supervisor Review`
+                  : 'Non-Zero Cash Variance Detected — Explanation Required'}
+              </span>
             </div>
             <label className="text-[11px] font-semibold text-amber-900 block">
               Variance Explanation Reason <span className="text-red-500">*</span>
@@ -360,7 +364,8 @@ export const SalesShiftClosePage: React.FC<SalesShiftClosePageProps> = ({
             <input
               type="text"
               required
-              placeholder="e.g. Uncredited customer cash-out reversal pending bank clearing"
+              minLength={3}
+              placeholder="Explain shortage or excess (min 3 characters)"
               value={varianceReasonInput}
               onChange={(e) => setVarianceReasonInput(e.target.value)}
               className="w-full h-10 px-3 rounded-lg border border-amber-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-amber-500"
@@ -368,18 +373,20 @@ export const SalesShiftClosePage: React.FC<SalesShiftClosePageProps> = ({
           </div>
         )}
 
-        <div className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-1">
-          <label className="text-xs font-semibold text-slate-700 block">
-            Closing Remarks (Optional)
-          </label>
-          <input
-            type="text"
-            placeholder="e.g. Drawer cash handed over to supervisor safe"
-            value={closeNotesInput}
-            onChange={(e) => setCloseNotesInput(e.target.value)}
-            className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-orange-500"
-          />
-        </div>
+        {!requiresVarianceReason && (
+          <div className="p-3.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs space-y-1">
+            <label className="text-xs font-semibold text-slate-700 block">
+              Closing Remarks (Optional)
+            </label>
+            <input
+              type="text"
+              placeholder="e.g. Drawer cash verified exact match at close"
+              value={varianceReasonInput}
+              onChange={(e) => setVarianceReasonInput(e.target.value)}
+              className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-orange-500"
+            />
+          </div>
+        )}
       </form>
     </WorkflowPageLayout>
   );

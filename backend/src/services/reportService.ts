@@ -98,6 +98,17 @@ function buildDateFilter(from?: string | Date, to?: string | Date) {
   if (f && t && f > t) {
     throw new AppError(400, 'Invalid date range: "from" must be before "to".', 'INVALID_DATE_RANGE');
   }
+  if (t) {
+    const isDateOnlyStr = typeof to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(to);
+    const isMidnightUtc =
+      t.getUTCHours() === 0 &&
+      t.getUTCMinutes() === 0 &&
+      t.getUTCSeconds() === 0 &&
+      t.getUTCMilliseconds() === 0;
+    if (isDateOnlyStr || isMidnightUtc) {
+      t.setUTCHours(23, 59, 59, 999);
+    }
+  }
   return {
     ...(f ? { gte: f } : {}),
     ...(t ? { lte: t } : {}),
@@ -555,6 +566,92 @@ export const reportService = {
       externalOutflows,
       netExternalCashFlow: roundMoney(externalInflows - externalOutflows),
       accounts,
+    };
+  },
+
+  async getAuditLogs(
+    auth: AuthContext,
+    query: {
+      branchId?: string;
+      action?: string;
+      entityType?: string;
+      search?: string;
+      from?: any;
+      to?: any;
+      page?: number;
+      limit?: number;
+    }
+  ) {
+    if (auth.role === 'SALES') {
+      throw new AppError(403, 'Sales users are not authorized to view system audit logs.', 'FORBIDDEN');
+    }
+    const branchId = resolveBranchScope(auth, query.branchId);
+    const createdAt = buildDateFilter(query.from, query.to);
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(200, Math.max(1, Number(query.limit) || 50));
+    const q = (query.search || '').trim();
+
+    const where: any = {
+      ...(branchId ? { branchId } : {}),
+      ...(query.action ? { action: query.action } : {}),
+      ...(query.entityType ? { entityType: query.entityType } : {}),
+      ...(createdAt ? { createdAt } : {}),
+      ...(q
+        ? {
+            OR: [
+              { action: { contains: q, mode: 'insensitive' } },
+              { entityType: { contains: q, mode: 'insensitive' } },
+              { entityId: { contains: q, mode: 'insensitive' } },
+            ],
+          }
+        : {}),
+    };
+
+    const [total, rows] = await Promise.all([
+      prisma.auditLog.count({ where }),
+      prisma.auditLog.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+    ]);
+
+    const actorIds = Array.from(new Set(rows.map((r) => r.actorUserId).filter((x): x is string => Boolean(x))));
+    const branchIds = Array.from(new Set(rows.map((r) => r.branchId).filter((x): x is string => Boolean(x))));
+    const [users, branches] = await Promise.all([
+      actorIds.length
+        ? prisma.user.findMany({ where: { id: { in: actorIds } }, select: { id: true, fullName: true, role: true } })
+        : [],
+      branchIds.length
+        ? prisma.branch.findMany({ where: { id: { in: branchIds } }, select: { id: true, name: true, code: true } })
+        : [],
+    ]);
+    const uMap = new Map(users.map((u) => [u.id, u]));
+    const bMap = new Map(branches.map((b) => [b.id, b]));
+
+    return {
+      branchId: branchId ?? 'ALL',
+      page,
+      limit,
+      total,
+      logs: rows.map((r) => {
+        const u = r.actorUserId ? uMap.get(r.actorUserId) : undefined;
+        const b = r.branchId ? bMap.get(r.branchId) : undefined;
+        return {
+          id: r.id,
+          actorUserId: r.actorUserId,
+          actorName: u?.fullName || (r.actorUserId ? r.actorUserId : 'System'),
+          actorRole: u?.role || null,
+          branchId: r.branchId,
+          branchName: b ? `${b.name} (${b.code})` : r.branchId || 'Global',
+          action: r.action,
+          entityType: r.entityType,
+          entityId: r.entityId,
+          details: r.details,
+          createdAt: r.createdAt.toISOString(),
+        };
+      }),
     };
   },
 };

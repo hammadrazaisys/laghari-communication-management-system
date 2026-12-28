@@ -13,7 +13,7 @@ export const accountController = {
 
   async getAccount(req: Request, res: Response, next: NextFunction) {
     try {
-      const account = await accountService.getAccountById(String(req.params.id));
+      const account = await accountService.getAccountById(req.auth!, String(req.params.id));
       res.json({ success: true, account });
     } catch (err) {
       next(err);

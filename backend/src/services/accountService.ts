@@ -104,11 +104,20 @@ export const accountService = {
   async listAccounts(auth: AuthContext, query: { branchId?: string; type?: any; status?: any; search?: string }) {
     const scopeBranch = resolveOperationalBranch(auth, query.branchId, false);
     const q = query.search?.trim();
-    return prisma.paymentAccount.findMany({
+    const isSales = auth.role === 'SALES';
+    const rows = await prisma.paymentAccount.findMany({
       where: {
         ...(scopeBranch === 'ALL' ? {} : { branchId: scopeBranch }),
         ...(query.type ? { type: query.type } : {}),
-        ...(query.status ? { status: query.status } : {}),
+        ...(isSales
+          ? {
+              status: 'ACTIVE',
+              isManagementVault: false,
+              assignedUserIds: { has: auth.userId },
+            }
+          : query.status
+            ? { status: query.status }
+            : {}),
         ...(q
           ? {
               OR: [
@@ -119,14 +128,41 @@ export const accountService = {
             }
           : {}),
       },
+      include: {
+        branch: { select: { id: true, name: true, code: true } },
+      },
       orderBy: { createdAt: 'asc' },
     });
+    return rows.map((a) => ({
+      ...a,
+      branchName: a.branch?.name ?? null,
+      branchCode: a.branch?.code ?? null,
+    }));
   },
 
-  async getAccountById(id: string) {
-    const account = await prisma.paymentAccount.findUnique({ where: { id } });
+  async getAccountById(auth: AuthContext, id: string) {
+    const account = await prisma.paymentAccount.findUnique({
+      where: { id },
+      include: {
+        branch: { select: { id: true, name: true, code: true } },
+      },
+    });
     if (!account) throw new AppError(404, 'Payment account not found.', 'NOT_FOUND');
-    return account;
+    resolveOperationalBranch(auth, account.branchId, false);
+    if (auth.role === 'SALES') {
+      if (
+        account.status !== 'ACTIVE' ||
+        account.isManagementVault ||
+        !account.assignedUserIds.includes(auth.userId)
+      ) {
+        throw new AppError(403, 'You are not authorized to access this payment account.', 'FORBIDDEN');
+      }
+    }
+    return {
+      ...account,
+      branchName: account.branch?.name ?? null,
+      branchCode: account.branch?.code ?? null,
+    };
   },
 
   async createAccount(
@@ -309,8 +345,7 @@ export const accountService = {
   },
 
   async getAccountLedger(auth: AuthContext, accountId: string) {
-    const account = await this.getAccountById(accountId);
-    resolveOperationalBranch(auth, account.branchId, false);
+    const account = await this.getAccountById(auth, accountId);
 
     const [entries, branch] = await Promise.all([
       prisma.accountLedgerEntry.findMany({
@@ -400,134 +435,297 @@ export const accountService = {
     if (data.fromAccountId === data.toAccountId) {
       throw new AppError(400, 'Source and destination accounts cannot be the same.', 'SAME_ACCOUNT');
     }
-
-    if (data.idempotencyKey) {
+    const cleanIdem = data.idempotencyKey?.trim() || undefined;
+    if (cleanIdem) {
       const existing = await prisma.accountTransfer.findUnique({
-        where: { idempotencyKey: data.idempotencyKey },
+        where: { idempotencyKey: cleanIdem },
       });
-      if (existing) return existing;
+      if (existing) {
+        if (existing.branchId !== branchId) {
+          throw new AppError(403, 'Cross-branch idempotency conflict.', 'CROSS_BRANCH_FORBIDDEN');
+        }
+        return existing;
+      }
     }
 
-    const reference = (data.reference || `TRF-${Date.now().toString().slice(-6)}`).trim().toUpperCase();
+    const reference = (data.reference || `TRF-${Date.now()}-${Math.floor(Math.random() * 1000)}`)
+      .trim()
+      .toUpperCase();
     const amount = roundMoney(data.amount);
+    if (amount <= 0) {
+      throw new AppError(400, 'Transfer amount must be greater than zero.', 'INVALID_AMOUNT');
+    }
+    const sortedIds = [data.fromAccountId, data.toAccountId].sort();
 
-    return prisma.$transaction(async (tx) => {
-      const transfer = await tx.accountTransfer.create({
-        data: {
-          reference,
-          fromAccountId: data.fromAccountId,
-          toAccountId: data.toAccountId,
+    try {
+      return await prisma.$transaction(async (tx) => {
+        if (cleanIdem) {
+          const existingTx = await tx.accountTransfer.findUnique({
+            where: { idempotencyKey: cleanIdem },
+          });
+          if (existingTx) {
+            if (existingTx.branchId !== branchId) {
+              throw new AppError(403, 'Cross-branch idempotency conflict.', 'CROSS_BRANCH_FORBIDDEN');
+            }
+            return existingTx;
+          }
+        }
+
+        // Lock both accounts in deterministic sorted order to prevent deadlocks
+        if (typeof tx.$queryRaw === 'function') {
+          for (const accId of sortedIds) {
+            await tx.$queryRaw`SELECT id FROM "PaymentAccount" WHERE id = ${accId} FOR UPDATE`;
+          }
+        }
+
+        const [fromAcc, toAcc] = await Promise.all([
+          tx.paymentAccount.findUnique({ where: { id: data.fromAccountId } }),
+          tx.paymentAccount.findUnique({ where: { id: data.toAccountId } }),
+        ]);
+        if (!fromAcc || fromAcc.status !== 'ACTIVE') {
+          throw new AppError(404, 'Active source payment account not found.', 'ACCOUNT_NOT_FOUND');
+        }
+        if (!toAcc || toAcc.status !== 'ACTIVE') {
+          throw new AppError(404, 'Active destination payment account not found.', 'ACCOUNT_NOT_FOUND');
+        }
+        if (fromAcc.branchId !== branchId || toAcc.branchId !== branchId) {
+          throw new AppError(
+            403,
+            'Same-branch internal transfer accounts must belong to the authorized branch.',
+            'CROSS_BRANCH_FORBIDDEN'
+          );
+        }
+
+        const transfer = await tx.accountTransfer.create({
+          data: {
+            reference,
+            fromAccountId: fromAcc.id,
+            toAccountId: toAcc.id,
+            branchId,
+            amount,
+            notes: data.notes?.trim() || null,
+            idempotencyKey: cleanIdem,
+            actorUserId: auth.userId,
+          },
+          include: {
+            fromAccount: { select: { id: true, name: true, type: true, provider: true } },
+            toAccount: { select: { id: true, name: true, type: true, provider: true } },
+            branch: { select: { id: true, name: true, code: true } },
+          },
+        });
+
+        await this.postLedgerMovementTx(tx, {
+          accountId: fromAcc.id,
           branchId,
+          entryType: 'TRANSFER_OUT',
+          sourceModule: 'TRANSFER',
+          sourceId: transfer.id,
+          referenceNo: reference,
+          description: `Transfer out to ${toAcc.name} (${reference})`,
+          direction: 'OUT',
           amount,
-          notes: data.notes?.trim(),
-          idempotencyKey: data.idempotencyKey,
           actorUserId: auth.userId,
-        },
-      });
+          idempotencyKey: `trf-out:${transfer.id}`,
+        });
 
-      await this.postLedgerMovementTx(tx, {
-        accountId: data.fromAccountId,
-        branchId,
-        entryType: 'TRANSFER_OUT',
-        sourceModule: 'TRANSFER',
-        sourceId: transfer.id,
-        referenceNo: reference,
-        description: `Transfer out (${reference})`,
-        direction: 'OUT',
-        amount,
-        actorUserId: auth.userId,
-      });
-
-      await this.postLedgerMovementTx(tx, {
-        accountId: data.toAccountId,
-        branchId,
-        entryType: 'TRANSFER_IN',
-        sourceModule: 'TRANSFER',
-        sourceId: transfer.id,
-        referenceNo: reference,
-        description: `Transfer in (${reference})`,
-        direction: 'IN',
-        amount,
-        actorUserId: auth.userId,
-      });
-
-      await tx.auditLog.create({
-        data: {
-          actorUserId: auth.userId,
+        await this.postLedgerMovementTx(tx, {
+          accountId: toAcc.id,
           branchId,
-          action: 'ACCOUNT_TRANSFER_POSTED',
-          entityType: 'ACCOUNT_TRANSFER',
-          entityId: transfer.id,
-          details: { reference, fromAccountId: data.fromAccountId, toAccountId: data.toAccountId, amount },
-        },
-      });
+          entryType: 'TRANSFER_IN',
+          sourceModule: 'TRANSFER',
+          sourceId: transfer.id,
+          referenceNo: reference,
+          description: `Transfer in from ${fromAcc.name} (${reference})`,
+          direction: 'IN',
+          amount,
+          actorUserId: auth.userId,
+          idempotencyKey: `trf-in:${transfer.id}`,
+        });
 
-      return transfer;
-    });
+        await tx.auditLog.create({
+          data: {
+            actorUserId: auth.userId,
+            branchId,
+            action: 'ACCOUNT_TRANSFER_POSTED',
+            entityType: 'ACCOUNT_TRANSFER',
+            entityId: transfer.id,
+            details: { reference, fromAccountId: fromAcc.id, toAccountId: toAcc.id, amount },
+          },
+        });
+
+        return {
+          ...transfer,
+          branchName: transfer.branch?.name ?? null,
+          branchCode: transfer.branch?.code ?? null,
+        };
+      });
+    } catch (err: any) {
+      if (err?.code === 'P2002') {
+        const target = Array.isArray(err?.meta?.target) ? err.meta.target.join(',') : String(err?.meta?.target || '');
+        if (cleanIdem && target.includes('idempotencyKey')) {
+          const existing = await prisma.accountTransfer.findUnique({ where: { idempotencyKey: cleanIdem } });
+          if (existing) {
+            if (existing.branchId !== branchId) {
+              throw new AppError(403, 'Cross-branch idempotency conflict.', 'CROSS_BRANCH_FORBIDDEN');
+            }
+            return existing;
+          }
+        }
+        throw new AppError(409, `Transfer reference "${reference}" already exists.`, 'DUPLICATE_TRANSFER');
+      }
+      throw err;
+    }
   },
 
   async reverseTransfer(auth: AuthContext, transferId: string, reason: string) {
+    const cleanReason = reason.trim();
+    if (cleanReason.length < 3) {
+      throw new AppError(400, 'Reversal reason must be at least 3 characters.', 'INVALID_REASON');
+    }
+
     return prisma.$transaction(async (tx) => {
-      const transfer = await tx.accountTransfer.findUnique({ where: { id: transferId } });
-      if (!transfer) throw new AppError(404, 'Transfer not found.', 'NOT_FOUND');
-      if (transfer.status === 'REVERSED') {
+      const existing = await tx.accountTransfer.findUnique({ where: { id: transferId } });
+      if (!existing) throw new AppError(404, 'Transfer not found.', 'NOT_FOUND');
+
+      // Authorize branch BEFORE leaking transfer reversal state
+      resolveOperationalBranch(auth, existing.branchId, true);
+
+      // Atomic status claim prevents concurrent double-reversal race conditions
+      const claim = await tx.accountTransfer.updateMany({
+        where: { id: transferId, status: 'COMPLETED' },
+        data: { status: 'REVERSED' },
+      });
+      if (claim.count === 0) {
         throw new AppError(409, 'Transfer already reversed.', 'ALREADY_REVERSED');
       }
 
-      resolveOperationalBranch(auth, transfer.branchId, true);
+      const sortedIds = [existing.fromAccountId, existing.toAccountId].sort();
+      if (typeof tx.$queryRaw === 'function') {
+        for (const accId of sortedIds) {
+          await tx.$queryRaw`SELECT id FROM "PaymentAccount" WHERE id = ${accId} FOR UPDATE`;
+        }
+      }
+
+      const origEntries = await tx.accountLedgerEntry.findMany({
+        where: { sourceModule: 'TRANSFER', sourceId: existing.id },
+        select: { id: true, entryType: true },
+      });
+      const origInId = origEntries.find((e) => e.entryType === 'TRANSFER_IN')?.id;
+      const origOutId = origEntries.find((e) => e.entryType === 'TRANSFER_OUT')?.id;
 
       await this.postLedgerMovementTx(tx, {
-        accountId: transfer.toAccountId,
-        branchId: transfer.branchId,
+        accountId: existing.toAccountId,
+        branchId: existing.branchId,
         entryType: 'REVERSAL',
         sourceModule: 'TRANSFER_REVERSAL',
-        sourceId: transfer.id,
-        referenceNo: `REV-${transfer.reference}`,
-        description: `Reversal of ${transfer.reference}: ${reason}`,
+        sourceId: existing.id,
+        referenceNo: `REV-${existing.reference}`,
+        description: `Reversal of ${existing.reference}: ${cleanReason}`,
         direction: 'OUT',
-        amount: transfer.amount,
+        amount: existing.amount,
         actorUserId: auth.userId,
+        idempotencyKey: `trf-rev-out:${existing.id}`,
+        reversalOfId: origInId,
       });
 
       await this.postLedgerMovementTx(tx, {
-        accountId: transfer.fromAccountId,
-        branchId: transfer.branchId,
+        accountId: existing.fromAccountId,
+        branchId: existing.branchId,
         entryType: 'REVERSAL',
         sourceModule: 'TRANSFER_REVERSAL',
-        sourceId: transfer.id,
-        referenceNo: `REV-${transfer.reference}`,
-        description: `Reversal of ${transfer.reference}: ${reason}`,
+        sourceId: existing.id,
+        referenceNo: `REV-${existing.reference}`,
+        description: `Reversal of ${existing.reference}: ${cleanReason}`,
         direction: 'IN',
-        amount: transfer.amount,
+        amount: existing.amount,
         actorUserId: auth.userId,
+        idempotencyKey: `trf-rev-in:${existing.id}`,
+        reversalOfId: origOutId,
       });
 
-      const updated = await tx.accountTransfer.update({
-        where: { id: transfer.id },
-        data: { status: 'REVERSED' },
+      const updated = await tx.accountTransfer.findUniqueOrThrow({
+        where: { id: existing.id },
+        include: {
+          fromAccount: { select: { id: true, name: true, type: true, provider: true } },
+          toAccount: { select: { id: true, name: true, type: true, provider: true } },
+          branch: { select: { id: true, name: true, code: true } },
+        },
       });
 
       await tx.auditLog.create({
         data: {
           actorUserId: auth.userId,
-          branchId: transfer.branchId,
+          branchId: existing.branchId,
           action: 'ACCOUNT_TRANSFER_REVERSED',
           entityType: 'ACCOUNT_TRANSFER',
-          entityId: transfer.id,
-          details: { reason },
+          entityId: existing.id,
+          details: { reference: existing.reference, reason: cleanReason, amount: existing.amount },
         },
       });
 
-      return updated;
+      return {
+        ...updated,
+        branchName: updated.branch?.name ?? null,
+        branchCode: updated.branch?.code ?? null,
+        reversalReason: cleanReason,
+      };
     });
   },
 
   async listTransfers(auth: AuthContext, requestedBranch?: string) {
     const scopeBranch = resolveOperationalBranch(auth, requestedBranch, false);
-    return prisma.accountTransfer.findMany({
+    const rows = await prisma.accountTransfer.findMany({
       where: scopeBranch === 'ALL' ? undefined : { branchId: scopeBranch },
-      include: { fromAccount: true, toAccount: true },
+      include: {
+        fromAccount: { select: { id: true, name: true, type: true, provider: true, accountNumber: true } },
+        toAccount: { select: { id: true, name: true, type: true, provider: true, accountNumber: true } },
+        branch: { select: { id: true, name: true, code: true } },
+      },
       orderBy: { createdAt: 'desc' },
+    });
+
+    const reversedIds = rows.filter((r) => r.status === 'REVERSED').map((r) => r.id);
+    const reversalAudits = reversedIds.length
+      ? await prisma.auditLog.findMany({
+          where: { action: 'ACCOUNT_TRANSFER_REVERSED', entityId: { in: reversedIds } },
+          orderBy: { createdAt: 'desc' },
+        })
+      : [];
+    const revMap = new Map<string, any>();
+    for (const a of reversalAudits) {
+      if (a.entityId && !revMap.has(a.entityId)) revMap.set(a.entityId, a);
+    }
+
+    const userIds = Array.from(
+      new Set([
+        ...rows.map((r) => r.actorUserId).filter(Boolean),
+        ...reversalAudits.map((a) => a.actorUserId).filter((x): x is string => Boolean(x)),
+      ])
+    );
+    const users = userIds.length
+      ? await prisma.user.findMany({
+          where: { id: { in: userIds } },
+          select: { id: true, fullName: true, role: true },
+        })
+      : [];
+    const userMap = new Map(users.map((u) => [u.id, u]));
+
+    return rows.map((r) => {
+      const actor = userMap.get(r.actorUserId);
+      const revAudit = revMap.get(r.id);
+      const revUser = revAudit?.actorUserId ? userMap.get(revAudit.actorUserId) : undefined;
+      const revDetails = (revAudit?.details as Record<string, any> | null) || null;
+      return {
+        ...r,
+        branchName: r.branch?.name ?? null,
+        branchCode: r.branch?.code ?? null,
+        actorUserName: actor?.fullName ?? null,
+        actorUserRole: actor?.role ?? null,
+        reversedById: revAudit?.actorUserId ?? null,
+        reversedByName: revUser?.fullName ?? null,
+        reversalReason: revDetails?.reason ? String(revDetails.reason) : null,
+        reversedAt: revAudit?.createdAt ?? null,
+      };
     });
   },
 
@@ -539,13 +737,20 @@ export const accountService = {
         status: 'ACTIVE',
         ...(scopeBranch === 'ALL' ? {} : { branchId: scopeBranch }),
       },
+      include: {
+        branch: { select: { id: true, name: true, code: true } },
+      },
     });
 
     const totalPhysicalCash = roundMoney(cashAccounts.reduce((s, a) => s + a.currentBalance, 0));
     return {
       branchId: scopeBranch,
       totalPhysicalCash,
-      accounts: cashAccounts,
+      accounts: cashAccounts.map((a) => ({
+        ...a,
+        branchName: a.branch?.name ?? null,
+        branchCode: a.branch?.code ?? null,
+      })),
     };
   },
 
@@ -624,14 +829,19 @@ export const accountService = {
     });
     const accIds = Array.from(new Set(rows.flatMap((r) => [r.fromAccountId, r.toAccountId])));
     const brIds = Array.from(new Set(rows.flatMap((r) => [r.fromBranchId, r.toBranchId])));
-    const userIds = Array.from(new Set(rows.map((r) => r.actorUserId).filter(Boolean)));
+    const userIds = Array.from(
+      new Set([
+        ...rows.map((r) => r.actorUserId).filter(Boolean),
+        ...rows.map((r) => r.reversedById).filter((x): x is string => Boolean(x)),
+      ])
+    );
     const [accs, brs, users] = await Promise.all([
       accIds.length ? prisma.paymentAccount.findMany({ where: { id: { in: accIds } }, select: { id: true, name: true } }) : [],
       brIds.length ? prisma.branch.findMany({ where: { id: { in: brIds } }, select: { id: true, name: true, code: true } }) : [],
       userIds.length ? prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, fullName: true } }) : [],
     ]);
     const accMap = new Map(accs.map((a) => [a.id, a.name]));
-    const brMap = new Map(brs.map((b) => [b.id, b.name]));
+    const brMap = new Map(brs.map((b) => [b.id, `${b.name} (${b.code})`]));
     const uMap = new Map(users.map((u) => [u.id, u.fullName]));
 
     return rows.map((r) => ({
@@ -641,6 +851,7 @@ export const accountService = {
       fromBranchName: brMap.get(r.fromBranchId) || r.fromBranchId,
       toBranchName: brMap.get(r.toBranchId) || r.toBranchId,
       actorUserName: uMap.get(r.actorUserId) || r.actorUserId,
+      reversedByName: r.reversedById ? uMap.get(r.reversedById) || r.reversedById : null,
     }));
   },
 

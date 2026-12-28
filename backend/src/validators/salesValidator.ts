@@ -75,7 +75,7 @@ export const createSaleSchema = Joi.object({
       Joi.object({
         productId: Joi.string().trim().min(1).required(),
         quantity: Joi.number().integer().min(1).required(),
-        unitPrice: Joi.number().min(0).required(),
+        unitPrice: Joi.number().positive().required(),
         discountAmt: Joi.number().min(0).default(0),
         deviceIds: Joi.array().items(Joi.string().trim().min(1)).optional(),
       })
@@ -105,6 +105,7 @@ export const collectCustomerPaymentSchema = Joi.object({
     .valid('CASH', 'JAZZCASH', 'EASYPAISA', 'BANK', 'ONLINE_ACCOUNT')
     .required(),
   paymentAccountId: Joi.string().trim().min(1).required(),
+  allowAdvance: Joi.boolean().default(false),
   reference: Joi.string().trim().max(80).optional(),
   notes: Joi.string().trim().max(255).optional(),
   idempotencyKey: Joi.string().trim().max(100).optional(),
@@ -118,7 +119,7 @@ export const createSaleReturnSchema = Joi.object({
   refundMethod: Joi.string()
     .valid('CASH', 'JAZZCASH', 'EASYPAISA', 'BANK', 'ONLINE_ACCOUNT', 'NONE')
     .optional(),
-  refundAccountId: Joi.string().trim().min(1).optional(),
+  refundAccountId: Joi.string().trim().min(1).allow(null, '').optional(),
   reason: Joi.string().trim().min(3).max(255).required(),
   idempotencyKey: Joi.string().trim().max(100).optional(),
   lines: Joi.array()

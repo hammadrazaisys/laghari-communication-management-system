@@ -48,7 +48,7 @@ export const cashCountSchema = Joi.object({
   shiftId: Joi.string().trim().min(1).required(),
   branchId: Joi.string().trim().min(1).required(),
   actualCash: Joi.number().min(0).required(),
-  reason: Joi.string().trim().max(255).optional(),
+  reason: Joi.string().trim().max(255).allow('', null).optional(),
   denominations: Joi.object().optional(),
 });
 
@@ -56,7 +56,7 @@ export const closeShiftSchema = Joi.object({
   shiftId: Joi.string().trim().min(1).required(),
   branchId: Joi.string().trim().min(1).required(),
   actualCash: Joi.number().min(0).required(),
-  varianceReason: Joi.string().trim().max(255).optional(),
+  varianceReason: Joi.string().trim().max(255).allow('', null).optional(),
 });
 
 export const createHandoverSchema = Joi.object({

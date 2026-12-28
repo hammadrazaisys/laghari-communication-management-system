@@ -544,13 +544,18 @@ export const AppRouter: React.FC = () => {
                 case 'sales-collect': {
                     const customerId = queryParams.get('customerId');
                     const invoiceId = queryParams.get('invoiceId');
+                    const backTarget = invoiceId
+                        ? `invoices/${encodeURIComponent(invoiceId)}`
+                        : customerId
+                            ? `customers/${encodeURIComponent(customerId)}`
+                            : 'history';
                     content = (
                         <LiveEntityLoader
                             entityId={customerId}
                             fetcher={fetchLiveCustomer}
                             label="Customer"
                             allowNullWhenNoId={true}
-                            onBack={() => navigateSales('history')}
+                            onBack={() => navigateSales(backTarget)}
                         >
                             {(cust) => (
                                 <CollectPaymentWorkflowPage
@@ -568,8 +573,7 @@ export const AppRouter: React.FC = () => {
                                         fullName: session.user.fullName,
                                         role: session.user.role,
                                     }}
-                                    onClose={() => navigateSales('history')}
-                                    onSuccess={() => navigateSales('history')}
+                                    onClose={() => navigateSales(backTarget)}
                                 />
                             )}
                         </LiveEntityLoader>
@@ -732,13 +736,18 @@ export const AppRouter: React.FC = () => {
                 } else if (initialSubTab === 'collect') {
                     const customerId = queryParams.get('customerId');
                     const invoiceId = queryParams.get('invoiceId');
+                    const backTarget = invoiceId
+                        ? `sales/invoices/${encodeURIComponent(invoiceId)}`
+                        : customerId
+                            ? `sales/customers/${encodeURIComponent(customerId)}`
+                            : 'sales';
                     managementContent = (
                         <LiveEntityLoader
                             entityId={customerId}
                             fetcher={fetchLiveCustomer}
                             label="Customer"
                             allowNullWhenNoId={true}
-                            onBack={() => navigateManagement('sales')}
+                            onBack={() => navigateManagement(backTarget)}
                         >
                             {(cust) => (
                                 <CollectPaymentWorkflowPage
@@ -756,8 +765,7 @@ export const AppRouter: React.FC = () => {
                                         fullName: session.user.fullName,
                                         role: session.user.role,
                                     }}
-                                    onClose={() => navigateManagement('sales')}
-                                    onSuccess={() => navigateManagement('sales')}
+                                    onClose={() => navigateManagement(backTarget)}
                                 />
                             )}
                         </LiveEntityLoader>

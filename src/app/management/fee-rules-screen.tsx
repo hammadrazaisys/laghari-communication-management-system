@@ -89,7 +89,21 @@ export const FeeRulesScreen: React.FC = () => {
       })),
       status: r.isActive ? 'ACTIVE' : 'INACTIVE',
       notes: r.notes || '',
+      updatedAt: r.updatedAt || r.createdAt || '',
     };
+  };
+
+  const formatRuleTimestamp = (iso?: string): string => {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString('en-PK', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
   };
 
   const refreshFromApi = async () => {
@@ -436,7 +450,9 @@ export const FeeRulesScreen: React.FC = () => {
 
                   {isSuperAdmin && (
                     <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
-                      <span className="text-[10px] text-slate-400">Updated: {rule.updatedAt}</span>
+                      <span className="text-[10px] text-slate-400">
+                        Updated: {formatRuleTimestamp(rule.updatedAt || (rule as any).createdAt)}
+                      </span>
 
                       <div className="flex items-center gap-1.5">
                         <button

@@ -1,10 +1,8 @@
 /**
- * Easy Load Reporting Engine
- * Reads strictly from canonical easyLoadMockService.
- *
- * Core Rule:
- * 1. Face value is airtime volume.
- * 2. Shop fee income and provider commission are business earnings.
+ * @deprecated LEGACY OFFLINE TEST HELPER ONLY (BUG-EL-03).
+ * Zero live UI screens (`src/app/**`, `src/components/**`) call this module.
+ * All production/live reporting uses PostgreSQL-backed `GET /api/v1/reports/center`.
+ * Retained solely for legacy offline unit tests under `src/tests/`.
  */
 
 import { easyLoadMockService } from '../easyLoad/easyLoadMockService';

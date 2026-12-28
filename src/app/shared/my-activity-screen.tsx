@@ -70,6 +70,11 @@ export const MyActivityScreen: React.FC<MyActivityScreenProps> = ({ onBack }) =>
     ]).then(([salesRes, msRes, elRes, expRes, shRes, stlRes]) => {
       if (!active) return;
       const list: ActivityItem[] = [];
+      const branchNameFor = (rawId?: string | null, objName?: string | null) => {
+        if (objName) return objName;
+        const found = branches.find((b) => b.id === rawId || b.code === rawId);
+        return found ? `${found.name} (${found.code})` : rawId || 'Branch';
+      };
       (salesRes.sales || [])
         .filter((inv) => session?.user.role === 'SUPER_ADMIN' || inv.soldById === userId)
         .forEach((inv) => {
@@ -78,7 +83,7 @@ export const MyActivityScreen: React.FC<MyActivityScreenProps> = ({ onBack }) =>
             category: 'SALES',
             title: 'Retail POS Sale',
             reference: inv.invoiceNo || inv.id,
-            branchName: inv.branch?.name || inv.branchId,
+            branchName: branchNameFor(inv.branchId, inv.branch?.name),
             timestamp: inv.createdAt,
             amount: Number(inv.grandTotal || 0),
             status: inv.paymentStatus || inv.status,
@@ -94,7 +99,7 @@ export const MyActivityScreen: React.FC<MyActivityScreenProps> = ({ onBack }) =>
             category: 'MONEY_SERVICES',
             title: t.serviceType === 'SEND_MONEY' ? 'Money Transfer (Send)' : t.serviceType === 'CASH_OUT' ? 'Customer Cash Out' : 'Other Money Service',
             reference: t.providerRef || t.txnNo || t.id,
-            branchName: t.branch?.name || t.branchId,
+            branchName: branchNameFor(t.branchId, t.branchName || t.branch?.name),
             timestamp: t.createdAt,
             amount: Number(t.principalAmount || 0),
             status: t.status,
@@ -110,7 +115,7 @@ export const MyActivityScreen: React.FC<MyActivityScreenProps> = ({ onBack }) =>
             category: 'EASY_LOAD',
             title: `Easy Load (${l.network?.name || 'Network'})`,
             reference: l.providerRef || l.txnNo || l.id,
-            branchName: l.branchId,
+            branchName: branchNameFor(l.branchId, l.branchName),
             timestamp: l.createdAt,
             amount: Number(l.loadAmount || 0),
             status: l.status,
@@ -126,7 +131,7 @@ export const MyActivityScreen: React.FC<MyActivityScreenProps> = ({ onBack }) =>
             category: 'EXPENSES',
             title: `Expense: ${e.category?.name || 'Expense'}`,
             reference: e.expenseNo || e.id,
-            branchName: e.branch?.name || e.branchId,
+            branchName: branchNameFor(e.branchId, e.branchName || e.branch?.name),
             timestamp: e.createdAt,
             amount: Number(e.amount || 0),
             status: e.status,
@@ -142,7 +147,7 @@ export const MyActivityScreen: React.FC<MyActivityScreenProps> = ({ onBack }) =>
             category: 'SHIFTS',
             title: s.status === 'ACTIVE' ? 'Register Shift In Progress' : 'Register Shift Closed',
             reference: s.shiftNo || s.id,
-            branchName: s.branch?.name || s.branchId,
+            branchName: branchNameFor(s.branchId, s.branch?.name),
             timestamp: s.openedAt,
             amount: Number(s.openingCash || 0),
             status: s.status,
@@ -158,7 +163,7 @@ export const MyActivityScreen: React.FC<MyActivityScreenProps> = ({ onBack }) =>
             category: 'SHIFTS',
             title: 'Custody Till Settlement',
             reference: s.settlementNo || s.id,
-            branchName: s.branchId,
+            branchName: branchNameFor(s.branchId),
             timestamp: s.createdAt,
             amount: Number(s.submittedAmount || 0),
             status: s.status,
@@ -171,7 +176,7 @@ export const MyActivityScreen: React.FC<MyActivityScreenProps> = ({ onBack }) =>
     return () => {
       active = false;
     };
-  }, [userId, session?.user.role, session?.assignedBranch]);
+  }, [userId, session?.user.role, session?.assignedBranch, branches]);
 
   const activities = useMemo<ActivityItem[]>(() => rawActivities, [rawActivities]);
 
@@ -267,7 +272,12 @@ export const MyActivityScreen: React.FC<MyActivityScreenProps> = ({ onBack }) =>
                       <span className="truncate">{act.branchName}</span>
                     </div>
                     <span className="text-[10px] text-slate-400 font-medium block">
-                      {act.timestamp}
+                      {(() => {
+                        const d = new Date(act.timestamp);
+                        return Number.isNaN(d.getTime())
+                          ? act.timestamp
+                          : d.toLocaleString('en-PK', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+                      })()}
                     </span>
                   </div>
                 </div>

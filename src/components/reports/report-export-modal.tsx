@@ -45,27 +45,36 @@ export const ReportExportModal: React.FC<ReportExportModalProps> = ({
   const { session } = useAuth();
   const [format, setFormat] = useState<ReportExportFormat>(defaultFormat);
   const [exportedMessage, setExportedMessage] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
 
   if (!isOpen) return null;
 
-  const handleExecuteExport = () => {
-    const businessName = businessSettingsService.getSettings().businessName || 'Laghari Communication';
-    const metadata: ExportMetadata = {
-      reportName,
-      businessName,
-      branchScope,
-      dateRangeLabel,
-      activeFilters: activeFilters || `Branch: ${branchScope} · Date: ${dateRangeLabel}`,
-      generatedBy: session?.user.fullName || 'Admin User',
-      generatedAt: new Date().toLocaleString(),
-      format,
-    };
+  const handleExecuteExport = async () => {
+    setExporting(true);
+    try {
+      const freshSettings = businessSettingsService.isLoaded()
+        ? businessSettingsService.getSettings()
+        : await businessSettingsService.loadFromServer();
+      const businessName = freshSettings.businessName || 'Laghari Communication';
+      const metadata: ExportMetadata = {
+        reportName,
+        businessName,
+        branchScope,
+        dateRangeLabel,
+        activeFilters: activeFilters || `Branch: ${branchScope} · Date: ${dateRangeLabel}`,
+        generatedBy: session?.user.fullName || 'Admin User',
+        generatedAt: new Date().toLocaleString(),
+        format,
+      };
 
-    const res = reportExportService.generateExport(metadata, data);
-    setExportedMessage(res.message);
-    setTimeout(() => {
-      onClose();
-    }, 1800);
+      const res = reportExportService.generateExport(metadata, data);
+      setExportedMessage(res.message);
+      setTimeout(() => {
+        onClose();
+      }, 1800);
+    } finally {
+      setExporting(false);
+    }
   };
 
   return (
@@ -106,9 +115,9 @@ export const ReportExportModal: React.FC<ReportExportModalProps> = ({
               </label>
               <div className="grid grid-cols-3 gap-2">
                 {[
-                  { id: 'PDF', label: 'PDF Report', icon: <FileText className="h-4 w-4" /> },
-                  { id: 'EXCEL', label: 'Excel (CSV)', icon: <FileSpreadsheet className="h-4 w-4" /> },
-                  { id: 'PRINT', label: 'Print / Thermal', icon: <Printer className="h-4 w-4" /> },
+                  { id: 'PDF', label: 'PDF (.pdf)', icon: <FileText className="h-4 w-4" /> },
+                  { id: 'EXCEL', label: 'Excel (.xlsx)', icon: <FileSpreadsheet className="h-4 w-4" /> },
+                  { id: 'PRINT', label: 'Print View', icon: <Printer className="h-4 w-4" /> },
                 ].map((fmt) => (
                   <button
                     key={fmt.id}
@@ -164,11 +173,12 @@ export const ReportExportModal: React.FC<ReportExportModalProps> = ({
               </Button>
               <Button
                 type="button"
-                onClick={handleExecuteExport}
+                disabled={exporting}
+                onClick={() => void handleExecuteExport()}
                 className="flex-1 h-10 text-xs font-semibold bg-orange-500 hover:bg-orange-600 text-white flex items-center justify-center gap-1.5 shadow-xs"
               >
                 <Download className="h-4 w-4" />
-                <span>Export Now</span>
+                <span>{exporting ? 'Exporting...' : 'Export Now'}</span>
               </Button>
             </div>
           </div>

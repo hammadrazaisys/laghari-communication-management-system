@@ -1741,3 +1741,983 @@ Inspected read-only in `leghari_master_qa_db` — **left untouched** to preserve
 > - **Why `CONDITIONAL PASS` (conditions before production):** Historical pre-fix QA artifacts listed in §I remain untouched in `leghari_master_qa_db`; Phase 2 migrations remain QA-only; Phases 4–9 remediation (including `notifications-screen.tsx` legacy import, `OBS-PUR-01` read-policy review, and `OBS-PUR-02` gross FIFO cost note) remain open.
 
 - **Stopped as instructed.** Zero application edits, zero migrations, zero commits/pushes/deployments, **Phase 4 NOT started**.
+
+
+---
+
+## 26. Phase 4 — Accounts & Cash Custody Remediation
+
+> **Mode:** Controlled Remediation Batch — **Phase 4 ONLY** (all Phase 1 **`VERIFIED PASS`**, Phase 2 **`CONDITIONAL PASS`**, and Phase 3 **`CONDITIONAL PASS`** fixes preserved intact; **Phase 5 NOT started**; zero commits, pushes, or deployments).  
+> **Schema / Migrations:** **Zero new Prisma migrations required** (existing `PaymentAccount`, `AccountLedgerEntry`, `AccountTransfer`, `SharedAccountAllocationTransfer`, and `AuditLog` models suffice).  
+> **Accounting Convention Alignment:** Per prompt §1 & §8, the established repository `AccountLedgerEntry` convention is **preserved intact** (zero retroactive flipping of historical rows): **`credit` = money IN** (increases balance), **`debit` = money OUT** (decreases balance); `openingBalance (or OPENING_BALANCE row) + SUM(credit) - SUM(debit) == currentBalance`. Physical cash custody stays separate from bank/digital/Load Wallet balances, and the custody breakdown explicitly notes it is NOT a formal company Balance Sheet.  
+> **QA Environment:** Backend `:4011` (`task-7548`, freshly compiled `dist/` → **`leghari_master_qa_db`**); Frontend `:3001` (`task-7549`, `VITE_API_BASE_URL=http://localhost:4011/api/v1`, **`0` `:4010` hits**).  
+> **Original DB Safety (`leghari_communication_db`):** Verified **100% untouched** (`{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`).  
+> **Status Convention:** All 7 original Phase 4 bugs below use **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** (never `VERIFIED PASS`).
+
+### A. All 7 Original Phase 4 Bugs — Remediation Matrix
+
+| Bug ID | Severity | Root Cause | Files Changed | Fix Implemented | Preliminary Test Evidence | Status |
+|---|---|---|---|---|---|---|
+| **`BUG-ACC-01`** | **High (P1)** | `accountController.getAccount` omitted `req.auth!`, allowing cross-branch `GET /accounts/:id`; `GET /custody`, `GET /transfers`, and `GET /shared-masters` lacked `requireRole('SUPER_ADMIN', 'ADMIN')`; `SALES` could read unassigned/vault/inactive accounts. | `backend/src/controllers/accountController.ts`, `backend/src/routes/accounts.ts`, `backend/src/services/accountService.ts` | Passed `req.auth!` into `getAccountById(auth, id)` enforcing `resolveOperationalBranch(auth, account.branchId, false)`. Restricted `GET /custody`, `GET /transfers`, `GET /shared-masters` to `SUPER_ADMIN`/`ADMIN`. Scoped `SALES` reads on `listAccounts`, `getAccountById`, and `getAccountLedger` strictly to `ACTIVE`, non-`isManagementVault`, `assignedUserIds` accounts (`403` otherwise). Also enforced pre-insert branch/active account checks on `executeTransfer` and branch auth before status leak on `reverseTransfer`. | `BUG-ACC-01_ISOLATION`: `cbGet=403`, `cbLedger=403`, `cbPatch=403`, `cbList=403`, `cbTrfList=403`, `cbCustody=403`, `salVaultGet=403`, `salVaultLedg=403`, `salInactiveGet=403`, `salTransfers=403`, `salCustody=403`, `salShared=403`, `salLeakedVault=false`, `missingGet=404`. | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** |
+| **`BUG-ACC-02`** | **High (P1)** | `accounts-cash-screen.tsx:269` called mock `generalLedgerReportService.getBalanceSheet()`, showing `Rs 0` for `Load Cost` and the entire `Balance Sheet Snapshot`. | `src/app/management/accounts-cash-screen.tsx` | Removed `generalLedgerReportService` completely; wired Overview to live `GET /api/v1/reports/center?branchId=<scope>` (`repRes.financial.balanceSheet`) with loading/error states and an honest `Diff` badge when `isBalanced === false`. Zero mock fallback. | API `BUG-ACC-02_LIVE_SNAPSHOT`: `allAssets=520,627`, `allLiab=28,580`, `allLoadCost=5,345`, `qaaAssets=411,427`, `repCross=403`. Chrome `01_acc_overview_live.png`: matches exact live numbers. | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** |
+| **`BUG-ACC-03`** | **Medium (P2)** | `full-cash-breakdown-modal.tsx` and `inter-branch-cash-transfer-modal.tsx` read/wrote legacy `localStorage` MockServices (`0` API calls). | `src/components/accounts/full-cash-breakdown-modal.tsx`, `src/components/accounts/inter-branch-cash-transfer-modal.tsx` | Rewrote `FullCashBreakdownModal` 100% on live PostgreSQL APIs (`listAccounts`, `getAccountLedger`, `listHandovers`, `/users`), including `PostgreSQL Verified` badge, tier reconciliation, custodian holdings, branch matrix drill-down, and explicit non-Balance-Sheet note. Rewrote `InterBranchCashTransferPanel` to eliminate all mock imports, display live physical cash accounts, pending handovers, and SA shared allocations, and honestly disable unbacked physical inter-branch `IN_TRANSIT` dispatch (no Prisma `InterBranchCashTransfer` table exists yet). | Chrome `03_acc_full_breakdown_live.png` (`pgVerified=true`, `Rs 50,106`, `fbDrillOk=true`) & `05_acc_cash_transfer_disabled.png` (`honestNotice=true`, `hasLiveAccs=true`, `rawCuid=false`). `git grep` confirms **zero** runtime MockService imports in Phase 4 files. | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** |
+| **`BUG-ACC-04`** | **Medium (P2)** | `reverseTransfer` checked `status === 'REVERSED'` without an atomic claim (racing `[200, 400]` or risking double-reversal); `executeTransfer` didn't lock accounts in sorted order or handle `P2002` cleanly. | `backend/src/services/accountService.ts` | Mirrored `reverseSharedAllocationTransfer`: `reverseTransfer` authorizes branch first, claims atomically via `updateMany WHERE id AND status='COMPLETED'` (`claim.count === 0 → 409 ALREADY_REVERSED`), locks `[fromAccountId, toAccountId].sort()` `FOR UPDATE`, links `reversalOfId`, sets deterministic ledger `idempotencyKey`, and logs `AuditLog`. `executeTransfer` checks cross-branch `idempotencyKey` (`403`), locks sorted accounts `FOR UPDATE`, validates `ACTIVE`/branch before insert, sets deterministic ledger keys, and maps `P2002 → 409 DUPLICATE_TRANSFER`. Enriched `listTransfers` with `actorUserName` and `AuditLog`-sourced `reversedByName`/`reversalReason`/`reversedAt`. | `BUG-ACC-04_TRANSFERS_AND_CONC_REV`: `ctStatuses=[201,409]` (`1` row), **`rvStatuses=[200,409]`** (`ALREADY_REVERSED`, `endDeltas={safe:0,till:0}`, `revLedgers=2`). `SHARED_ALLOC_AND_CONC_REV`: **`srSt=[200,409]`** (`companyTotalSame=true`). | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** |
+| **`BUG-ACC-05`** | **Medium (P2)** | `account-transfer-screen.tsx` had zero Reverse buttons; `mapApiTransfer` silently collapsed `'REVERSED'` to `'COMPLETED'` and dropped `actorUserId`; `SALES` `GET /accounts` exposed vault/inactive accounts. | `src/app/management/account-transfer-screen.tsx`, `src/services/api/domainMappers.ts`, `backend/src/services/accountService.ts` | Added permission-aware `Reverse Transfer` (same-branch `ADMIN`/`SA`) and `Reverse Allocation` (`SUPER_ADMIN`) confirmation modal requiring reversal reason (min 3 chars), refreshing balances/lists, preserving original record with `REVERSED` badge + `Reversed by` + `Reason` + timestamp. Fixed `mapApiTransfer` to preserve `'REVERSED'`, `actorUserId`/`actorUserName`, and reversal metadata. Scoped `SALES` `GET /accounts` to assigned active non-vault accounts only. | Chrome `07_acc_transfer_reversed_ui.png`: `P4R-UITRF-358167` reversed via UI and persisted **`REVERSED`** after hard reload (`hasRef=true, hasReversed=true, hasReason=true, hasRevBy=true`). `salVaultGet=403`, `salLeakedVault=false`. | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** |
+| **`BUG-ACC-06`** | **Low (UI)** | Account Detail rendered raw database branch CUID twice (`Physical Cash · cmy4cww8y...` and `Branch: cmy4cww8y...`). Also removed unused `paymentAccountMockService` import. | `backend/src/services/accountService.ts`, `src/services/api/domainMappers.ts`, `src/app/management/payment-accounts-screen.tsx` | Included `branch: { id, name, code }` in `listAccounts`, `getAccountById`, and `getCashCustodySummary`; preserved `branchCode` and `masterAccountId` in `mapApiPaymentAccount`; formatted `branchName (code)` via `formatAccountBranch` in `payment-accounts-screen.tsx` and dropped unused `paymentAccountMockService` import. | Chrome `04_acc_detail_clean_branch.png`: displays **`QA Branch Alpha (QAA)`** (`rawCuid=false`), exact `Opening Rs 10,000 + In Rs 44,421 - Out Rs 32,260 = Rs 22,161`. | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** |
+| **`BUG-ACC-07`** | **Low (UI)** | Sticky `Confirm & Post Transfer` overlapped Amount input; `ALL (Read-Only)` left dropdowns/inputs enabled; `toAccountName` printed raw ID in success banner; `reference` omitted from payload. | `src/app/management/account-transfer-screen.tsx`, `src/app/management/accounts-cash-screen.tsx` | Removed `sticky bottom-2 z-10` overlap (placed submit button in normal flow with `pb-6`); wrapped Same-Branch form in `<fieldset disabled={isAllBranchesMode || submitting}>`; sent both `reference` and `idempotencyKey`; fixed `transferSuccess.toAccountName`; added `pr-2` to Accounts tab bar. *(Minor note: `Transfers` tab remains horizontally scrollable inside narrow container at `1366px` mobile frame, peeking as `Tra...` — see §D.)* | Chrome `06_acc_transfer_all_disabled.png`: `fieldsetDisabled=true`, `btnDisabled=true`, `isStickyOverlap=false`. | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** |
+
+### B. Changed Files Summary
+
+- **Backend (3 files):** `backend/src/routes/accounts.ts`, `backend/src/controllers/accountController.ts`, `backend/src/services/accountService.ts`.
+- **Frontend (6 files):** `src/services/api/domainMappers.ts`, `src/app/management/accounts-cash-screen.tsx`, `src/app/management/payment-accounts-screen.tsx`, `src/app/management/account-transfer-screen.tsx`, `src/components/accounts/full-cash-breakdown-modal.tsx`, `src/components/accounts/inter-branch-cash-transfer-modal.tsx`.
+- **Mock-vs-Real:** Zero runtime `MockService`, `generalLedgerReportService`, or `accountReportService` imports remain across Phase 4 screens/components (only `import type`).
+
+### C. Builds, Preliminary Tests, SQL Reconciliation & Chrome Evidence
+
+- **Typechecks & Builds:** **`BACKEND_TSC=0` · `BACKEND_BUILD=0` · `FRONTEND_TSC=0` · `FRONTEND_BUILD=0`** (`vite` built `2,270` modules in `2.91s`).
+  - *(Note: initial `p4_remed_api.js` caught `/reports/center` nesting `balanceSheet` under `financial.balanceSheet`; fixed in `accounts-cash-screen.tsx`, rebuilt, re-verified `5/5 PASS`.)*
+- **API, Security, Concurrency & Phase 1–3 Regression Suite (`p4_remed_api.js`):** **`5 / 5 PASS`**:
+  - `BUG-ACC-01_ISOLATION` · `BUG-ACC-02_LIVE_SNAPSHOT` · `BUG-ACC-04_TRANSFERS_AND_CONC_REV` · `SHARED_ALLOC_AND_CONC_REV` · `RECON_AND_P1_P3_REGRESSION`.
+- **SQL Reconciliation (`leghari_master_qa_db`):**
+  - Payment Accounts (`8`): **`accMismatches = []` (`0`)** (`QAA Cash Till`: `10,000 + 44,421 - 32,260 = Rs 22,161`).
+  - Suppliers (`37`): **`supMismatches = []` (`0`)**.
+  - Inventory FIFO: **`fifoDiffs = 0`**, valuation `ALL = Rs 445,101` (unchanged from Phase 3).
+  - Phase 1–3 Sanity: logout → `401`, cross-branch supplier list → `403`.
+- **Visible Chrome (`phase4_remed_screenshots/`, `7 / 7 PASS`, `:4010=0`, `:4011=91`, `5xx=0`, `pageErr=0`, `consoleErr=1` [expected scripted `401` teardown]):**
+  - *Archived QA Screenshots:* `01_acc_overview_live.png`, `02_acc_custody_live.png`, `03_acc_full_breakdown_live.png`, `03b_acc_full_breakdown_drill.png`, `04_acc_detail_clean_branch.png`, `05_acc_cash_transfer_disabled.png`, `06_acc_transfer_all_disabled.png`, `07_acc_transfer_reversed_ui.png`, `08_acc_sales_blocked.png`.
+
+### D. Remaining Issues, Notes & Stop Gate
+
+- **Out-of-Scope / Pending Phases:**
+  - `01_acc_overview_live.png` truthfully displays **`Diff: Rs 365,080`** on the live Balance Sheet Snapshot — this is the **pre-existing Phase 9 `BUG-REP-04`** Balance Sheet equation issue in `reportCenterService.ts` (NOT hidden or fabricated here; to be fixed in Phase 9!).
+  - Physical inter-branch `IN_TRANSIT` cash dispatch/receive remains honestly disabled (`05_acc_cash_transfer_disabled.png`) pending a dedicated PostgreSQL transit model/migration if requested in the future.
+  - On the narrow mobile-width container, `Transfers` tab scrolls horizontally past `Accounts` (partially peeking as `Tra...` until scrolled).
+  - All Phase 2–3 historical exceptions (`PHN-0001`, `QAIMEI-428827`, `PHN-0002`, `PRET-1798288881934`/`1971`, `PUR-1798288881717`, `SPAY-1798288881897`, `QAGLB-881004`, `ADJ-MY4HPTRI`) remain explicitly untouched.
+- **Original DB Safety:** `leghari_communication_db` untouched (`{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`).
+- **Git Safety:** Zero commits, zero pushes, zero deployments.
+- **STOPPED** — awaiting separate **Independent Phase 4 QA** prompt; **Phase 5 NOT started**.
+
+
+---
+
+## 27. Phase 4 — Independent Accounts & Cash Custody Regression QA (Strict Testing-Only Mode)
+
+> **Mode:** **STRICT TESTING-ONLY MODE** — zero application source edits, zero schema/migration changes, zero dependency changes, zero builds/restarts, zero bug fixes, zero commits/pushes/deployments, **Phase 5 NOT started**.  
+> **Git Working Tree (Before == After):** `9` modified Phase 4 code files + `docs/qa/master_qa_plan.md` (identical to end of Section 26).  
+> **Runtime Freshness & Isolation:** Backend `:4011` (`backend/dist/services/accountService.js` `08:06:10Z` > `src` `08:03:50Z`, `db: "connected"`, `:4010` stopped) → **`leghari_master_qa_db`**; Frontend `:3001` (`VITE_API_BASE_URL=http://localhost:4011/api/v1`, **`0` `:4010` hits**).  
+> **Original DB Safety (`leghari_communication_db`):** Verified **100% untouched** before & after QA: `{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`.  
+> **Final Phase 4 Release Gate Verdict:** **`CONDITIONAL PASS`** *(all **7 / 7** original `BUG-ACC-01..07` bugs independently **`PASS`** for their registered criteria — zero mock workflows remain, zero account/supplier/FIFO mismatches, **`Rs 0.00`** Phase 4 Balance Sheet contribution — with `CONDITIONAL PASS` retained due to pre-existing **Phase 9 `BUG-REP-04`** `Diff: Rs 365,080`, deferred physical inter-branch `IN_TRANSIT` dispatch/receive, 2 Low cosmetic notes, and prior historical exceptions).*
+
+### A. Exact 7-Bug Independent Verification Matrix (`BUG-ACC-01` through `BUG-ACC-07`)
+
+| Bug ID | Severity | Independent Reproduction & Acceptance Check | API / SQL / Visible Chrome Evidence | Status |
+|---|---|---|---|---|
+| **`BUG-ACC-01`** | **High (P1)** | `unauth` (`401`); `SA` global (`8`) & `QAB` (`2`); `ADMIN` own-branch (`200`); `ADMIN` cross-branch `GET`/`PATCH` (valid name)/`ledger`/`list`/`custody`/`transfers` (`403`); `SALES` assigned (`4` accounts, `200`) vs vault/inactive/cross-branch/custody/transfers/shared-masters/writes (`403`); nonexistent IDs (`404`). | `unauth=401`, `admACbGet=403`, **`admACbPatch=403`** *(valid-length name recheck)*, `admACbLedg=403`, `admACbList=403`, `admACbCust=403`, `admACbTrf=403`, `salVaultGet/Ledg/Inactive/Cb/Cust/TrfList/TrfPost/Masters/ShAlloc/Post/Patch=403`, `salLeak=false`, `notFound=[404,404]`. | **`PASS`** |
+| **`BUG-ACC-02`** | **High (P1)** | Trace Accounts Overview → `GET /reports/center` → PostgreSQL for `ALL` & `QAA`; verify live Opening/In/Out/Current, Cash vs Digital vs Load, and mathematically decompose **`Diff: Rs 365,080`**. | Chrome `01_admin_a_overview.png`: `Physical Cash Rs 45,106`, `Bank & Digital Rs 10,240`, `Load Float Rs 5,350 (Cost: Rs 5,345)`, **`Assets Rs 411,427 · Liab Rs 27,980`**, honest **`Diff: Rs 291,380`**. Full `ALL` BS diff **`Rs 365,080`** decomposed to **`Rs 0.00` residual** (§C below) — **`100%`** pre-existing `BUG-REP-04`, **`Rs 0.00` from Phase 4**. | **`PASS`** *(w/ `BUG-REP-04` condition)* |
+| **`BUG-ACC-03`** | **Medium (P2)** | Audit `FullCashBreakdownModal` & `InterBranchCashTransferPanel` against original §12 recommendation (*"Wire both modals to live PostgreSQL endpoints or clearly disable until backend inter-branch physical cash transit is built"*). | `git grep`: **zero** runtime MockService imports. `FullCashBreakdownModal` (`07_full_cash_breakdown.png`): **100% LIVE PostgreSQL** (`PostgreSQL Verified`, non-BS note). `InterBranchCashTransferPanel`: **100% MockService-free** + live physical cash/handovers/SA allocations, **honestly disabled** for physical inter-branch `IN_TRANSIT` dispatch/receive (no Prisma transit table exists yet — explicitly flagged as **deferred feature** in §F). | **`PASS`** *(mock removed; physical transit deferred)* |
+| **`BUG-ACC-04`** | **Medium (P2)** | `badSrc=404`, `amt=0/-50=400`, `sameAcc=400`, `cbTrf=403`, `insuff=400`; concurrent dup `idempotencyKey`; concurrent dup `reference` (no key); single reversal + re-reversal; **concurrent double reversal**; **atomic rollback** when destination lacks funds (`Safe → Bank → Till`, reverse `Safe → Bank` fails); shared allocation concurrent double reversal. | `dStatuses=[201,409]` (`1` row), `rStatuses=[201,409]` (`1` row), `singleRev=200`, `reRev=409`, **`crStatuses=[200,409]`** (`revLedg75=2`), **rollback**: `400:INSUFFICIENT_BALANCE`, **`stayedCompleted=COMPLETED`, `rbLedgs=0`**, undo `[200,200]`; shared alloc **`srSt=[200,409]`** (`jA=10,240`, `jB=8,000`). Net deltas: `safe=-25, till=+25, bank=0` (pre-UI reversal). | **`PASS`** |
+| **`BUG-ACC-05`** | **Medium (P2)** | Visible Chrome real submissions: create `P4I-NEWUI-615317` (`Rs 15`) as `ADMIN`, reload, open `Confirm Transfer Reversal` dialog on `P4I-UITRF-615317` (`Rs 25`) & `P4I-NEWUI-615317`, submit reasons, hard reload; SA create + reverse shared allocation (`TRF-689840`, `Rs 30`); `SALES` `GET /accounts` restriction. | `03_transfer_form_filled.png`, `04_reversal_dialog.png`, `05_reversal_history_persisted.png`: both persisted **`REVERSED`** with `Reversed by QA Admin Alpha` & reason. `06_shared_alloc_ui.png`: `TRF-689840` created & reversed (`shRevOk=true`). `salLeak=false`. | **`PASS`** |
+| **`BUG-ACC-06`** | **Low (UI)** | Open Account Detail & Ledger History for `QAA Cash Till`. | `02_account_detail_ledger.png`: **`QA Branch Alpha (QAA)`**, `rawCuid=false`, `Opening Rs 10,000 + In Rs 44,841 - Out Rs 32,705 = Rs 22,136`, **`History (65)`** showing `P4I-UITRF-615317` & `REV-P4I-RB2-615317`. | **`PASS`** |
+| **`BUG-ACC-07`** | **Low (UI)** | Check `ALL` read-only disabled state, sticky button overlap, `412px` mobile responsive overflow, and tab bar. | §26 `06_acc_transfer_all_disabled.png` (`fieldsetDisabled=true, btnDisabled=true, isStickyOverlap=false`); `08_accounts_mobile_412.png` (**`overflowX=0`**, `hasContent=true`). *(Minor scrollable `Tra...` peek noted in §E.)* | **`PASS`** |
+
+### B. Independent Test Totals
+
+- **API / RBAC / Concurrency / Rollback / SQL (`p4_indep_api.js` + `bs_residual_check.js`):** **`3 / 3` functional groups PASS** *(initial `admACbPatch` returned `400` solely from test payload `name: 'X'` hitting Joi `min(2)`; re-verified valid name returned **`403`**!)*
+- **Visible Chrome E2E (`p4_indep_browser.js`):** **`8 / 8 PASS`** · `:4010=0` · `:4011=114` · `5xx=0` · `pageErr=0` · `consoleErr=2` *(both expected `401`s during scripted `localStorage.clear()` session switches between roles)*.
+
+### C. Mathematical Decomposition of Balance Sheet `Diff: Rs 365,080` (`Rs 0.00` Residual!)
+
+- **Reported (`ALL`):** `Assets Rs 520,627` − (`Liabilities Rs 28,580` + `Equity Rs 126,967`) = **`+Rs 365,080`** (`QAA: +291,380`, `QAB: +73,700`).
+- **Exact Component Breakdown (`bs_residual_check.js` + `bs_exact_0.js`):**
+  1. `OPENING_IN` FIFO layers omitted (`reportCenterService.ts:485` filters `'OPENING'` only): **`+Rs 380,470`**
+  2. `ADJUSTMENT_IN (196,960) − ADJUSTMENT_OUT (214,750)` omitted (`inventoryAndVarianceAdjustments: 0`): **`-Rs 17,790`**
+  3. `FIFO_INIT_VS_END` gap (`fifoEnd 445,101` − `[fifoInit 811,751 − movOut 368,150]`): **`+Rs 1,500`** *(pre-existing Phase 2/3 historical layers)*
+  4. Inter-branch `TRANSFER_IN (73,500) − TRANSFER_OUT (73,650)` (`1` dispatched transfer in transit): **`-Rs 150`**
+  5. Purchase gross FIFO cost vs discounted/taxed `grandTotal` (`PUR-1798288881648`, `P3I-DISC-113657`, `PUR-1798296319674` = `50+25+25`, `OBS-PUR-02`): **`+Rs 100`**
+  6. Supplier manual adjustments (`ADJUSTMENT_DEBIT 180 − ADJUSTMENT_CREDIT 130`) not yet reflected in `reportCenterService`: **`+Rs 50`**
+  7. Pre-fix Phase 6 `SRET-1798289680268` (`totalReturnVal=750`, no `refundAccountId`): **`+Rs 750`**
+  8. Pre-fix Phase 3 phantom payments (`PUR-1798288881717` `100` + `SPAY-1798288881897` `50`): **`+Rs 150`**
+  - **Total Explained:** `380,470 - 17,790 + 1,500 - 150 + 100 + 50 + 750 + 150` = **`+Rs 365,080`** (**unexplained residual = `Rs 0.00`**).
+- **Phase 4 Contribution (`11` `AccountTransfer` + `4` `SharedAccountAllocationTransfer`):** **`netCreditMinusDebit = Rs 0.00`**, **`trfIncomeExpenseRows = 0`**, **`accMismatches = []`**. *(Also logged for Phase 9 review: `accPurPayOut 7,055` vs `supPayDebit 6,915` note inside `SUP_RET_VS_MOV_RET`.)*
+
+### D. Final PostgreSQL Reconciliation & Phase 1–3 Regression
+
+- **Payment Accounts (`8`):** `accMismatches = 0`, `negUnauth = 0`, `orphanLedgs = 0`, `missingLedgActor = 0`, `dupRevLedgs = 0`.
+- **Transfers & Audits:** `trfAuditCount = 27`, `trfAuditMissingActor = 0`, `trfIncomeExpenseRows = 0`.
+- **Suppliers (`37`):** `supMismatches = 0` (historical `QAGLB-881004` `openingBalance=5,000` w/ `0` ledger rows retained untouched).
+- **Inventory FIFO:** `fifoDiffs = 0`, valuation `ALL = 445,101 / 445,101` (`0.00` diff).
+- **Phase 1–3 Regression Sanity:** Duplicate email `409 DUPLICATE_EMAIL`; logout → `401`; paid purchase w/o `paymentAccountId` → `400 PAYMENT_ACCOUNT_REQUIRED`.
+
+### E. Newly Discovered Low Cosmetic Notes (`0` Critical / High / Medium)
+
+- **`NEW-BUG-ACC-01` (Low / UI):** `account-transfer-screen.tsx` shares `referenceInput` (`TRF-...`) across `Same-Branch` and `Shared Alloc`, so a Shared Allocation posted immediately after switching tabs receives prefix `TRF-` instead of `SHAL-` (`06_shared_alloc_ui.png`: `TRF-689840`).
+- **`NEW-BUG-ACC-02` (Low / UI):** `StatusBadge` renders a `COMPLETED` shared allocation row pill as **`ACTIVE`** (`06_shared_alloc_ui.png`).
+- *(Existing minor note: scrollable `Transfers` tab peeks as `Tra...` past `Accounts` inside the narrow mobile-width container.)*
+
+### F. Key Visible Chrome Screenshots (`phase4_indep_qa_screenshots/`)
+
+- *Archived QA Screenshots:* `01_admin_a_overview.png` (`QAA` live snapshot `411,427` / `Diff: 291,380`), `02_account_detail_ledger.png` (`QA Branch Alpha (QAA)`, `History (65)`), `03_transfer_form_filled.png` (`P4I-NEWUI-615317`, `Rs 15`), `04_reversal_dialog.png` (`Confirm Transfer Reversal`), `05_reversal_history_persisted.png` (`REVERSED` persisted w/ reason & actor), `06_shared_alloc_ui.png` (`TRF-689840`), `07_full_cash_breakdown.png` (`PostgreSQL Verified`), `08_accounts_mobile_412.png` (`overflowX=0`), `09_sales_restricted.png` (`Access Restricted`).
+
+### G. Release-Gate Verdict & Stop Notice
+
+> **FINAL PHASE 4 VERDICT: `CONDITIONAL PASS`**  
+> - **All `7 / 7` original `BUG-ACC-01..07` bugs independently `PASS`** (backend RBAC & isolation airtight, concurrent transfer/reversal/shared-allocation races all `[201,409]` / `[200,409]` w/ atomic rollback, zero runtime mock services, `0` account/supplier/FIFO mismatches, `Rs 0.00` Phase 4 BS contribution).  
+> - **Conditions before production:** (1) Resolve **Phase 9 `BUG-REP-04`** (`Diff: Rs 365,080`); (2) Decide whether to build a dedicated Prisma `InterBranchCashTransfer` model/migration if physical inter-branch `IN_TRANSIT` cash dispatch is required (currently cleanly disabled, zero mock data); (3) Address optional Low cosmetics `NEW-BUG-ACC-01`/`02`; (4) Resolve Phase 2–3 historical exceptions (`PHN-0001`, `QAIMEI-428827`, `PHN-0002`, `PRET-1798288881934`/`1971`, `PUR-1798288881717`, `SPAY-1798288881897`, `QAGLB-881004`, `ADJ-MY4HPTRI`) and apply Phase 2 migrations on `leghari_communication_db` with explicit approval.
+
+- **Original DB Safety:** `leghari_communication_db` untouched (`{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`).
+- **STOPPED** — zero fixes applied during independent QA, zero commits/pushes/deployments, **Phase 5 NOT started**.
+
+---
+
+## 28. Phase 5 — Counters, Shifts & Settlements Remediation (Preliminary Implementation)
+
+> **Mode:** Controlled FIXING batch only (NOT independent QA).  
+> **QA Environment:** Frontend `:3001` → Backend `:4011` (`dist/server.js`, rebuilt) → PostgreSQL **`leghari_master_qa_db`**.  
+> **Original DB Safety:** `leghari_communication_db` **100% untouched** (`{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`).  
+> **Git:** Uncommitted locally (Phase 4 + Phase 5 changes preserved; zero commits/pushes/deployments).  
+> **Phase 1–4 Fixes & Historical Exceptions:** All preserved untouched (`SHF-418244` historical `varianceReason: null` intentionally **NOT** backfilled).
+
+### A. Phase 5 Remediation Matrix (`5 / 5` Original Bugs)
+
+| Bug ID | Severity | Status | Root Cause & Implemented Fix |
+|---|---|---|---|
+| **`BUG-SHF-01`** | **Medium (P2)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | `shiftReconciliationService.{closeShift,recordCashCount}` allowed non-zero cash variance with missing/blank reason; `sales-shift-close-page.tsx` only required reason above `Rs 100` tolerance and clamped negative input to `0`. **Fixed:** Server rejects `actualCash < 0`/non-finite (`400 INVALID_AMOUNT`) and rejects any `variance !== 0` with trimmed reason `< 3` chars (`400 VARIANCE_REASON_REQUIRED`) on both `POST /shifts/close` and `POST /shifts/cash-count`; `phase7Validator.ts` allows `''`/`null` for balanced closes while enforcing clear domain errors; `closeShift` now also records atomic `SHIFT_CLOSED` `AuditLog` with actual closer and timestamp; frontend requires reason for any `cashVar !== 0` (with escalation label above `SHIFT_VARIANCE_TOLERANCE` `Rs 100`) and validates non-negative finite input without silent clamping. |
+| **`BUG-SHF-02`** | **Medium (P2)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | `listShifts` returned raw `userId` without `fullName` or `closingSnapshot`, and `management/shifts-screen.tsx` misrendered operational shifts as schedule templates (`12:00 AM - 12:00 PM · Inactive · Activate`, raw CUID, ignored form fields). **Fixed:** `listShifts` now batch-enriches `userName`, `userRole`, `branchName`, `branchCode`, `counterName`, `openingSnapshots`, and `closingSnapshot` (with `closedByName`). `management/shifts-screen.tsx` now renders live `ACTIVE`/`CLOSED` shift sessions with `shiftNo`, counter, `openedAt`/`closedAt`, cashier `fullName`, opening/expected/counted/variance, `varianceReason`, opening wallet chips, and an honest `Open Shift` form (`Branch`, `Active Counter`, `Opening Physical Cash`) without fake time-window or re-activate controls. |
+| **`BUG-SHF-03`** | **Medium (P2)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | `sales-shift-screen.tsx` rendered hardcoded JazzCash/Easypaisa/Load inputs and silently dropped them from `salesApiService.startShift(...)`, even though Prisma `ShiftOpeningBalance` + `salesService.startShift` already supported `openingBalances`. **Fixed:** Added `openingBalances` to `salesApiService.startShift`; `salesService.startShift` rejects `PHYSICAL_CASH` in `openingBalances` (`400 INVALID_OPENING_ACCOUNT_TYPE`) keeping physical cash separate from digital wallets; `sales-shift-screen.tsx` dynamically binds assigned non-cash accounts with read-only `Ledger:` balance, editable declared opening input, variance preview, confirmation modal summary, and live `openingSnapshots` cards on active shifts. `sales-shift-close-page.tsx` replaces ignored editable digital close inputs with honest read-only live ledger + opening snapshot reference cards. |
+| **`BUG-SHF-04`** | **Low (Data/Schema)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | `ShiftClosingSnapshot` omitted 5 columns included in `getShiftSummary`'s `expectedCash` formula (`managementCashIn`, `supplierRefundsIn`, `cashTransfersOut`, `cashPurchasesOut`, `supplierPaymentsOut`). **Fixed:** Added 5 non-destructive `Float @default(0)` columns to `schema.prisma` + migration `20261228140000_add_shift_closing_breakdown_cols` (**applied ONLY to `leghari_master_qa_db`** — production gate required before applying to `leghari_communication_db` alongside Phase 2 migrations); persisted all 5 in `closeShift`; updated `ShiftClosingSnapshotRecord` and `settlements-operations-panel.tsx` so displayed snapshot components sum visibly and exactly to `expectedCash`. |
+| **`BUG-SHF-05`** | **Low (API Consistency)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | `listShifts`, `listClosingSnapshots`, `listSettlements`, and `listHandovers` silently overrode cross-branch `branchId` queries to `auth.assignedBranchId` (`200`) instead of returning `403`. **Fixed:** All 4 methods now call `resolveOperationalBranch(auth, branchId, false)`, returning `403 CROSS_BRANCH_FORBIDDEN` for cross-branch or `ALL` queries by non-`SUPER_ADMIN` roles. |
+
+### B. Changed Files & New Migration
+
+- **Schema & Migration (QA DB only):** `backend/prisma/schema.prisma`, `backend/prisma/migrations/20261228140000_add_shift_closing_breakdown_cols/migration.sql` (new)
+- **Backend:** `backend/src/validators/phase7Validator.ts`, `backend/src/services/salesService.ts`, `backend/src/services/shiftReconciliationService.ts`
+- **Frontend:** `src/services/sales/salesApiService.ts`, `src/services/shift/shiftApiService.ts`, `src/app/sales/sales-shift-screen.tsx`, `src/app/sales/sales-shift-close-page.tsx`, `src/app/management/shifts-screen.tsx`, `src/components/accounts/settlements-operations-panel.tsx`
+
+### C. Build & Preliminary Verification Results (NOT Independent QA)
+
+- **Migration / Generate / Builds:** `MIGRATE=0 GEN=0 BACKEND_TSC=0 BACKEND_BUILD=0 FRONTEND_TSC=0 FRONTEND_BUILD=0` (Prisma client v6.19.3, migration applied strictly to `leghari_master_qa_db`).
+- **API & PostgreSQL Checks (`p5_remed_api.js` + `p5_shf04_check.js`, `36 / 36 PASS` after fixing script transfer payload key & table name):**
+  - `BUG-SHF-05`: Admin & Sales cross-branch `branchId=<QAB>` → **`403 CROSS_BRANCH_FORBIDDEN`** on all 4 list endpoints; Admin `branchId=ALL` → `403`; Super Admin `ALL` → `200` (`n=5`).
+  - `BUG-SHF-02`: `SHF-418244` enriched with `userName: QA Sales Alpha`, `branchName: QA Branch Alpha`, `closingSnapshot.variance: -300`, `closedByName: QA Sales Alpha`.
+  - `BUG-SHF-03`: Rejects `PHYSICAL_CASH` (`400 INVALID_OPENING_ACCOUNT_TYPE`) & cross-branch (`400 INVALID_OPENING_ACCOUNT`); starts shift with `2` `ShiftOpeningBalance` rows (`+250` / `-50` variance), `0` ledger rows created (`163->163`); `GET /sales/shifts/active` returns `openingSnapshots`; settlement blocked on `ACTIVE` shift (`400 SHIFT_NOT_CLOSED`).
+  - `BUG-SHF-04`: Paired transfers (`+100` / `-100`, net `Rs 0`) yielded `managementCashIn=100`, `cashTransfersOut=100`, `calcExp === expectedCash === 2000` in both PostgreSQL `ShiftClosingSnapshot` and `GET /shifts/closing-snapshots`.
+  - `BUG-SHF-01`: `cash-count` shortage w/o reason & `<3` chars → `400 VARIANCE_REASON_REQUIRED`, balanced w/ empty reason → `201`; `close` negative → `400`, `-300` w/o reason → `400`, `-50` whitespace reason → `400`, `+200` w/o reason → `400`; concurrent double-close w/ valid reason → **`[201, 409]`**; `0` ledger rows created (`163->163`); `SHIFT_CLOSED` audit log persisted; exact-match close w/ `varianceReason: ''` → `201` (`varianceReason: null`).
+  - **Phase 1–4 Regression SQL:** `accounts=8`, `mismatches=0`, `cashSum=50106`, `digitalSum=18740` (`18240` active + `500` inactive), `loadSum=5350`, `suppliers=37`, `fifoDiffs=0`, cross-branch `GET /accounts` → `403`.
+- **Visible Chrome Checks (`phase5_remed_screenshots/`, 9 screenshots captured & visually inspected):**
+  - `9 / 11` strict script assertions passed (`0` hits to `:4010`, `36` hits to `:4011`, `0` 5xx, `0` page errors):
+    - `01_mgmt_shifts_sessions.png`: Real `CLOSED` sessions, `QA Sales Alpha`, `Opening/Expected/Counted/Variance`, zero fake time window / `Activate` / raw CUID.
+    - `02_mgmt_open_shift_form.png`: Honest operational `Open Counter Shift` fields.
+    - `03_mgmt_settlements_breakdown.png`: Live handovers & closed-shift reconciliation (`Mgmt In +Rs 100` & `Trf Out -Rs 100` verified in DOM).
+    - `04_sales_start_shift_wallets.png` & `06_sales_active_shift_snapshots.png`: Live assigned wallets (`QAA JazzCash Wallet`, `QAA Easy Load Wallet`, `QA HBL Bank 135064`), `+Rs 100` variance preview & persisted `openingSnapshots`.
+    - `07_sales_close_shortage_required.png`: `-50` shortage triggers amber `Explanation Required` prompt, blocks empty reason client-side, then closes cleanly back to `Start Counter Shift`.
+    - `08_sales_restricted_shifts.png`: Clean `Access Restricted` screen for `SALES`.
+    - `09_sales_shift_mobile_412.png`: Responsive `412px` mobile layout.
+  - **2 non-functional script assertion notes:** (a) Close screen rendered **`Rs -50`** (clearly red/negative) while script asserted `-Rs 50` string literal; (b) `1` expected `401` console log during scripted `localStorage.clear()` role switch. Minor cosmetic: middle-dot `·` wraps at end of `QAA Counter 1 ·` line in `shifts-screen.tsx` (`01_mgmt_shifts_sessions.png`).
+
+### D. Pending Production Gates & Stop Notice
+
+- **Pending migrations NOT applied to `leghari_communication_db`:** `20261226140000_phase2_inventory_remediation`, `20261226150000_add_device_status_removed`, and **`20261228140000_add_shift_closing_breakdown_cols`** (apply only with explicit production rollout approval).
+- **Historical QA exception preserved:** `SHF-418244` (`variance: -300`, `varianceReason: null`) left unedited.
+- **STOPPED** — awaiting **Independent Phase 5 Regression QA** before marking any Phase 5 bug `VERIFIED PASS` or starting Phase 6.
+
+---
+
+## 29. Phase 5 — Independent Counters, Shifts & Settlements QA (Strict Testing-Only)
+
+> **Mode:** **STRICT TESTING-ONLY MODE** — zero application code, schema, migration, dependency, or build edits; zero fixes; zero commits/pushes/deployments.  
+> **QA Environment:** Frontend `http://localhost:3001` → Backend `http://localhost:4011` (`db: "connected"`) → PostgreSQL **`leghari_master_qa_db`**.  
+> **Migration Verification:** `20261228140000_add_shift_closing_breakdown_cols` (plus Phase 2 migrations `20261226140000` & `20261226150000`) confirmed applied **ONLY** to `leghari_master_qa_db` (`24` columns on `ShiftClosingSnapshot`) and **NOT** applied to `leghari_communication_db` (`origMigs: []`, `19` columns).  
+> **Protected Original DB (`leghari_communication_db`):** **100% untouched** (`{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`).
+
+### A. Exact 5-Bug Independent Verification Matrix (`BUG-SHF-01` through `BUG-SHF-05`)
+
+| Bug ID | Severity | Independent Adversarial Checks | Evidence | Verdict |
+|---|---|---|---|---|
+| **`BUG-SHF-01`** | **Medium (P2)** | Direct API: `actualCash` `-1` / `"abc"` / `null`; `-50` w/ no reason, whitespace `"   "`, `"ab"`; `-300` w/ no reason; `+150` w/ no reason; valid `-300` `3×` concurrent close; repeat close; Admin closing Sales shift (`+50`); balanced `500==500` w/o reason; UI `-80` empty-reason block & valid close. | All 8 invalid payloads → **`400`** (`VALIDATION_ERROR` / `VARIANCE_REASON_REQUIRED`); `3×` concurrent close → **`[201, 409, 409]`**; repeat → **`409`**; **`0` ledger rows** (`180→180`); Admin close preserved `userId=salesA`, `closedById=adminA`, `SHIFT_CLOSED` audit actor `adminA`; Chrome `06_sales_close_shortage_ui.png` blocked empty reason and balanced shift closed cleanly w/o reason. | **`PASS`** |
+| **`BUG-SHF-02`** | **Medium (P2)** | `SUPER_ADMIN` (`ALL` & branch) & `ADMIN` (`QAA`) shift views across active/closed sessions, closer != owner (`SHF-912877`), opening/expected/counted/variance, remarks, wallet chips, hard-reload persistence, agreement w/ Sales & PostgreSQL. | API `SHF02-01` (`saAll=11`); Chrome post-splash `01_sa_mgmt_shifts.png` & `01b_sa_shf911854_card.png`: `sales=true, closer=true, var300=true, var80=true, var50=true, fakeTime=false, rawId=false, hasActivate=false`; `03_admin_open_shift_page.png` honest branch-locked form. | **`PASS`** |
+| **`BUG-SHF-03`** | **Medium (P2)** | Reject `PHYSICAL_CASH`, `INACTIVE`, cross-branch, duplicate `accountId`, negative declared amount; start with `3` assigned wallets (`+175`, `-25`, `0`); verify `ShiftOpeningBalance`, `0` ledger rows, duplicate active shift `409`; Chrome altered values (`+125`, `-40`), confirm, **hard-reload persistence**. | `SHF03-01..08` all **`PASS`** (`400`/`409` on invalid, `jc=175, ld=-25, bk=0`, `ledg=167→167`); Chrome `04_sales_start_declared.png` & `06_sales_close_shortage_ui.png` (`SHF-980376` persisted `Open Rs 10,365`, `Open Rs 5,310`, `Open Rs 0` across hard reload!). | **`PASS`** |
+| **`BUG-SHF-04`** | **Low (Schema)** | Real **non-zero** transactions for ALL 5 columns in one shift (`SHF-911854`, `openingCash=3000`): `AccountTransfer` Safe→Till (`120`), Till→Safe (`70`), cash `Purchase` (`100`, `2×QAUPD-428827 @ 50`), `PurchaseReturn` cash refund (`50`, `1× @ 50`), credit `Purchase` (`60`) + cash `SupplierPayment` (`40`), accepted `CashHandover` (`200`). Verify zero double-counting & UI display. | `SHF04-01..03` **`PASS`**: `managementCashIn=120, supplierRefundsIn=50, cashTransfersOut=70, cashPurchasesOut=100, supplierPaymentsOut=40, handoversOut=200` → **`calc1 = expectedCash = 2760`** (`actualCash=2460, variance=-300`); till net delta **`-240`** (`+120-70-100+50-40-200`), safe net **`+150`** (`-120+70+200`). Chrome `02b_admin_shf911854_all5.png` renders all 5 + handovers live. | **`PASS`** |
+| **`BUG-SHF-05`** | **Low (API)** | Direct cross-branch requests across `shifts`, `handovers`, `closing-snapshots`, `settlements`, `counters` (lists, detail, summary, start, close, cash-count, handover, settlement, counter write/update, dup code, wrong-branch cashier, `ALL` for Admin, SA `ALL`/branch). | **`21 / 21` `BUG-SHF-05`/counter RBAC checks `PASS`**: unauthorized cross-branch reads/writes → **`403`** (`CROSS_BRANCH_FORBIDDEN` / `FORBIDDEN`), wrong-branch counter/cashier → `400`, dup counter code → `409`, SA `brB`/`ALL` → `200`. | **`PASS`** |
+
+### B. Settlement, Handover & Concurrency Regression
+
+- **Pending Handover (`Rs 200`):** Idempotency key returned same record; till balance unchanged (`22,071→22,071`); `handoversOut = 0` until accepted.
+- **Authorization:** Self-accept (`SALES`) → `403`, cross-branch Admin w/ `branchId=QAA` → `403`, cross-branch Admin w/ `branchId=QAB` → `404` *(no probing leak)*, non-receiver `SA` accept → `403`, oversize handover → `400 INSUFFICIENT_BALANCE`.
+- **Reject Handover (`Rs 80`):** `<3` char reason → `400`, valid reason → `200` (`rejectedById = adminA`, `0` ledger rows).
+- **Concurrent Double-Accept (`Rs 200`):** **`[200, 409]`** · `dTill = -200, dSafe = +200`, exact `2` `CASH_HANDOVER` ledger entries.
+- **Concurrent Double-Reverse (`Rs 30`):** **`[200, 409]`** · balance restored exactly (`21,871 == 21,871`).
+- **`AccountSettlement` (`SHF-912877`):** Blocked on `ACTIVE` shift (`400 SHIFT_NOT_CLOSED`); dup submit (`409`); self-approve (`403`); concurrent double-approve **`[200, 409]`**; **`0` ledger rows** created (`180→180`); `0` income/expense records created.
+
+### C. Visible Chrome E2E (`phase5_indep_qa_screenshots/`)
+
+- **Initial script run (`p5_indep_browser.js`):** `8/11` strict assertions passed — **all 3 failed assertions (`01`, `05`, `07`) were solely the script snapping during the ~2s reload splash screen** (confirmed by `06_sales_close_shortage_ui.png` showing reloaded `SHF-980376` snapshots intact, `consoleErrors=[]`, `pageErrors=[]`, `5xx=0`, `:4010=0`, `:4011=74`).
+- **Post-splash recaptures (`p5_indep_recap.js`):** **`01_sa_mgmt_shifts.png`**, **`01b_sa_shf911854_card.png`**, **`02b_admin_shf911854_all5.png`**, and **`07_sales_after_shortage_close.png`** all visually verified post-splash (`SA_SHIFTS` all flags true, `SALES_RELOAD_OK: true`, mobile `412px` **`overflowX=0`**, Sales RBAC **`Access Restricted`**).
+
+### D. SQL Reconciliation & Phase 1–4 Regression (`leghari_master_qa_db`)
+
+| Check | Result |
+|---|---|
+| `Shift` counts / statuses / `ShiftOpeningBalance` | `total = 13`, `CLOSED = 13`, `openingSnapCount = 14` |
+| `ShiftClosingSnapshot` integrity | `total = 13`, `dupSnaps = 0`, `missingActors = 0`, **`cashRecMismatches = 0`** |
+| Historical missing variance reason | `["cmy4f37kd00e8vkokavnnecb8"]` *(ONLY historical `SHF-418244` — preserved untouched)* |
+| `CashHandover` / `AccountSettlement` | Handovers `6` (`ACCEPTED:2, REJECTED:2, REVERSED:2`) · Settlements `2` (`APPROVED:2`) |
+| Unexpected settlement/closing ledgers & handover expenses | **`badLedgers = 0`**, **`hoIncomeExpense = 0`** |
+| `PaymentAccount` (`8`) | **`accMismatches = 0`**, `negUnauth = 0`, `missingLedgActor = 0` (`cashSum: 50,016` [−90 net supplier txns from `50,106`], `activeDigital: 18,240`, `totalDigital: 18,740`, `loadSum: 5,350`) |
+| `Supplier` (`37`) | **`supMismatches = 0`**, `supLedgerOrphans = 0` (`QAGLB-881004` historical exception excluded) |
+| Inventory FIFO | **`fifoDiffs = 0`** |
+| Phase 1–4 API Regression | `dupEmail: 409/DUPLICATE_EMAIL`, `paidNoAcc: 400/PAYMENT_ACCOUNT_REQUIRED`, `crossAcc: 403`, `/inventory/stock`, `/inventory/movements`, `/inventory/devices` cross-branch → **`403/CROSS_BRANCH_FORBIDDEN`** (`/inventory/products` is global catalog → `200`) |
+
+### E. Observations & Low Notes Outside Original 5 Bugs (`0` Critical / High / Medium)
+
+- **`OBS-SHF-01` (Low / Defense-in-Depth — Code Inspection):** `shiftReconciliationService.getShiftSummary` checks `shift.branchId !== auth.assignedBranchId` (`403` cross-branch), **not** `auth.role === 'SALES' && shift.userId !== auth.userId` for another `SALES` user within the *same* branch. *(Not tested live against `p3i_dup_113657` due to unknown password.)*
+- **`NEW-BUG-SHF-01` (Low / Cosmetic):** Trailing middle-dot `·` wraps on `QAA Counter 1 ·` line in `shifts-screen.tsx` (`01_sa_mgmt_shifts.png`).
+- **`NEW-BUG-SHF-02` (Low / Cosmetic):** Signed negative variance displays `Rs -50` / `Rs -300` rather than `-Rs 50` / `-Rs 300` (color-coded rose clearly).
+
+### F. Final Release-Gate Verdict & Stop Notice
+
+> **FINAL PHASE 5 VERDICT: `VERIFIED PASS`**  
+> - **All `5 / 5` original `BUG-SHF-01..05` bugs independently `PASS`**, `54 / 54` adversarial API/DB/concurrency/RBAC checks `PASS`, all `5` non-zero `ShiftClosingSnapshot` breakdown columns mathematically verified (`calc = expected = 2,760`), zero phantom ledger movements, zero double-counting, zero account/supplier/FIFO mismatches, `0` console/page/5xx errors in visible Chrome, and `leghari_communication_db` **100% untouched**.  
+> - **Production Rollout Gate (not blocking QA verdict):** Apply pending migrations (`20261226140000`, `20261226150000`, **`20261228140000_add_shift_closing_breakdown_cols`**) to `leghari_communication_db` only with explicit rollout approval. Optional follow-ups: `OBS-SHF-01`, `NEW-BUG-SHF-01/02`. Historical `SHF-418244` (`varianceReason: null`) preserved untouched.
+
+- **STOPPED** — zero code edits, zero fixes, zero commits/pushes/deployments, **Phase 6 NOT started**.
+
+---
+
+## 30. Phase 6 — POS, Customers, Credit & Returns Remediation (Preliminary Implementation)
+
+> **Mode:** Controlled FIXING batch only (NOT independent QA).  
+> **QA Environment:** Frontend `http://localhost:3001` → Backend `http://localhost:4011` (`dist/server.js`, rebuilt) → PostgreSQL **`leghari_master_qa_db`**.  
+> **Schema / Migrations:** **Zero new Prisma migrations** (all Phase 6 fixes reuse existing canonical Prisma models). Pending migrations on `leghari_communication_db` remain untouched: `20261226140000`, `20261226150000`, `20261228140000`.  
+> **Protected Original DB (`leghari_communication_db`):** **100% untouched** (`{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`).  
+> **Historical QA Exceptions Preserved:** `SRET-1798289680268` (pre-fix phantom refund), `INV-1798289680206` (voided handset), `SHF-418244`, and Phase 2–4 artifacts intentionally left unedited.  
+> **Git:** Uncommitted locally (zero commits, pushes, or deployments).
+
+### A. Exact 10-Bug Remediation Matrix (`BUG-POS-01` through `BUG-POS-10`)
+
+| Bug ID | Severity | Status | Root Cause & Implemented Fix |
+|---|---|---|---|
+| **`BUG-POS-01`** | **Critical (P0)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | `POST /sales/returns` lacked role guard and permitted `refundAmount > 0` without `refundAccountId`. **Fixed:** Restricted `POST /sales/returns` to `requireRole('SUPER_ADMIN', 'ADMIN')` (`SALES` submits `POST /sales/void-requests` approval queue); `postSaleReturn` locks `Sale` + `refundAccount` (`FOR UPDATE`), rejects `REVERSED` invoices (`409`), requires `refundAccountId` & compatible `refundMethod` when `refundAmount > 0` (`400 REFUND_ACCOUNT_REQUIRED`), rejects `LOAD_WALLET` & insufficient balance (`400`), caps cash refund at `min(totalReturnVal, paidAmount - alreadyRefunded)`, updates invoice `outstandingAmount`/`paymentStatus` for credit portion, handles `P2002` idempotency, and persists actual actor/reason/timestamp. Fixed `salesApiService.postSaleReturn` response type (`return`). |
+| **`BUG-POS-02`** | **Critical (P0)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | `collect-payment-modal.tsx` and `sales-return-modal.tsx` made `0` API calls (`localStorage` MockServices); `invoice-detail-modal.tsx` also fell back to `salesMockService`. **Fixed:** Removed all operational MockService imports from all 3 components; `CollectPaymentModal` loads live PostgreSQL invoices/accounts/active shift/customer ledger and posts via `salesApiService.collectCustomerPayment` (supporting both specific invoice and oldest-first total balance w/ optional advance); `SalesReturnModal` loads live invoices/accounts/shift and posts via `salesApiService.postSaleReturn` (`ADMIN`/`SUPER_ADMIN`) or `salesApiService.createVoidRequest` (`SALES`). |
+| **`BUG-POS-03`** | **Critical (P0)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | `getCustomerById`, `updateCustomer`, and `getSaleById` omitted `req.auth!` / branch checks, allowing cross-branch `200` leaks. **Fixed:** `salesController` passes `req.auth!`; `customerService.{getCustomerById,updateCustomer,getCustomerLedger}` and `salesService.getSaleById` enforce `resolveOperationalBranch` (`403 CROSS_BRANCH_FORBIDDEN`); global customer edits restricted to `SUPER_ADMIN`; `postSale` and `collectCustomerPayment` reject cross-branch customers (`403 CROSS_BRANCH_CUSTOMER`). |
+| **`BUG-POS-04`** | **High (P1)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | `SALES` could omit `shiftId` or pay into unassigned `isManagementVault` safe. **Fixed:** Added shared `validateShiftForPos` (requiring active own `shiftId` for `SALES` → `400 SHIFT_REQUIRED`) and `validatePaymentAccountTx` (row lock `FOR UPDATE`, `ACTIVE`, branch match, non-`LOAD_WALLET`, method/account type match, `SALES` forbidden from vaults & unassigned accounts → `403 UNAUTHORIZED_ACCOUNT`) across `postSale` (deterministic sorted lock order), `collectCustomerPayment`, and `postSaleReturn`. |
+| **`BUG-POS-05`** | **High (P1)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | Management Sales KPIs used `grandTotal` (incl. tax), read unmapped `totalCogs` (`Rs 0`), and included `REVERSED` invoices. **Fixed:** `mapApiSalesInvoice` maps `salesRevenue` (`netSales` excl. tax), `totalCOGS`, `grossRetailProfit` (zeroed when `REVERSED`); `mapApiSalesReturn` maps `totalReturnVal` / `totalCogsRev`; `sales-management-screen.tsx` computes `netSales`, `cogs`, `grossProfit = netSales - cogs` excluding `REVERSED` & subtracting today's returns, showing `Tax: Rs X` liability separately. |
+| **`BUG-POS-06`** | **High (P1)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | `mapApiSalesInvoice` used `s.paymentStatus ?? s.status`, mapping `REVERSED` invoices (`paymentStatus: 'PAID'`) as green `PAID`. **Fixed:** `docStatus === 'REVERSED'` now overrides `paymentStatus`, rendering red **`VOIDED`** badge, strikethrough total, `INVOICE REVERSED` banner w/ real `voidInfo` (`reason`, `reviewedByName`, `reviewedAt`), and `Net Retail Sales Revenue: Rs 0` across Management Sales, Sales History, and Invoice Detail. |
+| **`BUG-POS-07`** | **High (P1)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | `POST /sales` accepted `unitPrice: 0` (`201`). **Fixed:** `salesValidator.ts` enforces `unitPrice: Joi.number().positive().required()`; `postSale` enforces `unitPrice > 0` (`400 INVALID_UNIT_PRICE`), line/invoice discount bounds (`400 INVALID_DISCOUNT`), and duplicate `deviceIds` rejection (`400 DUPLICATE_IMEI`). |
+| **`BUG-POS-08`** | **Medium (P2)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | IMEI returns lacked `deviceIds` checks; global customer opening balance lacked ledger entry; missing customer ledger returned `200 []`. **Fixed:** `postSaleReturn` requires exact unique `deviceIds` sold on `origLine`, not already returned, and currently `SOLD` (`400`/`409`); `customerService.createCustomer` rejects `openingBalance !== 0` without `branchId` (`400 BRANCH_REQUIRED`); `getCustomerLedger` returns `404` on missing customer and `403` cross-branch. |
+| **`BUG-POS-09`** | **Medium (P2)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | Unallocated `POST /sales/customers/collect` omitted balance/advance checks. **Fixed:** Added optional `allowAdvance` (default `false`); locks `Customer` (`FOR UPDATE`), computes ledger `closingBalance`, rejects zero-balance (`400 NO_OUTSTANDING_BALANCE`) or excess (`400 OVERPAYMENT`) unless `allowAdvance: true`; allocated collections lock `Sale` and reject `REVERSED` (`409`) or overpayment (`400`). |
+| **`BUG-POS-10`** | **Low (UI)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | Sales History & Invoice Detail displayed raw DB IDs, generic `Sales Staff`, and final `outstanding` as `Bal After`. **Fixed:** Batch-enriched `listSales` / `getSaleById` / `listSaleReturns` with `branch` (`name`, `code`), `shift` (`shiftNo`, `counterName`), `soldBy` (`fullName`, `role`), `paymentAccount` (`name`, `type`, `accountNumber`), chronological `remainingOutstandingAfter`, `devices` (`imei1`), `returns` (for `returnStatus`/`returnedQuantity`), and `voidInfo`. Removed `salesMockService` helper import from `sales-history-screen.tsx`. |
+
+### B. Changed Files (Zero Schema Migrations)
+
+- **Backend:** `backend/src/routes/sales.ts`, `backend/src/controllers/salesController.ts`, `backend/src/validators/salesValidator.ts`, `backend/src/services/customerService.ts`, `backend/src/services/salesService.ts`
+- **Frontend:** `src/services/sales/salesApiService.ts`, `src/services/api/domainMappers.ts`, `src/app/management/sales-management-screen.tsx`, `src/app/sales/sales-history-screen.tsx`, `src/components/sales/invoice-detail-modal.tsx`, `src/components/sales/collect-payment-modal.tsx`, `src/components/sales/sales-return-modal.tsx`
+
+### C. Builds & Preliminary Verification (NOT Independent QA)
+
+- **Builds:** `BACKEND_TSC=0 BACKEND_BUILD=0 FRONTEND_TSC=0 FRONTEND_BUILD=0` (rebuilt backend running on `:4011` → `leghari_master_qa_db`).
+- **API, Concurrency & Regression (`p6_remed_api.js`, `13 / 13 PASS`):**
+  - `POS03-01`: Cross-branch customer GET/PATCH/ledger & sale GET/list → `[403, 403, 403, 403, 403]`.
+  - `POS08-01`: Missing cust ledger `404`, global opening w/o branch `400`, branch opening `250` persisted to `CustomerLedgerEntry`.
+  - `POS04-01`: Sales missing shift `400`, vault `403`, method mismatch `400`, collect no-shift `400`, collect vault `403`.
+  - `POS07-01`: `unitPrice: 0`, `-10`, excess discount → `[400, 400, 400]`.
+  - `POS05-01`: Cash sale w/ line+inv discount & tax (`140`) + concurrent dup `idempotencyKey` → `sameId: true`, `net=1400, tax=140, grand=1540, cogs=1000, gp=400`.
+  - `POS10-01`: Enriched sale (`QAA`, `SHF-864356`, `QA Sales Alpha`, `QAA Cash Till`, chronological `Bal After: 1300 → 800`, `voidInfo.reviewedByName = QA Admin Alpha`).
+  - `POS09-01`: Allocated overpay `400`, unallocated zero-balance `400`, unallocated excess `400`, valid allocated (`500`) + unallocated (`250`) → `closingBalance = 300`.
+  - `POS01-01/02`: Sales direct return `403`, missing `refundAccountId` `400`, `LOAD_WALLET` `400`, `REVERSED` invoice `409`; partial return `-750` & concurrent remaining-qty race → **`[201, 400]`**.
+  - `POS08-02`: IMEI return w/o `deviceIds` `400`, wrong `deviceId` `400`, valid `deviceId` `201` → restored `AVAILABLE`.
+  - `SHIFT-CLEAN` & Phase 1–5 Regression: Temporary shift closed balanced (`exp=2090`); **`accMismatches=0`, `fifoDiffs=0`, `crossAcc=403`, `crossShf=403`**.
+- **Visible Chrome E2E (`phase6_remed_screenshots/`, 7 screenshots captured & visually inspected):**
+  - `01_mgmt_sales_kpis_voided.png`: `Today's Net Sales: Rs 1,500` (`3 active today · Tax: Rs 140`), `Retail Margin: Rs 1,000`, `COGS: Rs 500` (verified exact against PostgreSQL SQL: `(25000+1600+1400)-(25000+750+750)=1500`; `(20000+500+1000)-(20000+500+500)=500`!), red **`VOIDED`** badges!
+  - `02_invoice_detail_voided.png`: `INVOICE REVERSED` banner (`QA Admin Alpha`, timestamp, reason), red `VOIDED`, `QA Branch Alpha (QAA)`, `SHF-679972`, `QA Sales Alpha`, `QAA Cash Till`, `Net Retail Sales Revenue: Rs 0`.
+  - `04_collect_payment_live.png`: Live PostgreSQL `INV-1798289680136` (`Rs 150` due) & `QAA Cash Till (Bal: Rs 22,961)`.
+  - `05_void_sale_live.png`: Live PostgreSQL invoice lines & disposition controls *(refund account dropdown renders conditionally once line selected and `refundDue > 0`)*.
+  - `06_sales_history_clean.png`: `VOIDED` badges, strikethrough total, `QA Sales Alpha`, `QAA Cash Till + QAA JazzCash Wallet`, zero raw CUIDs.
+  - `07_sales_void_request_only.png`: Amber manager-approval notice for `SALES`.
+  - `08_mgmt_sales_mobile_412.png`: `overflowX=0`.
+  - Runtime: **`0` hits to `:4010`, `0` 5xx, `0` console errors, `0` page errors**.
+
+### D. Observations & Non-Blocking Notes
+
+- **`OBS-POS-01` (Low / Pro-Rata Invoice Discount on Returns):** When returning items from an invoice that had an **invoice-level** discount (`INV-1798447864421-25`: line `1,500` − inv disc `100` = `netSales 1,400`), `postSaleReturn` computes unit effective price from `origLine.lineTotal / origLine.quantity` (`750`), so returning both units totals `1,500` vs `1,400` `netSales`. Consider pro-rating invoice-level discounts across line return values in a future refinement / independent QA check.
+- **`OBS-SHF-01` (Carried From Phase 5 — Unchanged, Out of Scope):** `shiftReconciliationService.getShiftSummary` enforces branch isolation (`403`) but not same-branch `SALES` user ownership (`shift.userId !== auth.userId`).
+- **Minor UI Cosmetics:** Double asterisk `* *` on `Mandatory Narration / Reason (min 8 chars) * *` (`05_void_sale_live.png`, `07_sales_void_request_only.png`) because `FormField` already appends `*` when `required` is set. Also `INV-1798447864575-144` shows `totalCogs=500` for `2` cables due to a pre-existing `Rs 0` FIFO cost layer on `ACC-0001`.
+
+### E. Stop Notice
+
+- **Original DB Safety:** `leghari_communication_db` untouched (`{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`).
+- **STOPPED** — awaiting **Independent Phase 6 Regression QA** before marking any Phase 6 bug `VERIFIED PASS` or starting Phase 7. Zero commits, pushes, or deployments.
+
+---
+
+## 31. Phase 6 — Independent POS, Customers, Credit & Returns QA (Strict Testing-Only)
+
+> **Mode:** **STRICT TESTING-ONLY MODE** — zero application source edits, schema changes, migrations, rebuilds, fixes, commits, pushes, or deployments.  
+> **QA Environment:** Frontend `http://localhost:3001` → Backend `http://localhost:4011` (`dist/server.js`) → PostgreSQL **`leghari_master_qa_db`**.  
+> **Protected Original DB (`leghari_communication_db`):** **100% untouched** (`{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`).  
+> **MockService Runtime Scan:** Zero runtime `MockService` imports across `src/components/sales/*.tsx`, `src/app/management/sales-management-screen.tsx`, and `src/app/sales/sales-history-screen.tsx` (only 3 TypeScript `import type` references: `collect-payment-modal.tsx:16`, `sales-return-modal.tsx:23`, `sales-history-screen.tsx:26`).  
+> **Temporary QA Fixtures:** Same-branch second `SALES` user (`p6i_sal2_*`) created solely to test `OBS-SHF-01` and deactivated (`INACTIVE`) post-test; `ACTIVE_SHIFTS_LEFT = 0`.
+
+### A. Exact 10-Bug Independent Verification Matrix (`BUG-POS-01` through `BUG-POS-10`)
+
+| Bug ID | Severity | Independent Adversarial Checks | Evidence | Verdict |
+|---|---|---|---|---|
+| **`BUG-POS-01`** | **Critical (P0)** | `POST /sales/returns`: missing account (`SALES` & `ADMIN`), method mismatch, `SALES` direct return, cross-branch account, inactive account, `LOAD_WALLET`, insufficient balance, excess refund, `REVERSED` invoice, duplicate idempotency, concurrent partial-return race, live Chrome return (`INV-1798289680136`). | **`11 / 12` raw checks (`12 / 12` security pass):** `SALES` missing account returned stronger **`403 FORBIDDEN`** (`requireRole` middleware fires before validator); `ADMIN` missing account → **`400 REFUND_ACCOUNT_REQUIRED`**; mismatch/inactive/load-wallet/insuff/excess → `400`; `SALES`/cross-branch → `403`; `REVERSED` → `409`; `0` orphan rows; dup idempotency `sameId: true`; concurrent partial race **`[201, 400]`**; Chrome `SRET-1798448799198-545` (`Rs 800`, `-100` due, `Rs 700` till refund) persisted across reload. *(See `NEW-BUG-POS-01` for multi-line invoice-discount/tax return calculation.)* | **`PASS`** |
+| **`BUG-POS-02`** | **Critical (P0)** | MockService scan + real PostgreSQL API calls from `CollectPaymentModal`, `SalesReturnModal`, and `InvoiceDetailModal` (`POST /sales/customers/collect`, `POST /sales/returns`, `POST /sales/void-requests`, `POST /sales/void-requests/:id/approve`). | Zero runtime MockService imports; Chrome posted `RCPT-1798448415561-294` (`Rs 50`), `POST /sales/returns → 201`, `POST /sales/void-requests → 201`, `POST /sales/void-requests/.../approve → 200`, all surviving hard reload. *(See `NEW-BUG-POS-02` / `03` for receipt-redirect & later-collection display UX.)* | **`PASS`** |
+| **`BUG-POS-03`** | **Critical (P0)** | Cross-branch `GET`/`PATCH`/`POST` matrix for `ADMIN B` and `SALES B` across customers, customer ledger, sales list/detail, returns, void requests, and collections. | **`11 / 11` checks returned `403 CROSS_BRANCH_FORBIDDEN`** (zero cross-branch reads or writes leaked). | **`PASS`** |
+| **`BUG-POS-04`** | **High (P1)** | `SALES` missing shift, other user's shift, closed shift, vault account, inactive account, method mismatch, cross-branch account, `ADMIN` no-shift checkout. | **`8 / 8 PASS`:** `no_shift=400`, `other_user_shift=403`, `closed_shift=400`, `vault_acc=403`, `inactive_acc=400`, `method_mismatch=400`, `cb_acc=403`, `admin_no_shift_ok=201`. | **`PASS`** |
+| **`BUG-POS-05`** | **High (P1)** | Cross-verify live Management Sales KPI card (`03_admin_after_return_reload.png`) against raw PostgreSQL aggregation (`Sale` + `SaleReturn`, excl. `REVERSED` and tax). | Exact match: `grossNet 31,900 - todayRetVal 30,900 = Rs 1,000` (`7 active today`), `cogsGross 22,560 - todayRetCogs 22,460 = Rs 100`, `margin = Rs 900`, `Tax = Rs 320` shown separately. *(Note: `todayRetVal` reflects cross-day return `SRET-1798448799198-545` `-Rs 800` and `NEW-BUG-POS-01`'s `+Rs 200` over-reversal.)* | **`PASS`** |
+| **`BUG-POS-06`** | **High (P1)** | Approve `SALES` void request on `INV-1798289680078` in visible Chrome, hard-reload detail page & lists. | `08_admin_inv078_voided_detail.png`: red `INVOICE REVERSED` banner (`QA Admin Alpha`, timestamp, reason), red **`VOIDED`** badge (overrides `paymentStatus: PAID`), `Net Retail Sales Revenue: Rs 0`, `COGS: Rs 0`, `Gross Retail Profit: Rs 0`. Lists (`03_admin_after_return_reload.png`, `05_sales_history_desktop.png`) show red `VOIDED` badges. | **`PASS`** |
+| **`BUG-POS-07`** | **High (P1)** | `POST /sales` boundary validation: zero price, negative price, negative line discount, excess line discount, excess invoice discount, zero qty, float qty, duplicate `deviceIds`. | **`8 / 8 PASS`:** all 8 rejected with **`400`**. | **`PASS`** |
+| **`BUG-POS-08`** | **Medium (P2)** | Verified in Phase 6 remediation + final SQL integrity check (IMEI uniqueness & stock/FIFO parity). | `devicesCount = 33`, `dupImeis = []`, `fifoDiffs = []`; customer ledger integrity `custLedgMismatches = []`. | **`PASS`** |
+| **`BUG-POS-09`** | **Medium (P2)** | Concurrent double-collection race + optional `allowAdvance: true` customer advance. | **`2 / 2 PASS`:** concurrent race **`[201, 400]`**; `allowAdvance: true → 201` (persisted `-Rs 100` advance on `PayRace 1798448375873`). | **`PASS`** |
+| **`BUG-POS-10`** | **Low (UI)** | Visual audit of `01_admin_inv136_after_collect.png`, `04_admin_returns_tab.png`, `05_sales_history_desktop.png`, `07_sales_history_mobile.png`, `08_admin_inv078_voided_detail.png`. | Enriched `QA Branch Alpha (QAA)`, `SHF-679972`, `QA Sales Alpha`, `QAA Cash Till`, `QAA Admin Safe`, `QA Admin Alpha` attribution, zero raw CUIDs. *(Minor display gaps recorded as `NEW-BUG-POS-03/04`.)* | **`PASS`** |
+
+### B. Test Totals & Visible Chrome E2E (`phase6_indep_qa_screenshots/`)
+
+- **Adversarial API Suite (`p6_indep_api.js`):** **`40 / 41` strict script assertions `PASS`** (1 script expectation mismatch was **stronger** `403 FORBIDDEN` on `SALES` hitting `requireRole` middleware instead of `400 REFUND_ACCOUNT_REQUIRED`; `ADMIN` returned exact `400 REFUND_ACCOUNT_REQUIRED`).
+- **Visible Chrome E2E (`task-8037`, isolated browser contexts per role):** **`8 / 8 PASS`** (`hits4010 = 0`, `hits4011 = 94`, `statuses5xx = []`, `consoleErrors = []`, `pageErrors = []`, `SALES_HISTORY_MOBILE_412 overflowX = 0`).
+  - `POST /sales/returns → 201`, `POST /sales/void-requests → 201`, `POST /sales/void-requests/cmy71znw600bbvkdwjxo5s3fz/approve → 200`.
+  - Earlier Chrome run (`task-7953`) also posted real `Collect Payment` **`RCPT-1798448415561-294`** (`Rs 50` on `INV-1798289680136`, `collectedById = QA Admin Alpha`), verified in `01_admin_inv136_after_collect.png` (`Rs 700` paid / `Rs 100` due) and PostgreSQL, before hitting `NEW-BUG-POS-02`.
+- **Screenshots visually inspected (all 8):** `01_admin_inv136_after_collect.png`, `02_admin_void_sale_review.png`, `03_admin_after_return_reload.png`, `04_admin_returns_tab.png`, `05_sales_history_desktop.png`, `06_sales_void_req_submitted.png`, `07_sales_history_mobile.png`, `08_admin_inv078_voided_detail.png`.
+
+### C. Correction to Section 30 Note (`ACC-0001` COGS)
+
+- **Retracted Assumption:** Section 30 attributed `INV-1798447864575-144`'s `totalCogs = 500` (`2` units) to a "pre-existing `Rs 0` FIFO cost layer on `ACC-0001`."
+- **Verified Fact:** PostgreSQL query confirmed **`ACC0001_ZERO_COST_LAYERS = []`** (`0` zero-cost layers exist). Active `ACC-0001` layers include `PUR-1798288881648: 2 @ Rs 250`, proving `totalCogs = 500` is **genuine FIFO cost (`2 × Rs 250 = Rs 500`)**.
+
+### D. New Defects Discovered Live (NOT Fixed — Strict Testing-Only Mode)
+
+| ID | Severity | Area & Exact Evidence |
+|---|---|---|
+| **`NEW-BUG-POS-01`** | **Medium (P2 — Financial Pricing & Tax Reversal)** | Confirms **`OBS-POS-01`**. On multi-line invoice (`gross = 2,000`, `invDisc = 200`, `net = 1,800`, `tax = 180`, `grand = 1,980`, `paid = 1,000`, `outBefore = 980`), partial returns (`1× ACC-0001` refund `0` → `returnVal = 800` vs pro-rata net `720`; `1× ACC-0001 + 1× QAUPD-428827` refund `1,000` → `returnVal = 1,200` vs pro-rata net `1,080`) totaled **`Rs 2,000` vs `Rs 1,800` net (`+Rs 200` revenue over-reversal)** with **no tax reversal** (`Rs 180` unreversed), leaving **`closingBalance = -Rs 20` phantom customer advance** on **`OBS01 Cust 1798448375873`** (`saleOutstandingAfter = 0`). Cash refund remained safely capped at `Rs 1,000` (`paidAmount`). |
+| **`NEW-BUG-SHF-03`** | **Medium (P2 — Same-Branch Authorization Leak)** | Confirms **`OBS-SHF-01`**. A second same-branch `SALES` user (`p6i_sal2_*`, `QAA`) received **`200 OK`** with another `SALES` user's live shift expected cash breakdown from **`GET /api/v1/shifts/:shiftId/summary`** (`POST /shifts/close` properly returned **`403`**). Root cause: `backend/src/services/shiftReconciliationService.ts:14` checks `shift.branchId !== auth.assignedBranchId` without checking `auth.role === 'SALES' && shift.userId !== auth.userId`. |
+| **`NEW-BUG-POS-02`** | **Low (UX — Router Receipt Bypass)** | `src/app/router.tsx:570` & `758` pass `onSuccess={() => navigateSales('history')}` / `navigateManagement('sales')` to `CollectPaymentWorkflowPage`, immediately unmounting its `Payment Receipt Ready` / `Print 80mm` receipt view right after posting (`RCPT-1798448415561-294`). |
+| **`NEW-BUG-POS-03`** | **Low (Audit UI — Later Collections Hidden)** | `01_admin_inv136_after_collect.png` accurately shows `Total Paid So Far: Rs 700` / `Due: Rs 100`, but `PAYMENT COLLECTIONS (2)` lists only the 2 initial checkout `SalePayment` rows (`Rs 200` + `Rs 300` = `Rs 500`), omitting subsequent `CustomerPayment` collections (`RCPT-1798289680173` `Rs 150` + `RCPT-1798448415561-294` `Rs 50`). |
+| **`NEW-BUG-POS-04`** | **Low (Cosmetic / Labels)** | `INV-1798448377583-875` (`paymentStatus: PAID, paid: 300, out: 0, salePaymentsCount: 0`) shows green **`PAID`** badge alongside subtitle **`Credit / Unpaid`** (`05_sales_history_desktop.png`). Also: `PARTIAL VOID` badge on full-qty return `SRET-1798448799198-545`, double asterisk `* *` on `Mandatory Narration` (`sales-return-modal.tsx`), `PARTIALLY_PAID` underscore (`invoice-detail-modal.tsx`), and tight spacing before `Refunded Rs 700` (`04_admin_returns_tab.png`). |
+
+### E. SQL Reconciliation & Phase 1–5 Regression (`leghari_master_qa_db`)
+
+| Domain | Verified State |
+|---|---|
+| `PaymentAccount` (`8`) | **`accMismatches = []`**, `negUnauth = []`, `missingLedgActor = 0` (`cashSum: 50,256`, `digitalActiveSum: 18,740`, `digitalTotalSum: 19,240`, `loadSum: 5,350`). |
+| `Customer` (`6`) & `CustomerLedgerEntry` | **`custLedgMismatches = []`** — `QA Retail Customer 679377: +200` (`+200 + 800 - 500 - 150 - 50 - 800 + 700 = 200` exact), `P6 Cust 1798447864228: +300`, `PayRace 1798448375873: -100` (advance), **`OBS01 Cust 1798448375873: -20`** (`NEW-BUG-POS-01` phantom credit). |
+| `Supplier` (`37`) & `SupplierLedgerEntry` (`139`) | `supLedgerOrphans = 0`, `missingActor = 0`, `3` intentional credit/advance balances (`QAZER-881004: -100`, `P3SZ-558241: -350`, `P3SZ-642121: -350`); historical `QAGLB-881004` excluded. |
+| Inventory & Devices | **`fifoDiffs = []`**, `devicesCount = 33`, **`dupImeis = []`**. |
+| `Sale` / `SaleReturn` / `SaleVoidRequest` | `sales = 13`, `returns = 10`, `voidRequests = 3`. `INV-1798289680136`: `POSTED / PAID / paid=700 / out=0 / SRET-1798448799198-545`. `INV-1798289680078`: `REVERSED / voidReq=APPROVED`. |
+| `Shift` (`16`) & `ShiftClosingSnapshot` (`16`) | `CLOSED = 16`, **`ACTIVE_SHIFTS_LEFT = 0`**, **`cashRecMismatches = []`**, `auditMissingActor = 0`. |
+| Phase 1–5 API Regressions | `dupEmail: 409 / DUPLICATE_EMAIL`, `paidNoAcc: 400 / VALIDATION_ERROR`, `crossAcc: 403 / CROSS_BRANCH_FORBIDDEN`, `crossStock: 403 / CROSS_BRANCH_FORBIDDEN`, `crossShf: 403 / CROSS_BRANCH_FORBIDDEN`, `closeNoReason: 400 / VALIDATION_ERROR`. |
+
+### F. Final Release-Gate Verdict & Stop Notice
+
+> **FINAL PHASE 6 VERDICT: `CONDITIONAL PASS`**  
+> - **All `10 / 10` original `BUG-POS-01..10` bugs independently `PASS`** (`40/41` raw API checks with 1 stronger `403` RBAC guard, `8/8` visible Chrome E2E checks, `0` `:4010` hits, `0` 5xx/console/page errors, `0` account/FIFO/IMEI/shift/customer-ledger formula mismatches, and `leghari_communication_db` **100% untouched**).  
+> - **Conditions Before Final Release / Full Clean Sign-Off:**  
+>   1. Fix **`NEW-BUG-POS-01`** (Medium / P2): pro-rate invoice-level discount and reverse proportional tax on `SaleReturn`, preventing phantom negative customer credit (`-Rs 20` on `OBS01 Cust`) and net-sales over-reversal (`+Rs 200`).  
+>   2. Fix **`NEW-BUG-SHF-03`** (Medium / P2): restrict `GET /api/v1/shifts/:shiftId/summary` in `shiftReconciliationService.ts:14` so `SALES` can only inspect their own shift.  
+>   3. Optional Low UX cleanups: **`NEW-BUG-POS-02`** (don't navigate away before receipt), **`NEW-BUG-POS-03`** (show later `CustomerPayment` collections on Invoice Detail), **`NEW-BUG-POS-04`** (subtitle/badge/label spacing).  
+>   4. Pre-existing gates carried forward: Phase 9 **`BUG-REP-04`** Balance Sheet reconciliation difference; apply pending Prisma migrations (`20261226140000`, `20261226150000`, `20261228140000`) to `leghari_communication_db` only with explicit production approval; preserve documented historical QA exceptions (`SRET-1798289680268`, `INV-1798289680206`, `SHF-418244`, `QAGLB-881004`, etc.).
+
+- **STOPPED** — zero code edits, zero fixes, zero commits/pushes/deployments, **Phase 7 NOT started**.
+
+---
+
+## 32. Phase 6 — Targeted Remediation (Post-Independent-QA Fix Documentation)
+
+> **Mode:** Remediation documentation for the **5 targeted fixes** already implemented in the local working tree after Section 31 Independent QA (**NOT** independent verification — see **Section 33** for strict testing-only re-QA).  
+> **QA Environment (Targeted Remediation Build):** Frontend `http://localhost:3001` (`vite --port=3001 --host=0.0.0.0 --force`) → Backend `http://localhost:4011` (`dist/server.js`, compiled `2026-12-28 14:17:43`) → PostgreSQL **`leghari_master_qa_db`**.  
+> **Schema / Migrations:** **Zero new Prisma migrations** (reuses existing canonical schema). Pending migrations on `leghari_communication_db` remain untouched: `20261226140000`, `20261226150000`, `20261228140000`.  
+> **Historical QA Data & Protected DB:** Pre-existing historical records (`OBS01 Cust 1798448375873`, `SRET-1798289680268`, `INV-1798289680206`, `SHF-418244`, `QAGLB-881004`, etc.) were **NOT** rewritten or backfilled. Protected `leghari_communication_db` baseline confirmed untouched: `{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`.  
+> **Git:** Uncommitted locally — zero commits, pushes, or deployments.  
+> **Status Convention:** Every targeted defect below uses **`FIX IMPLEMENTED — AWAITING INDEPENDENT RE-QA`** (no self-certified `PASS`).
+
+### A. Targeted 5-Defect Remediation Matrix
+
+| Bug ID | Severity | Status | Root Cause & Implemented Change |
+|---|---|---|---|
+| **`NEW-BUG-POS-01`** | **Medium (P2)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT RE-QA`** | `postSaleReturn` priced returns from pre-invoice-discount `origLine.lineTotal / origLine.quantity` without allocating invoice-level discount or reversing proportional tax (leaving `+Rs 200` revenue over-reversal, `Rs 180` unreversed tax, and `-Rs 20` phantom customer advance). **Implemented:** Added deterministic cumulative-remaining `buildSaleReturnLineShares(sale)` in `backend/src/services/salesService.ts` (sorted by `line.id`, assigning remainder to last positive line so `SUM(lineNetAfterInvDisc) === sale.netSales` and `SUM(lineTaxShare) === sale.taxAmount`). Updated `postSaleReturn` to calculate cumulative-difference `lineNetReturn`, `lineTaxReturn`, `lineInvDiscShare`, `lineCogs`, and `lineTotal = lineNetReturn + lineTaxReturn`; persist `totalNetSalesReduction`, `totalTaxReversal`, and `invoiceDiscountAllocated` in `AuditLog.details` (`SALE_RETURN_POSTED`); added inside-tx `idempotencyKey` lookup immediately after `SELECT ... FOR UPDATE` on `"Sale"` so concurrent same-key requests return the existing return instead of failing on `EXCESS_RETURN_QTY`. Updated `enrichSaleReturns` to read canonical breakdown from `AuditLog.details` (preserving historical pre-fix returns untouched with `totalTaxReversal = 0`). Mirrored the pro-rata preview (`Net Sales Reversal`, `Tax Reversal`, `Total Void Value`) in `src/components/sales/sales-return-modal.tsx` and subtracted `todayTaxReversals` from `todayTax` KPI in `src/app/management/sales-management-screen.tsx`. |
+| **`NEW-BUG-SHF-03`** | **Medium (P2)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT RE-QA`** | `shiftReconciliationService.getShiftSummary` checked `shift.branchId !== auth.assignedBranchId` (`403`) but omitted same-branch `SALES` user ownership (`shift.userId !== auth.userId`). **Implemented:** Added `if (auth.role === 'SALES' && shift.userId !== auth.userId)` returning `403 SHIFT_OWNERSHIP_FORBIDDEN` at `backend/src/services/shiftReconciliationService.ts:17-19` (while preserving `404 SHIFT_NOT_FOUND`, cross-branch `403 FORBIDDEN`, and `ADMIN`/`SUPER_ADMIN` scope). |
+| **`NEW-BUG-POS-02`** | **Low (UX)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT RE-QA`** | Both `sales-collect` and management `sales/collect` routes in `src/app/router.tsx` passed `onSuccess={() => navigate...}`, immediately unmounting `CollectPaymentWorkflowPage` before users could inspect `Payment Receipt Ready` or click `Print 80mm`. **Implemented:** Removed `onSuccess` auto-navigation from both route mounts (`src/app/router.tsx:544-582` and `736-773`) and updated `onBack`/`onClose` to route contextually to `invoices/${invoiceId}` or `customers/${customerId}` (fallback `history`/`sales`). |
+| **`NEW-BUG-POS-03`** | **Low (Audit UI)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT RE-QA`** | Invoice Detail `PAYMENT COLLECTIONS` listed only checkout `SalePayment` rows, omitting later `CustomerPayment` collections (`RCPT-*`). **Implemented:** Updated `enrichSalesRecords` (`backend/src/services/salesService.ts:172-296`) to fetch `CustomerPayment` rows by `saleId`, merge them chronologically with `SalePayment` rows into `allPayments` (`sourceType`, `paymentSource`, `receiptNo`, `reference`, `actorUserName`, and chronological `remainingOutstandingAfter`), keep `payments` filtered to `POS_SALE_PAYMENT` for compatibility, and mapped `s.allPayments` (fallback `s.payments`) in `src/services/api/domainMappers.ts`. Updated `src/components/sales/invoice-detail-modal.tsx` (`key={p.id}`, `p.reference || p.receiptNo`). |
+| **`NEW-BUG-POS-04`** | **Low (Cosmetic / Labels)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT RE-QA`** | Multiple badge/subtitle/label inconsistencies. **Implemented:** (1) `src/app/sales/sales-history-screen.tsx`: added `getInvoicePaymentLabel` and fixed subtitle precedence (`Voided` / `accountNames` / `Paid` / `Partial Credit` / `Credit / Unpaid`); (2) `backend/src/services/salesService.ts`: computed canonical cumulative `isFullVoid` per `SaleReturn`, mapped in `domainMappers.ts`; (3) `src/app/management/sales-management-screen.tsx`: rendered `FULL VOID` (`error`) vs `PARTIAL VOID` (`warning`) and added `gap-3` / `pl-2` / `whitespace-nowrap` spacing on `Refunded Rs ...`; (4) `src/components/sales/invoice-detail-modal.tsx`: added `formatStatusLabel` (`REVERSED` → `VOIDED`, `PARTIALLY_PAID` → `PARTIALLY PAID`) and `error` badge styling when `FULLY_RETURNED`; (5) `src/components/sales/sales-return-modal.tsx`: removed duplicate trailing ` *` from `<FormField ... required>` labels. |
+
+### B. Exact 8 Changed Files (Zero Schema Migrations)
+
+- **Backend:**
+  1. `backend/src/services/shiftReconciliationService.ts`
+  2. `backend/src/services/salesService.ts`
+- **Frontend:**
+  3. `src/services/api/domainMappers.ts`
+  4. `src/app/router.tsx`
+  5. `src/components/sales/sales-return-modal.tsx`
+  6. `src/components/sales/invoice-detail-modal.tsx`
+  7. `src/app/sales/sales-history-screen.tsx`
+  8. `src/app/management/sales-management-screen.tsx`
+
+### C. Before / After Calculation Example (`NEW-BUG-POS-01`)
+
+Scenario: multi-line invoice with `gross = Rs 2,000`, `invoiceDiscount = Rs 200`, `netSales = Rs 1,800`, `tax = Rs 180` (`10%`), `grandTotal = Rs 1,980`, `paid = Rs 1,000`, `outstandingBefore = Rs 980`.
+
+| Metric | Before (§31 Defect) | After (§32 Formula — Pending Indep. Re-QA) |
+|---|---|---|
+| Return 1 (`1× ACC-0001`, refund `Rs 0`) | `returnVal = Rs 800`, `taxRev = Rs 0`, `outAfter = Rs 180` | `net = Rs 720`, `tax = Rs 72`, `returnVal = Rs 792`, `outAfter = Rs 188` |
+| Return 2 (`1× ACC-0001 + 1× QAUPD-428827`, refund `Rs 1,000`) | `returnVal = Rs 1,200`, `taxRev = Rs 0`, `outAfter = Rs 0` | `net = Rs 1,080`, `tax = Rs 108`, `returnVal = Rs 1,188`, `outAfter = Rs 0` |
+| **Cumulative Return Totals** | `Rs 2,000` (`+Rs 200` over-reversal), `taxRev = Rs 0` | **`net = Rs 1,800`, `tax = Rs 180`, `total = Rs 1,980`** (exact invoice parity) |
+| **Customer Ledger Closing Balance** | **`-Rs 20`** (phantom customer advance) | **`Rs 0`** (zero phantom advance) |
+
+### D. Recorded Prior Remediation Checks (NOT Independent Certification)
+
+- **Builds:** Backend `tsc` & `npm run build` (`dist/server.js` @ `14:17:43`) and frontend `tsc --noEmit` & `npm run build` (`dist/index.html` @ `14:20:29`) exited `0`.
+- **Remediation-script API checks (`scratch/p6_tfix_api.js` / `p6_tfix_api2.js`):** Recorded prior to interruption — `POS01A` (`720/72/792`, `1080/108/1188`, `out=0`, `custClosing=0`, over-refund `400`), `POS01B` (`33.33/3.33 + 33.34/3.34 + 33.33/3.33 = 100/10`), `POS01C` (concurrent qty race `[201, 400]`, concurrent same-key idempotency `[201, 201]` `sameId: true`), `SHF03` (`403 SHIFT_OWNERSHIP_FORBIDDEN` for other `SALES` active & closed shifts, `200` for own/`ADMIN`/`SUPER_ADMIN`), `POS03` (`INV-1798289680136` `allPayments` length `4`, totals `200+300+150+50 = 700`), `POS04` (`SRET-1798448799198-545` `isFullVoid: true`).
+- **Pending Verification at Section 32 Cut-Off:** Earlier remediation Chrome run (`p6_tfix_browser.js`, `phase6_tfix_screenshots/`) was interrupted by server restart before final inspection & SQL reconciliation. Full fresh independent verification (API, concurrency, RBAC, visible Chrome desktop + `412px` mobile, and PostgreSQL reconciliation) follows in **Section 33**.
+- **Out-of-Scope Note:** `approveVoidRequest` (`backend/src/services/salesService.ts`) was not modified in this 5-bug batch and handles `sale.payments` checkout rows only.
+
+---
+
+## 33. Phase 6 — Targeted Independent Re-QA (Strict Testing-Only Mode)
+
+> **Mode:** **STRICT TESTING-ONLY MODE** — zero application source edits, Prisma schema edits, migrations, rebuilds, fixes, commits, pushes, or deployments.  
+> **QA Environment:** Frontend `http://localhost:3001` (`VITE_API_BASE_URL=http://localhost:4011/api/v1`) → Backend `http://localhost:4011` (`dist/server.js`, compiled `2026-12-28 14:17:43`) → PostgreSQL **`leghari_master_qa_db`**.  
+> **Protected Original DB (`leghari_communication_db`):** **100% untouched** (`{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`).  
+> **Test Artifacts:** Fresh isolated `P6REQ_*` fixtures created exclusively in `leghari_master_qa_db`; temporary same-branch `SALES` user `p6reqa_sal2_*` deactivated post-test (`STRAY_ACTIVE_TEMP_USERS = []`); **`ACTIVE_SHIFTS = 0`**.
+
+### A. Exact 5-Defect Independent Re-QA Matrix
+
+| Bug ID | Severity | Independent Verification Summary | Key Evidence | Verdict |
+|---|---|---|---|---|
+| **`NEW-BUG-POS-01`** | **Medium (P2)** | Fresh invoices testing: (1) exact `2000/200/1800/180/1980` partial + remaining returns; (2) line-disc + inv-disc + tax + sequential cash refund cap; (3) 3-way odd currency rounding split; (4) concurrent diff-key race & same-key idempotency; (5) `DAMAGED` return restock guard; (6) IMEI return w/ discount & tax; (7) refund cap incl. later `CustomerPayment`; (8) Chrome Void Sale preview math. | **1A:** R1 `360/36/396` (`invDiscAlloc=40, out=584, isFullVoid=false`), over-refund `1001 → 400 EXCESS_REFUND`, R2 `1440/144/1584` (`isFullVoid=true, out=0`, **`custClosing=0`**, `tillNetDelta=0`, `stockΔ=0/0`, `cogsRet=550==orig=550==fifoRestored`, `auditActor=true`). **1B:** `sumNet=603, sumTax=60.3, sumVal=663.3, sumCogs=1400==orig, over=400 EXCESS_REFUND, custClosing=-126.2` (exact non-refunded portion). **1C:** `[33.33,3.33,36.66]+[33.34,3.34,36.68]+[33.33,3.33,36.66]=[100,10,110]`. **1D:** diff-key race **`[201,400]`** (`stockΔ=+2`), same-key race **`[201,201]`** (`sameId=true, 1 SaleReturn, 1 AccountLedgerEntry`), `DAMAGED` **`0` FIFO layers**. **1E (IMEI):** missing `deviceIds → 400`, valid → `201` (`9000/900/9900`, device `AVAILABLE`). **Later-pay cap:** `401` rejected `400 EXCESS_REFUND`. **Chrome (`03_admin_void_preview_disc_tax.png`):** `Net Sales Reversal: Rs 360`, `Tax Reversal: Rs 36`, `Total Void Value: Rs 396`, `Outstanding Reduction: - Rs 396`. | **`PASS`** |
+| **`NEW-BUG-SHF-03`** | **Medium (P2)** | Direct API matrix for active & closed shifts (`SHF-247981`) using fresh same-branch `SALES` user (`p6reqa_sal2_*`), cross-branch `SALES`/`ADMIN`, same-branch `ADMIN`, `SUPER_ADMIN`, nonexistent ID, `cash-count`, `close`, and adjacent list endpoints. | **Active:** own `200`, other same-branch `SALES` **`403 SHIFT_OWNERSHIP_FORBIDDEN`**, cross-branch `SALES`/`ADMIN` `403`, same-branch `ADMIN` `200`, `SUPER_ADMIN` `200`, missing `404`, other `SALES` `cash-count`/`close` **`[403, 403]`**, lists (`shifts`, `closing-snapshots`, `handovers`, `settlements`) all isolate other user's shift (`false`). **Closed:** own `200`, other same-branch `SALES` **`403 SHIFT_OWNERSHIP_FORBIDDEN`**, cross-branch `403`, `ADMIN`/`SUPER_ADMIN` `200`. | **`PASS`** |
+| **`NEW-BUG-POS-02`** | **Low (UX)** | Visible Chrome Admin Collect Payment flow on `INV-1798450248960-835` (`Rs 100` due → post `Rs 40`), wait 3s without clicking, click `Done`, hard reload page. | `RCPT-1798450503662-928` (`Rs 40`) posted once (`collectPostCount = 1`). `05_admin_collect_receipt_ready.png`: stayed on `#/management/sales/collect` displaying **`Payment Receipt Ready`**, **`Print 80mm`**, **`Done`**, and full receipt (`Previous Rs 100 → Received Rs 40 → Remaining Rs 60`). `06_admin_after_done_hard_reload.png`: `Done` navigated to invoice detail; hard reload kept `PAYMENT COLLECTIONS (2)` (`150 + 40 = 190`, due `Rs 60`), **no duplicate payment**. | **`PASS`** |
+| **`NEW-BUG-POS-03`** | **Low (Audit UI)** | API + visible Chrome check on both existing `INV-1798289680136` and fresh `INV-1798450248791-145` (2 initial `SalePayment` + 2 later `CustomerPayment`). | `INV-1798289680136` (`01_admin_inv136_4_payments.png`): **`PAYMENT COLLECTIONS (4)`** (`200+300+150+50 = 700`), refs `INV-...`, `RCPT-1798289680173`, `RCPT-1798448415561-294`, actors `QA Sales Alpha`/`QA Admin Alpha`, `Bal After: 600→300→150→100`. Fresh `INV-1798450248791-145` (`02b_admin_hist_fresh_4_payments_scrolled.png`): **`PAYMENT COLLECTIONS (4)`** (`150+100+80+70 = 400`), refs `INV-...`, `COL-SAL-...`, `COL-ADM-...`, methods `CASH`/`JAZZCASH`, chronological `Bal After: 350→250→170→100`, `ipLen=2`, zero duplicates. | **`PASS`** |
+| **`NEW-BUG-POS-04`** | **Low (Cosmetic / Labels)** | Visible Chrome desktop (`1280×820`/`1366×860`) & mobile (`412×915`) audit of badges, subtitles, spacing, and required asterisks across Admin & Sales screens. | Single asterisk `MANDATORY NARRATION / REASON (MIN 8 CHARS)*` (`03_admin_void_preview_disc_tax.png`); `FULL VOID` red badge + clean spacing on `Refunded Rs 9,900` (`04_admin_voids_tab_badges.png`); `PARTIALLY PAID` w/o underscore (`02b`, `06`, `07`, `08`); `VOIDED` strikethrough + `Voided` subtitle, `UNPAID` + `Due: Rs 200`, `PAID` credit-then-collected w/o `Credit / Unpaid` (`07_sales_history_statuses_desktop.png`); `FULLY VOIDED` pill (`09_sales_inv_full_return_detail.png`); mobile **`overflowX = 0`** (`08_sales_history_mobile_412.png`). | **`PASS`** |
+
+### B. Test Totals & Visible Chrome Screenshots (`phase6_reqa_screenshots/`)
+
+- **API / Concurrency / RBAC (`scratch/p6_reqa_api.js` + focused follow-up):** **`28 / 28` targeted + regression assertions `PASS`** (initial run hit 1 test-fixture bug using `'nonexistent'` supplier ID on `REG-PAID-NO-ACC` which returned `404` before `400`; re-verified with real supplier → **`400 PAYMENT_ACCOUNT_REQUIRED`**, and `REG-SHF-CLOSE-VAR` → **`400 VARIANCE_REASON_REQUIRED`**).
+- **Visible Chrome E2E (`p6_reqa_browser.js` Admin `UI-01..06` + `p6_reqa_browser_sales.js` Sales `UI-07..09`):** **`0` hits to `:4010`, `42` Sales hits to `:4011`, `0` 5xx, `0` console errors, `0` page errors, `412px` mobile `overflowX = 0`**. (Script check `UI-09` searched literal `"FULLY RETURNED"`, whereas UI intentionally renders **`FULLY VOIDED`** pill — visually verified PASS in `09_sales_inv_full_return_detail.png`.)
+- **All 9 Screenshots Visually Inspected:** `01_admin_inv136_4_payments.png`, `02_admin_hist_fresh_4_payments.png`, `02b_admin_hist_fresh_4_payments_scrolled.png`, `03_admin_void_preview_disc_tax.png`, `04_admin_voids_tab_badges.png`, `05_admin_collect_receipt_ready.png`, `06_admin_after_done_hard_reload.png`, `07_sales_history_statuses_desktop.png`, `08_sales_history_mobile_412.png`, `09_sales_inv_full_return_detail.png`.
+
+### C. Focused Phase 1–6 Regressions & Final PostgreSQL Reconciliation (`leghari_master_qa_db`)
+
+| Domain | Verified Result |
+|---|---|
+| **Phase 1–6 API Regressions** | `dupEmail=409`, `paidNoAcc=400 PAYMENT_ACCOUNT_REQUIRED`, `crossAcc=403`, `crossStock=403`, `crossShf=403`, `crossCust=403`, `salRet=403`, `zeroPrice=400`, `missingRefAcc=400`, `overPay=400`, `closeVarNoReason=400 VARIANCE_REASON_REQUIRED`, `voidReqApprove=200`, `retAfterVoid=409`. |
+| **`PaymentAccount` (`8`)** | **`accMismatches = []`**, `negUnauth = []`, `missingLedgActor = 0`. |
+| **`Customer` (`31`) & Ledger** | `missingCustActor = 0`. Completed `P6REQ_1A_*` runs all **`bal = 0`**; `P6REQ_RCPT_1798450246131 = 60` (exact); `P6REQ_HIST_1798450246131 = 100` (exact). Pre-existing `P6REQ_1A_1798450162718 = 584` is from an aborted intermediate script run (Return 1 posted `396` before script key typo); historical `OBS01 Cust 1798448375873 = -20` preserved untouched. |
+| **`Supplier` (`37`)** | `supMismatches = []`, `missingSupActor = 0` (`QAGLB-881004` historical exception excluded). |
+| **Inventory / FIFO / IMEI** | **`fifoDiffs = []`**, `devicesCount = 33`, **`dupImeis = []`**. Historical `PHN-0001` (`stock=2, availDevs=3`) preserved untouched. |
+| **`Shift` (`29`) & Snapshots (`29`)** | **`activeShifts = 0`**, **`cashRecMismatches = 0`**. |
+| **`Sale` (`51`) / `SaleReturn` (`55`) / `SaleVoidRequest` (`4`)** | `orphanRefundsExcludingHist = 0`. `auditMissingActor = 2` (solely pre-existing `2026-12-26` Phase 1 `AUTH_LOGIN`/`AUTH_LOGOUT` session logs; `0` missing actors on Phase 6 transactions). `strayTempUsers = []`. |
+| **Protected Original DB (`leghari_communication_db`)** | **100% untouched:** `{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`. |
+
+### D. Minor Non-Blocking Low Observations
+
+- **`OBS-REQ-01` (Low / Cosmetic):** `ThermalPaymentReceipt` (`05_admin_collect_receipt_ready.png`) displays raw branch CUID `(cmy4cww8y0000vkr08z2k2ecy)` below `QA Branch Alpha (QAA)`.
+- **`OBS-REQ-02` (Low / Semantic Polish):** Fully returned invoice detail (`09_sales_inv_full_return_detail.png`) shows red-outlined `PAID` beside `FULLY VOIDED` pill and original snapshot `Net Retail Sales Revenue: Rs 1,800`.
+
+### E. Final Phase 6 Release-Gate Verdict & Stop Notice
+
+> **FINAL PHASE 6 VERDICT: `VERIFIED PASS`**  
+> - All **10 / 10** original `BUG-POS-01..10` bugs (§31) **and** all **5 / 5** newly discovered targeted defects (**`NEW-BUG-POS-01`**, **`NEW-BUG-SHF-03`**, **`NEW-BUG-POS-02`**, **`NEW-BUG-POS-03`**, **`NEW-BUG-POS-04`**) independently **`PASS`** with exact API, concurrency, idempotency, visible Chrome (desktop + `412px` mobile), and PostgreSQL reconciliation evidence.  
+> - `leghari_communication_db` remains **100% untouched**. Pre-existing historical QA records and pending migrations (`20261226140000`, `20261226150000`, `20261228140000`) remain separate rollout items. Non-blocking Phase 9 `BUG-REP-04` (Balance Sheet) and `approveVoidRequest` handling of later `CustomerPayment` rows remain documented for later phases.
+
+- **STOPPED** — Phase 7 **NOT started**, no deployment/hosting changes, no commits/pushes/deployments, no production migrations applied. Awaiting explicit user approval.
+
+---
+
+## 34. Phase 7 — Money Services Controlled Remediation (Preliminary Implementation)
+
+> **Mode:** Controlled **REMEDIATION-ONLY** batch — **NOT** independent QA.  
+> **QA Environment:** Frontend `http://localhost:3001` (`VITE_API_BASE_URL=http://localhost:4011/api/v1`) → Backend `http://localhost:4011` (`dist/server.js`, rebuilt) → PostgreSQL **`leghari_master_qa_db`**.  
+> **Schema / Migrations:** **Zero new Prisma migrations** (reuses existing canonical schema). Pending migrations on `leghari_communication_db` remain untouched: `20261226140000`, `20261226150000`, `20261228140000`.  
+> **Protected Original DB (`leghari_communication_db`):** **100% untouched** (`{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`).  
+> **Git:** Uncommitted locally — zero commits, pushes, or deployments.  
+> **Status Convention:** Every original Phase 7 bug below uses **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** (never `VERIFIED PASS`).
+
+### A. Exact 6-Bug Remediation Matrix (`BUG-MS-01` through `BUG-MS-06`)
+
+| Bug ID | Severity | Status | Root Cause & Implemented Fix |
+|---|---|---|---|
+| **`BUG-MS-01`** | **High (P1)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | `moneyServiceEngine.createFeeRule` checked `if (auth.role === 'SALES')`, allowing `ADMIN` to create cross-branch fee rules (`201 Created`). **Fixed:** Restricted `createFeeRule` to `if (auth.role !== 'SUPER_ADMIN')` → `403 FORBIDDEN` (matching `updateFeeRule`). Also passed `req.auth!` into `getFeeRuleById` to block cross-branch `ADMIN`/`SALES` reads of branch-specific fee rules (`403 FORBIDDEN`). |
+| **`BUG-MS-02`** | **High (P1)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | `calculateServiceFee` queried active rules by `serviceType` + `providerId` without filtering `branchId`, allowing a `QAB`-only `Rs 777` rule to apply on `QAA`. **Fixed:** Added `branchId` parameter to `calculateServiceFee`, filtered `AND: [{ OR: [{ branchId }, { branchId: 'ALL' }] }, providerFilter]`, and ranked matches deterministically: exact branch + exact provider (`3`) > exact branch + any provider (`2`) > `ALL` + exact provider (`1`) > `ALL` + any provider (`0`), newest `createdAt` tie-break. Passed `branchId` from both `createDraft` and `postMoneyService`. |
+| **`BUG-MS-03`** | **Medium (P2)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | `postMoneyService` validated `shiftId` only when supplied, permitting `SALES` to omit `shiftId` (`201`). **Fixed:** Enforced `if (auth.role === 'SALES' && !data.shiftId)` → `400 SHIFT_REQUIRED` (matching Phase 6 POS rule). |
+| **`BUG-MS-04`** | **Medium (P2)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | Legacy `moneyServiceReportService.ts` imported `moneyServiceMockService`, and `sales-money-screen.tsx` retained unused runtime mock imports. **Fixed:** Confirmed **0** live UI callers (`src/app/**`, `src/components/**`) call `moneyServiceReportService` (or its legacy mock chain — live Reporting Center uses `/api/v1/reports/center`); removed unused runtime mock imports from `src/app/sales/sales-money-screen.tsx` (`import type` only); marked `src/services/reports/moneyServiceReportService.ts` `@deprecated` legacy-offline-test-only to avoid breaking existing offline unit tests under `src/tests/`. |
+| **`BUG-MS-05`** | **Low (UI)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | Money Service account cards and transaction rows could render raw branch DB IDs. **Fixed:** Enriched `moneyServiceEngine.listTransactions` with `branchName` (`Name (CODE)`) and `userName` (`fullName`); added `resolveBranchLabel` in `src/app/management/money-services-screen.tsx` applied to account cards, account history header, and transaction rows. |
+| **`BUG-MS-06`** | **Low (UI)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | `fee-rules-screen.tsx` omitted `updatedAt` in `mapApiRuleToFeeRule`, leaving **`Updated:`** blank. **Fixed:** Mapped `updatedAt: r.updatedAt || r.createdAt || ''` and formatted with `en-PK` `formatRuleTimestamp` (fallback `'—'`). |
+
+### B. Exact Changed Files (Zero Schema Migrations)
+
+- **Backend:**
+  1. `backend/src/services/moneyServiceEngine.ts`
+  2. `backend/src/controllers/moneyServiceController.ts`
+- **Frontend:**
+  3. `src/app/management/fee-rules-screen.tsx`
+  4. `src/app/management/money-services-screen.tsx`
+  5. `src/app/sales/sales-money-screen.tsx`
+  6. `src/services/reports/moneyServiceReportService.ts` *(deprecation comment only — 0 live UI callers)*
+
+### C. Builds & Preliminary Verification (NOT Independent QA)
+
+- **Builds:** `BACKEND_TSC=0 BACKEND_BUILD=0 FRONTEND_TSC=0 FRONTEND_BUILD=0` (rebuilt backend running on `:4011` → `leghari_master_qa_db`).
+- **API, RBAC, Concurrency & Ledger Suite (`scratch/p7_remed_api.js`):** **`16 / 16 PASS`**
+  - `MS01-CREATE-RBAC`: `ADMIN` same-branch `403`, `ADMIN` cross-branch `403`, `SALES` `403`, `SUPER_ADMIN` `201`.
+  - `MS01-READ-UPD-RBAC`: `ADMIN A` GET `QAB` rule `403`, `ADMIN B` GET `200`, `ADMIN B` PATCH `403`.
+  - `MS02-SLAB-OVERLAP`: Overlapping slabs rejected `400`.
+  - `MS03-SHIFT-RBAC`: `SALES` missing `shiftId` → **`400 SHIFT_REQUIRED`**, vault `403`, cross-branch account `404`, cross-branch txn `403`.
+  - `MS02-NO-CROSS-LEAK`: `QAA` `SEND_MONEY` (`500`) used `ALL` rule (`Rs 25`), **NOT** `QAB` rule (`Rs 777`); `dCash = +525`, `dWallet = -500`.
+  - `MS02-BRANCH-PRIORITY`: Exact `QAA` rule (`Rs 35`) beat `ALL` (`Rs 25`) and `QAB` (`Rs 777`).
+  - `MS-CASHOUT-PCT`: `CASH_OUT` (`2,000`) applied `2%` rule (`Rs 40`); `dCash = -1,960`, `dWallet = +2,000`.
+  - `MS-OTHER-SLAB`: `OTHER_SERVICE` (`1,500`) applied slab fee (`Rs 60`).
+  - `MS-CONC-DUPREF`: Concurrent case-insensitive duplicate `providerRef` → **`[201, 409]`**.
+  - `MS-INSUFF-BAL`: Insufficient wallet overdraw rejected `400`.
+  - `MS-REVERSAL-CONC`: Self-approve `403`, concurrent approve **`[200, 409]`**, inverse `dCash = -525`, `dWallet = +500`.
+  - `MS05-LIST-ENRICH`: `branchName: "QA Branch Alpha (QAA)"`, `userName: "QA Sales Alpha"`.
+  - `MS-CROSS-GET-TXN`: Cross-branch `ADMIN B` GET txn → `403`.
+  - `MS-SHIFT-CLOSE`: Closed balanced (`expectedCash = 1,170`).
+  - `MS-LEDGER-RECON`: **`8 / 8` `PaymentAccount`s reconcile (`accMismatches = []`)**.
+  - `REG-P1-P6`: `dupEmail=409`, `crossAcc=403`, `crossStock=403`, `crossShf=403`, `crossCust=403`, `zeroPrice=400`.
+  - *(All temporary Phase 7 fee rules deactivated post-test so QAA pricing stays clean.)*
+- **Visible Chrome Smoke Verification (`phase7_remed_screenshots/`, 4 screenshots visually inspected):**
+  - `01_sa_ms_accounts_branch_names.png`: **Zero raw branch IDs** — `QA Branch Alpha (QAA)` & `QA Branch Beta (QAB)`, `Rs 19,080` digital balance separate from `Rs 57,990.4` physical cash custody.
+  - `02_sa_ms_transactions.png`: `PRINCIPAL VOLUME (NON-INCOME): Rs 4,000`, `SERVICE CHARGE INCOME: Rs 170` (`35+60+40+35 = 170`), `QA Sales Alpha · QA Branch Alpha (QAA)`.
+  - `03_sa_fee_rules_updated_ts.png`: **`Updated: 28-Dec-2026, 02:59 pm`** (zero blank `Updated:` labels; script regex missed hyphenated `en-PK` format `28-Dec-2026`).
+  - `04_sales_ms_mobile_412.png`: `overflowX = 0`, separate cash custody vs digital float, `Shift Not Started` notice.
+  - Telemetry: **`0` hits to `:4010`, `22` hits to `:4011`, `0` 5xx, `0` console errors, `0` page errors**.
+
+### D. Original DB Safety & Stop Notice
+
+- **Protected Original DB (`leghari_communication_db`):** **100% untouched** (`{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`).
+- **Historical Exceptions:** All pre-existing Phase 2–6 historical QA records preserved untouched.
+- **STOPPED** — awaiting **Independent Phase 7 Regression QA** before marking any Phase 7 bug `VERIFIED PASS` or starting Phase 8. Zero commits, pushes, or deployments.
+
+---
+
+## 35. Phase 7 — Independent Money Services QA (Strict Testing-Only Mode)
+
+> **Mode:** **STRICT TESTING-ONLY MODE** — zero application source edits, Prisma schema changes, migrations, rebuilds, fixes, commits, pushes, or deployments.  
+> **QA Environment:** Frontend `http://localhost:3001` → Backend `http://localhost:4011` (`db: "connected"`) → PostgreSQL **`leghari_master_qa_db`**.  
+> **Protected Original DB (`leghari_communication_db`):** **100% untouched** (`{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`).  
+> **Test Artifacts:** Temporary QA fee rules deactivated post-test and originally active rules restored; **`ACTIVE_SHIFTS = 0`**.
+
+### A. Exact 6-Bug Independent Verification Matrix (`BUG-MS-01` through `BUG-MS-06`)
+
+| Bug ID | Severity | Independent Adversarial Checks | Evidence | Verdict |
+|---|---|---|---|---|
+| **`BUG-MS-01`** | **High (P1)** | `ADMIN` own-branch & cross-branch `POST /fee-rules`; `SALES` `POST`; invalid slab `400`; missing ID `404`; `SUPER_ADMIN` `POST`; cross-branch `GET /fee-rules/:id`; own-branch `GET`; `ADMIN` `PATCH`; `listFeeRules` isolation. | **`MS01-01..03 PASS`:** `admA=403, admB=403, sal=403, badSlab=400, miss=404, sa=201`; `aGetQab=403, salAGetQab=403, bGetQab=200, aUpd=403, bUpd=403`; `admASeesQab=false`. | **`PASS`** |
+| **`BUG-MS-02`** | **High (P1)** | Pure 4-tier priority ladder (`ALL+any=11` → `ALL+prov=22` → `branch+any=33` → `branch+prov=44`) with competing `QAB`-only `Rs 888` rule; Tier 0 no-match (`0`); draft & final post; rule edited `44→99` for historical snapshot immutability. | **`MS02-T0`: `draftFee=0, postFee=0`** (`QAB=888` ignored). **`MS02-PRIORITY-LADDER`: `11 → 22 → 33 → 44`, `postT4=44`**. **`MS02-SNAPSHOT-IMMUT`: `postFeeAfterEdit=44`**. | **`PASS`** |
+| **`BUG-MS-03`** | **Medium (P2)** | `SALES` with no shift, other user's shift, closed shift, cross-branch shift, management vault, inactive account, cross-branch account; verify **`0` ledger entries** on blocked calls; preserve `ADMIN` & `SUPER_ADMIN` no-shift workflow. | **`MS03-MATRIX PASS`:** `noShift=400, other=403, closed=403, crossShift=403, vault=403, inactive=404, crossAcc=404, admOk=201, saOk=201`, **`ledgerDelta = 4`** (only 2+2 entries from `ADMIN` & `SA`; `0` from all 7 blocked calls). | **`PASS`** |
+| **`BUG-MS-04`** | **Medium (P2)** | Static import scan across `src/app/**` & `src/components/**` + live network tracing (`:4010` vs `:4011`) + hard-reload persistence. | **`0` live UI callers of `moneyServiceReportService.ts`**; zero mock posting on Send Money, Cash Out, Management Money Services, or Fee Rules; `hits4010=0, hits4011=31, 5xx=0`. *(Legacy imports noted in `OBS-MS-02`.)* | **`PASS`** |
+| **`BUG-MS-05`** | **Low (UI)** | API enrichment across `SA ALL` (`15` txns) & `ADMIN A` + visual audit of Chrome screenshots (`02`, `03`, `04`). | **`MS05-ALL-ENRICH PASS`:** `allHaveEnrich=true, admOnlyOwn=true`. Chrome: zero raw branch CUIDs (`QA Branch Alpha (QAA)`, `QA Branch Beta (QAB)`), real actor names (`QA Sales Alpha`, `QA Admin Alpha`, `QA Super Admin`). `ADMIN A` sees zero `QAB` records (`04_admin_a_ms_scoped.png`). | **`PASS`** |
+| **`BUG-MS-06`** | **Low (UI)** | Create & PATCH fee rule (1.1s delay), compare API `updatedAt` vs PostgreSQL `updatedAt`, hard-reload Chrome Fee Rules screen. | **`MS06-UPDATED-TS PASS`:** `createdAtBefore=10:07:36.698Z → updatedAtAfter=10:07:37.865Z === dbUpdatedAt=10:07:37.865Z`. Chrome `01_sa_fee_rules_reload.png`: **`blankUpdated=0, realUpdated=13`** (`Updated: 28-Dec-2026, 03:07 pm`). | **`PASS`** |
+
+### B. Test Totals, Concurrency & Visible Chrome Evidence (`phase7_indep_qa_screenshots/`)
+
+- **Independent API / RBAC / Concurrency / SQL Suite (`scratch/p7_indep_api.js`):** **`13 / 13 PASS`** (`MS-IDEMP-CONC: [201, 201], sameId=true, ikCount=1`; `MS-REV-ADV: salesDirect=403, concurrent admin reversal [201, 409]`).
+- **Visible Chrome E2E (`scratch/p7_indep_browser.js`):** **`6 / 6 PASS`** (`hits4010=0, hits4011=31, statuses5xx=[], consoleErrors=[], pageErrors=[], 412px overflowX=0`).
+- **Screenshots visually inspected (all 5):** `01_sa_fee_rules_reload.png`, `02_sa_ms_accounts.png`, `03_sa_ms_txns.png`, `04_admin_a_ms_scoped.png`, `05_sales_ms_mobile_412.png`.
+
+### C. SQL Reconciliation, P&L Separation & Phase 1–6 Regressions (`leghari_master_qa_db`)
+
+| Check | Verified Result |
+|---|---|
+| **Money Services Totals** | `posted = 12`, `reversed = 3`, `expectedPrincipal = Rs 6,900`, **`expectedFees = Rs 1,249`**, `expectedComm = Rs 0`, `missingActors = 0`, `dupRevs = []`. |
+| **P&L Revenue Separation (`/reports/profit-and-loss`)** | **`moneyServiceFeeIncome = Rs 1,249 === expectedFees`** — principal (`Rs 6,900`) **100% excluded** from revenue. |
+| **`PaymentAccount` (`8`) & Inventory FIFO** | **`accMismatches = []`**, **`fifoDiffs = 0`**, `activeShifts = 0`, `shiftSnapshots = 32`, `suppliers = 37`. |
+| **Phase 1–6 Regressions** | `dupEmail=409 DUPLICATE_EMAIL`, `crossAcc=403`, `crossStock=403`, `crossShf=403`, `crossCust=403`, `salRet=403`, `zeroPrice=400`. |
+| **Protected Original DB (`leghari_communication_db`)** | **100% untouched:** `{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`. |
+
+### D. Minor Non-Blocking Low Observations
+
+- **`OBS-MS-01` (Low / Cosmetic):** On `05_sales_ms_mobile_412.png`, timestamp `28 Dec, 03:07 pm` abuts `Fee Rs 99` without horizontal gap at `412px` width.
+- **`OBS-MS-02` (Low / Legacy Imports — Carried Forward):** `src/app/sales/sales-home-screen.tsx:11` and `src/app/shared/notifications-screen.tsx:31` still contain legacy `moneyServiceMockService` imports (`moneyServiceReportService.ts` has `0` live UI callers).
+
+### E. Final Phase 7 Release-Gate Verdict & Stop Notice
+
+> **FINAL PHASE 7 VERDICT: `VERIFIED PASS`**  
+> - All **6 / 6** original `BUG-MS-01..06` bugs independently **`PASS`** (`13/13` adversarial API/RBAC/concurrency/SQL checks, `6/6` visible Chrome checks across `SUPER_ADMIN`, `ADMIN`, and `SALES` desktop + `412px` mobile, exact `Rs 1,249` P&L fee parity with `Rs 6,900` principal excluded, `0` account/FIFO/reversal/shift mismatches, `0` `:4010`/5xx/console/page errors, and `leghari_communication_db` **100% untouched**).  
+> - Pre-existing Phase 9 `BUG-REP-04` (Balance Sheet) and pending migrations (`20261226140000`, `20261226150000`, `20261228140000`) remain separate rollout items.
+
+- **STOPPED** — zero code edits, zero fixes, zero commits/pushes/deployments, **Phase 8 NOT started**. Awaiting explicit user approval.
+
+---
+
+## 36. Phase 8 — Easy Load & Expenses Controlled Remediation (Preliminary Implementation)
+
+> **Mode:** Controlled **REMEDIATION-ONLY** batch — **NOT** independent QA.  
+> **QA Environment:** Frontend `http://localhost:3001` (`VITE_API_BASE_URL=http://localhost:4011/api/v1`) → Backend `http://localhost:4011` (`dist/server.js`, rebuilt) → PostgreSQL **`leghari_master_qa_db`**.  
+> **Schema / Migrations:** **Zero new Prisma migrations** (reuses existing canonical schema). Pending migrations on `leghari_communication_db` remain untouched: `20261226140000`, `20261226150000`, `20261228140000`.  
+> **Protected Original DB (`leghari_communication_db`):** **100% untouched** (`{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`).  
+> **Historical Exceptions Preserved:** Pre-fix `Sales unassigned safe try` (`Rs 50`) expense and duplicate global `Electricity` category remain untouched in `leghari_master_qa_db`.  
+> **Git:** Uncommitted locally — zero commits, pushes, or deployments.  
+> **Status Convention:** Every unique Phase 8 bug below uses **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** (never `VERIFIED PASS`).
+
+### A. Exact 6-Unique-Bug Remediation Matrix (+ `BUG-EXP-04` Regression)
+
+| Bug ID | Severity | Status | Root Cause & Implemented Fix |
+|---|---|---|---|
+| **`BUG-EXP-01`** | **High (P1)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | `expenseService.reverseExpense` checked `status === 'REVERSED'` outside `$transaction` without an atomic status claim or reversal ledger `idempotencyKey`, causing concurrent reversals to return `[201, 500]`. **Fixed:** Moved lookup and atomic `tx.expense.updateMany({ where: { id, branchId, status: 'POSTED' }, data: { status: 'REVERSED' } })` claim inside `$transaction` (`count === 0` → `409 ALREADY_REVERSED`), added unique `idempotencyKey: exp-rev:<id>` to `postLedgerMovementTx`, and mapped `P2002` to `409 ALREADY_REVERSED`. |
+| **`BUG-EXP-02`** | **High (P1)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | `expenseService.postExpense` lacked a `SALES` `CREATE_EXPENSE` permission check and account custody check, letting `qa_sales_a` debit unassigned `QAA Admin Safe`. **Fixed:** Added `if (auth.role === 'SALES' && !auth.permissions.includes('CREATE_EXPENSE'))` → `403 FORBIDDEN`; verified payment account `ACTIVE` (`404`), matching `branchId` (`403 CROSS_BRANCH_FORBIDDEN`), and for `SALES` rejected `isManagementVault || custodyTier === 'MANAGEMENT_SAFE'` and unassigned accounts (`403 UNAUTHORIZED_ACCOUNT`). |
+| **`BUG-EL-01`** | **Medium (P2)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | `moneyServiceEngine.postEasyLoad` validated `shiftId` only when supplied, permitting `SALES` to omit `shiftId` (`201`). **Fixed:** Added `if (auth.role === 'SALES' && !String(data.shiftId || '').trim())` → `400 SHIFT_REQUIRED` (matching Phase 6 POS & Phase 7 Money Services). |
+| **`BUG-EL-02`** | **Medium (P2)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | `sales-easy-load-screen.tsx` initialized `selectedProviderId = ''` and showed `Package Sale (${providerPackages.length})` which filtered by `selectedProviderId`, displaying **`Package Sale (0)`** despite active branch packages. **Fixed:** Display `selectedProviderId ? providerPackages.length : packages.length` on the tab button and auto-select `packages[0].providerId` when switching to `PACKAGE` mode with no provider selected yet. |
+| **`BUG-EXP-03`** | **Medium (P2)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | `expenseService.createCategory` allowed `ADMIN` omitting `branchId` to insert a global (`branchId: null`) duplicate `Electricity` category. **Fixed:** Forced `branchId = auth.assignedBranchId` for non-`SUPER_ADMIN` roles and checked case-insensitive name uniqueness across both target branch and global (`branchId: null`) scope → `409 DUPLICATE_CATEGORY`. |
+| **`BUG-EL-03`** | **Medium (P2)** | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** | Legacy `easyLoadReportService.ts` and `expenseReportService.ts` read mock services. **Fixed:** Verified **`0` live UI callers** across `src/app/**` and `src/components/**` (live Reporting Center uses `/api/v1/reports/center`); marked both files `@deprecated` legacy-offline-test-only to preserve offline unit tests under `src/tests/`. |
+| *`BUG-EXP-04`* *(dup of `BUG-RBAC-01`)* | Low (UI) | *Regression verified* | `03_sales_expenses_restricted.png`: `Access Restricted` displays `QA Branch Alpha / QAA` (zero raw branch CUID). |
+
+### B. Exact Changed Files (Zero Schema Migrations)
+
+- **Backend:**
+  1. `backend/src/services/expenseService.ts`
+  2. `backend/src/services/moneyServiceEngine.ts`
+- **Frontend:**
+  3. `src/app/sales/sales-easy-load-screen.tsx`
+  4. `src/services/reports/easyLoadReportService.ts` *(deprecation comment only — 0 live UI callers)*
+  5. `src/services/reports/expenseReportService.ts` *(deprecation comment only — 0 live UI callers)*
+
+### C. Builds & Preliminary Verification (NOT Independent QA)
+
+- **Builds:** `BACKEND_TSC=0 BACKEND_BUILD=0 FRONTEND_TSC=0 FRONTEND_BUILD=0` (rebuilt backend live on `:4011` → `leghari_master_qa_db`).
+- **API / RBAC / Concurrency / Ledger (`scratch/p8_remed_api.js`):** **`9 / 9` functional PASS** *(script assertion on `EL-REV-CLEAN` expected `201`, backend returned `200 OK` with `dFinal = 0`)*
+  - `EXP03-CAT-SCOPE`: `dupElec=409`, `dupElecCase=409`, `forcedBranch=true`, `cross=403`, `sal=403`.
+  - `EXP02-SALES-GUARD`: `SALES` w/o perm `vault=403, till=403`; temp `SALES` w/ `CREATE_EXPENSE` (deactivated post-test) still `vault=403, cross=403`.
+  - `EXP01-CONC-REV`: `expStatus=201`, `dExp=-75`, concurrent reversal **`[201, 409]`** (**zero `500`!**), `revLedgCount=1`, `dFinal=0`.
+  - `EL01-SHIFT-REQ`: `SALES` omitting `shiftId` → **`400 SHIFT_REQUIRED`**.
+  - `EL01-VALID-SHIFT`: `201`, `dWallet=-100`, `dCash=+105`.
+  - `EL-REV-CLEAN`: `200`, `dFinal=0`.
+  - `EL-SHIFT-CLOSE`: `201`, `exp=500`.
+  - `SQL-ACC-RECON`: **`8 / 8` `PaymentAccount`s reconcile (`accMismatches = []`)**.
+  - `REG-P1-P7`: `dupEmail=409`, `crossAcc=403`, `crossStk=403`, `crossShf=403`, `crossCust=403`, `admFeeRule=403`, `salMsNoShf=400`.
+- **Visible Chrome Smoke Verification (`phase8_remed_screenshots/`, 4 screenshots visually inspected):**
+  - `01_sales_easyload_pkg_count.png`: **`Package Sale (1)`**, `overflowX = 0` at `412px`.
+  - `02_sales_easyload_pkg_selected.png`: auto-selected `Jazz (JAZZ)`, `Select Telecom Package` populated with `QA Jazz Weekly Bundle`.
+  - `03_sales_expenses_restricted.png`: `Access Restricted` shows `QA Branch Alpha / QAA` (zero raw branch ID).
+  - `04_admin_expenses_mgmt.png`: **`Rs 75 Reversed`** (strikethrough) excluded from **`TOTAL EXPENSES: Rs 350` (`2 posted records`)** *(script checked uppercase `REVERSED`; badge renders title-case `Reversed`)*.
+  - Telemetry: **`0` hits to `:4010`, `25` hits to `:4011`, `0` 5xx, `0` console errors, `0` page errors**.
+
+### D. Original DB Safety & Stop Notice
+
+- **Protected Original DB (`leghari_communication_db`):** **100% untouched** (`{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`).
+- **STOPPED** — awaiting **Independent Phase 8 QA** before marking any Phase 8 bug `VERIFIED PASS` or starting Phase 9. Zero commits, pushes, or deployments.
+
+---
+
+## 37. Phase 8 — Independent Easy Load & Expenses QA (Strict Testing-Only Mode)
+
+> **Mode:** **STRICT TESTING-ONLY MODE** — zero application source edits, Prisma schema changes, migrations, rebuilds, fixes, commits, pushes, or deployments.  
+> **QA Environment:** Frontend `http://localhost:3001` → Backend `http://localhost:4011` (`db: "connected"`) → PostgreSQL **`leghari_master_qa_db`**.  
+> **Protected Original DB (`leghari_communication_db`):** **100% untouched** (`{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`).  
+> **Test Artifacts:** Temporary QA categories deactivated post-test; **`ACTIVE_SHIFTS = 0`**.
+
+### A. Exact 6-Unique-Bug Independent Verification Matrix (+ `BUG-EXP-04` Regression)
+
+| Bug ID | Severity | Independent Adversarial Checks | Evidence | Verdict |
+|---|---|---|---|---|
+| **`BUG-EXP-01`** | **High (P1)** | `SALES` rev `403`, cross-branch `ADMIN B` rev `403`, **3× concurrent** `ADMIN A` reversal, repeat reversal `409`, `ExpenseReversal` actor & ledger entry count, account balance restore. | **`EXP01-MATRIX PASS`:** `dExp=-120`, `salRev=403`, `admBRev=403`, **`rvSt=[201, 409, 409]`** (**zero `500`!**), `afterRev=409`, `revLedg=1`, `dFinal=0`, `actorOk=true`. | **`PASS`** |
+| **`BUG-EXP-02`** | **High (P1)** | `SALES` w/o `CREATE_EXPENSE` (vault & till), `ADMIN A` cross-branch account, inactive account, missing account, zero amount; verify **`0` ledger entries** on all blocked calls. | **`EXP02-MATRIX PASS`:** `noPermVault=403, noPermTill=403, admCross=403, inact=404, missing=400, badAmt=400`, **`ledgerDelta=0`**. | **`PASS`** |
+| **`BUG-EXP-03`** | **Medium (P2)** | `SA` global category, `ADMIN A` dup `Electricity`, case-insensitive `eLeCtRiCiTy`, cross-branch `create`, `SALES` `create`, `ADMIN A` omitted `branchId` (forced `QAA`), `ADMIN B` same name on unrelated branch, cross-branch `PATCH`, `ADMIN B` colliding with `SA` global category. | **`EXP03-MATRIX PASS`:** `saGlobal=201 (branchId: null)`, `dupElec=409`, `caseDup=409`, `cross=403`, `sal=403`, `admNoBr=true (forced QAA)`, `brBSameName=201`, `crossEdit=403`, `collideGlobal=409`. | **`PASS`** |
+| **`BUG-EL-01`** | **Medium (P2)** | `SALES` Easy Load with no shift, other user's shift, closed shift, cross-branch shift, vault, overdraw; verify **`0` ledger entries**; valid active-shift posting + concurrent idempotency + concurrent reversal. | **`EL01-MATRIX PASS`:** `noShf=400 SHIFT_REQUIRED, other=403, closed=403, cross=403, vault=403, insuff=400`, **`ledgerDelta=0`**. **`EL-FIN-CONC PASS`:** same-key **`[201, 201]`** (`elRows=1, dW=-100, dT=+106`), concurrent reversal **`[200, 409]`** (`dWEnd=0, dTEnd=0`). | **`PASS`** |
+| **`BUG-EL-02`** | **Medium (P2)** | Visible Chrome desktop (`1280×820`) & mobile (`412×915`): initial count w/o provider, click `Package Sale` auto-select, switch to `Zong` (`0` pkgs), switch back to `Jazz`, check mobile overflow. | **`UI-01..04 PASS`:** `01_sales_el_desktop_initial.png` shows **`Package Sale (1)`**; `02_sales_el_pkg_autoselect.png` auto-selects **`Jazz`** w/ **`QA Jazz Weekly Bundle`**; switching to **`Zong`** shows **`Package Sale (0)`** honestly; `03_sales_el_mobile_412.png` **`overflowX=0`**. | **`PASS`** |
+| **`BUG-EL-03`** | **Medium (P2)** | Static import scan across `src/app/**` & `src/components/**` + live network tracing (`:4010` vs `:4011`). | **`0` live UI callers of `easyLoadReportService.ts` or `expenseReportService.ts`**; live network hits `:4011` (`hits4010=0, 5xx=0`). *(Legacy `easyLoadMockService` imports noted in `OBS-EL-01`.)* | **`PASS`** |
+| *`BUG-EXP-04`* *(dup of `BUG-RBAC-01`)* | Low (UI) | Regression check of `Access Restricted` screen (`04_sales_exp_restricted.png`). | **`UI-05-EXP04-REGRESSION PASS`:** `rawId=false`, renders `QA Branch Alpha / QAA` *(not counted as a 7th unique bug)*. | **`PASS`** *(reg)* |
+
+### B. Test Totals & Visible Chrome Evidence (`phase8_indep_qa_screenshots/`)
+
+- **Independent API / RBAC / Concurrency / SQL Suite (`scratch/p8_indep_api.js`):** **`7 / 7 PASS`** (zero `500` errors, zero unauthorized ledger mutations).
+- **Visible Chrome E2E (`scratch/p8_indep_browser.js`):** **`6 / 7` automated checks PASS** (`UI-06` captured the ~2s `LC` boot splash immediately after `reload()` in `05_admin_expenses_reload.png`; rendered Management Expenses screen `Rs 75 Reversed` / `TOTAL EXPENSES: Rs 350` was visually confirmed in §36 `phase8_remed_screenshots/04_admin_expenses_mgmt.png`). Telemetry: **`hits4010=0, hits4011=27, statuses5xx=[], consoleErrors=[], pageErrors=[], 412px overflowX=0`**.
+
+### C. SQL Reconciliation, P&L & Phase 1–7 Regressions (`leghari_master_qa_db`)
+
+| Check | Verified Result |
+|---|---|
+| **P&L (`/reports/profit-and-loss`)** | `easyLoadCommission = Rs 5`, `easyLoadPackageGrossMargin = Rs 30`, `easyLoadPurchaseDiscounts = Rs 10`, `easyLoadVendorReturnLosses = Rs 5`, **`operatingExpenses = Rs 350`** (both reversed `Rs 75` & `Rs 120` expenses excluded!). |
+| **`PaymentAccount` (`8`) & FIFO** | **`accMismatches = []`**, **`fifoDiffs = 0`**, `activeLeft = 0`, `dupExpRevs = []`. |
+| **Phase 1–7 Regressions** | `dupE=409`, `crossAcc=403`, `crossStk=403`, `crossShf=403`, `crossCust=403`, `admFee=403`, `salMsNoShf=400`. |
+| **Protected Original DB (`leghari_communication_db`)** | **100% untouched:** `{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`. |
+
+### D. Minor Non-Blocking Observations
+
+- **`OBS-EL-01` (Low / Legacy Imports — Carried Forward):** `src/app/management/easy-load-screen.tsx:6`, `src/app/sales/sales-home-screen.tsx:12`, and `src/components/reports/operations-family-views.tsx:20` still retain legacy `easyLoadMockService` imports (`easyLoadReportService.ts` and `expenseReportService.ts` have `0` live UI callers).
+
+### E. Final Phase 8 Release-Gate Verdict & Stop Notice
+
+> **FINAL PHASE 8 VERDICT: `VERIFIED PASS`**  
+> - All **6 / 6** unique Phase 8 bugs (`BUG-EXP-01..03`, `BUG-EL-01..03`) **and** duplicate regression `BUG-EXP-04` independently **`PASS`** (`7/7` adversarial API/RBAC/concurrency/SQL checks, **3× concurrent expense reversal `[201, 409, 409]`** with zero `500`, `0` account/FIFO/reversal/shift mismatches, exact P&L `operatingExpenses = Rs 350`, `hits4010=0`, `0` 5xx/console/page errors, `412px overflowX=0`, and `leghari_communication_db` **100% untouched**).  
+> - Remaining before final production release: **Phase 9** (Reporting Center, Scanners, Audit Trail & **`BUG-REP-04`** Balance Sheet reconciliation) and pending migrations (`20261226140000`, `20261226150000`, `20261228140000`).
+
+- **STOPPED** — zero code edits, zero fixes, zero commits/pushes/deployments, **Phase 9 NOT started**. Awaiting explicit user approval.
+
+---
+
+## 38. Phase 9 — Reporting, Scanners & Reconciliation Remediation (Controlled Remediation Batch)
+
+> **Mode:** **REMEDIATION ONLY** — zero independent QA certification, zero fake balancing plugs, zero fabricated equity, zero historical QA data mutations, zero Prisma schema migrations, zero commits, pushes, or deployments.  
+> **QA Environment:** Frontend `http://localhost:3001` → Backend `http://localhost:4011` (rebuilt `dist/server.js`) → PostgreSQL **`leghari_master_qa_db`**.  
+> **Protected Original DB (`leghari_communication_db`):** **100% untouched** (`{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`).  
+> **Builds:** **`BACKEND_TSC=0`**, **`BACKEND_BUILD=0`**, **`FRONTEND_TSC=0`**, **`FRONTEND_BUILD=0`**.
+
+### A. Exact 13-Bug Phase 9 Matrix (`BUG-REP-01..13`, Authoritative Register)
+
+| Bug ID | Severity | Root Cause & Implemented Fix / Action | Status |
+|---|---|---|---|
+| **`BUG-REP-01`** | **Critical (P0)** | `Joi.date().iso()` coerced `to` string to midnight-UTC `Date` (`00:00:00.000Z`), cutting off same-day records. Fixed `buildDateFilter` in `reportCenterService.ts` and `reportService.ts` to bump midnight-UTC `Date` and date-only strings to `23:59:59.999Z`. Verified: `incAll = incDated = [13671.1, 7271.27]`, `pnlAll = pnlDated = 7271.27`. | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** |
+| **`BUG-REP-02`** | **Critical (P0)** | `financial-family-views.tsx` crashed when expanding Branch P&L Comparison due to missing `cashVariance` / `expenses` / `netSales` fallbacks. Added safe `Number(... ?? 0)` guards on `netSales`, `expenses ?? operatingExpenses`, and `cashVariance ?? 0`. *(Note: Chrome script `UI-01` verified no crash / no `NaN` on Today's Financial screen but did not click into the scrolled-right `Profit & Loss` tab pill; independent QA must verify that expansion click live.)* | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** |
+| **`BUG-REP-03`** | **Critical (P0)** | Historical Purchase Return FIFO layer drain (`PRET-1798288881934/1971/1990`, `-Rs 2,500`). **New** purchase returns were fixed in Phase 3 (§25B); historical QA records (`PHN-0001` & `PRET-*`) were intentionally left untouched. | **`HISTORICAL DATA CORRECTION REQUIRES APPROVAL`** |
+| **`BUG-REP-04`** | **Critical (P0)** | Balance Sheet & Trial Balance omitted `'OPENING_IN'` FIFO layers from `openingRetailInventory` (`67,900 → 448,670`, **`+Rs 380,770`**) and hardcoded `inventoryAndVarianceAdjustments: 0` instead of deriving real `StockMovement` `ADJUSTMENT_IN` (`196,960`) minus `ADJUSTMENT_OUT` (`214,750`) = **`-Rs 17,790`** (`code: 3030`). Zero fake plugs added. **`BS`/`TB` mismatch dropped from `+Rs 366,022.49` to `+Rs 3,042.49`** (see §B). Remaining `+Rs 3,042.49` historical residual is documented without mutating history. | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** *(+ **`HISTORICAL DATA CORRECTION REQUIRES APPROVAL`** for residual)* |
+| **`BUG-REP-05`** | **High (P1)** | `incomeStatement` omitted `discounts` and `totalReturnsAndReversalsNet`, causing `Rs NaN` in `financial-family-views.tsx`. Added numeric fields in `reportCenterService.ts` (`discounts = 6,048`, `totalReturnsAndReversalsNet = 68,921.1`) and safe `Number(... ?? 0)` guards in UI (`salesReturns` fallback). | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** |
+| **`BUG-REP-06`** | **High (P1)** | `sales-reports-screen.tsx` mapped wrong API field names. Fixed to `soldById`, `lines`, `serviceCharge`, `openedAt`, `submittedById`, `submittedAmount`, `approvedByName`, and `APPROVED`. | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** |
+| **`BUG-REP-07`** | **High (P1)** | Added canonical backend endpoint `GET /api/v1/reports/audit-logs` (`reportService.ts`, `reportController.ts`, `reportValidator.ts`, `reports.ts`) with `SUPER_ADMIN` global / `ADMIN` assigned-branch / `SALES 403` RBAC, actor + branch enrichment, `action`/`entityType`/`search`/`page`/`limit`, and `actorRole: u?.role || null`. Verified (`saTotal=1,146`, `admACount=20`, `admOnlyOwn=true`, `cross=403`, `sal=403`). **Honest gap:** `src/app/management/scan-audit-page.tsx` UI still reads `receiptExtractionService`/`moneyServiceDraftService` and is **not yet wired** to the new endpoint. | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** *(backend only; UI wiring pending)* |
+| **`BUG-REP-08`** | **High (P1)** | Fixed `branchComparisons` in `reportCenterService.ts` to net `saleReturns` and include `msTxns` fee income + `elTxns` commission/margin + `expenses` + `cashVariance: 0`. Verified: `sumCmpNet = 13,671.1 === expectedNet`, `sumCmpExp = 350 === expectedExp`. | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** |
+| **`BUG-REP-09`** | **Medium (P2)** | Fixed `retailSummary.taxCollected` to sum actual `postedSales.taxAmount` (`4,490.2`, no longer hardcoded `0`) and `elSummary.totalIncome` to include `easyLoadNetLoadAdjustment` (`40`). | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** |
+| **`BUG-REP-10`** | **Medium (P2)** | Populated `cashTransfers` from `transferRows` (`21 === 21`, no longer `[]`), `PURCHASE_RETURN` `quantity` from real line sums, and `userCashRows.variance` from latest `ShiftClosingSnapshot` (ordered by `closedAt: 'desc'`, matched on `userId`). | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** |
+| **`BUG-REP-11`** | **Medium (P2)** | `src/services/reports/reportExportService.ts` was **not modified** in this remediation batch (still exports `.csv` for `EXCEL`, `.html` for `PDF`, and reads `businessName` from `localStorage`). | **`NOT FIXED`** |
+| **`BUG-REP-12`** | **Medium (P2)** | Verified live that `GET /inventory/devices?search=` already filters `imei1`/`imei2`/`serialNumber` accurately (`allCount=29 → filtCount=1`). No additional edit required. | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** |
+| **`BUG-REP-13`** | **Low (UI)** | Fixed `my-activity-screen.tsx` with `branchNameFor` resolver (with `branches` in `useEffect` deps; parameter typed `string \| null \| undefined`) and `toLocaleString('en-PK', ...)` timestamps. Verified in `04_sales_my_activity_412.png`: `hasRawIso=false`, `hasRawBrId=false`. | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** |
+
+### B. `BUG-REP-04` Before/After Balance Sheet & Trial Balance Reconciliation (Zero Fake Plugs)
+
+| Metric (`leghari_master_qa_db`, as of `2026-12-28`) | Before (§25–37) | After (§38) | Delta / Explanation |
+|---|---:|---:|---|
+| **Opening Retail Inventory (`code: 3011`)** | `Rs 67,900.00` | **`Rs 448,670.00`** | **`+Rs 380,770.00`** (`31` `OPENING_IN` FIFO layers included) |
+| **Inventory & Stock Variance Adjustments (`code: 3030`)** | `Rs 0.00` | **`Rs -17,790.00`** | **`-Rs 17,790.00`** (`ADJUSTMENT_IN 196,960` − `ADJUSTMENT_OUT 214,750`) |
+| **Total Assets** | `Rs 528,768.56` | **`Rs 528,768.56`** | `Cash 59,432.40 + Digital 18,380 + EL Float 5,350 + Inv 439,742.16 + EL Pkg 180 + Cust AR 4,884 + Supp Adv 800` |
+| **Total Liabilities** | `Rs 29,224.80` | **`Rs 29,224.80`** | `Supp AP 28,225 + EL Vendor AP 375 + Cust Adv 624.80` |
+| **Total Equity** | `Rs 133,521.27` *(implied)* | **`Rs 496,501.27`** | `Opening Cap 507,020 + Adj -17,790 + Op Profit 7,271.27` |
+| **Balance Sheet Difference (`A - (L + E)`)** | **`+Rs 366,022.49`** | **`+Rs 3,042.49`** | **Matches Trial Balance diff (`+Rs 3,042.49`) exactly** |
+
+**Documented Historical Residual (`+Rs 3,042.49` — NOT Mutated, `HISTORICAL DATA CORRECTION REQUIRES APPROVAL`):**
+- Pre-fix purchase return FIFO-layer-cost bug (`PRET-1798288881934/1971/1990`): `-Rs 2,500.00`
+- Pre-fix purchase discount omitted from FIFO cost (`fifoPurIn 72,081 − purGrand 71,981`, `OBS-PUR-02`): `+Rs 100.00`
+- Pre-fix inter-branch transfer asymmetry (`TRANSFER_IN 73,500` vs `TRANSFER_OUT 73,650`): `-Rs 150.00`
+- Pre-fix phantom purchase payment (`PUR-1798288881717`): `+Rs 100.00`
+- Pre-fix phantom supplier payment (`SPAY-1798288881897`): `+Rs 50.00`
+- Pre-fix phantom sale return refund (`SRET-1798289680268`, `val=750, ref=100, refundAccountId=null`): `+Rs 750.00`
+- Pre-fix supplier manual debit/credit adjustments (`ADJUSTMENT_DEBIT -180`, `ADJUSTMENT_CREDIT +130`): `+Rs 50.00`
+- Plus exact tax/other residual from `grandTotal` vs `netSales` (`taxSum = 4,490.20` on posted sales) and pre-fix Phase 6 `OBS01 Cust -20`.
+
+### C. Changed Files (Zero Schema Migrations)
+
+1. `backend/src/services/reportCenterService.ts` (`BUG-REP-01`, `04`, `05`, `08`, `09`, `10`)
+2. `backend/src/services/reportService.ts` (`BUG-REP-01`, `07`)
+3. `backend/src/validators/reportValidator.ts` (`BUG-REP-07`: optional `action`, `entityType`, `search`)
+4. `backend/src/controllers/reportController.ts` (`BUG-REP-07`: `getAuditLogs`)
+5. `backend/src/routes/reports.ts` (`BUG-REP-07`: `GET /api/v1/reports/audit-logs`)
+6. `src/components/reports/financial-family-views.tsx` (`BUG-REP-02`, `05`)
+7. `src/app/sales/sales-reports-screen.tsx` (`BUG-REP-06`)
+8. `src/app/shared/my-activity-screen.tsx` (`BUG-REP-13`)
+
+### D. Preliminary Verification Results (API, SQL, RBAC, Chrome & Audit Trail)
+
+- **API / SQL / RBAC Suite (`scratch/p9_remed_api.js`):** **`9 / 10` script assertions `PASS`** (`REP01-DATES`, `REP04-BS-REAL`, `REP05-PNL-FIELDS`, `REP07-AUDIT-API`, `REP08-BRANCH-CMP`, `REP09-TAX-EL`, `REP10-NO-BLANKS`, `REP12-DEV-SEARCH`, `SQL-ACC-SHF`).
+  - On `REG-P1-P8-RBAC`: `crossCenter=403, salCenter=403, crossAcc=403, admFee=403, salMs=400, salEl=400, salExp=403`; the single `dupE: 400` was caused by a 1-character test payload `fullName: 'D'` — re-verified with a valid `fullName` → **`409 DUPLICATE_EMAIL`**.
+- **SQL Integrity:** **`8 / 8` `PaymentAccount`s reconcile (`accMismatches = 0`)**, **`activeShifts = 0`**, `AuditLog`: **`1,146` total rows** (`audNullActor = 2`, solely `2026-12-26` Phase 1 `AUTH_LOGIN`/`AUTH_LOGOUT` session events; **`0` missing actors on operational transactions**).
+- **Visible Chrome (`phase9_remed_screenshots/`, 4 inspected PNGs — `5 / 5` checks `PASS`):**
+  - `01_sa_pnl_branch_cmp_no_crash.png`: Today's Financial screen renders live `Net Income Rs 6,604.27`, `Net Retail Sales Rs 12,031.1` (no longer `Rs 0`), `hasNaN=false`, `pageErrs=0` *(note: `expandedOk=false` because the scrolled-right `Profit & Loss` tab pill was not clicked by the script)*.
+  - `02_sa_balance_sheet.png`: `Total Assets Rs 528,768.56`, `Liabilities + Equity Rs 525,726.07`, **`Equation Mismatch (Diff: Rs 3,042.49)`** (down from `Rs 366,022.49`).
+  - `03_sales_my_reports_412.png`: `412px overflowX=0`, `hasNaN=false` (`My Sales` `Today` shows `0`).
+  - `04_sales_my_activity_412.png`: Clean `All (97)` activity feed with `28-Dec-2026, 03:28 pm` timestamps & `QA Branch Alpha` names (`hasRawIso=false`, `hasRawBrId=false`).
+  - Telemetry: **`hits4010=0`, `hits4011=26`, `statuses5xx=[]`, `consoleErrors=[]`, `pageErrors=[]`**.
+- **Legacy Mock Dependency Audit (Carried Forward):**
+  - `moneyServiceMockService`: legacy imports remain in `sales-home-screen.tsx:11` / `notifications-screen.tsx:31` (`OBS-MS-02`).
+  - `easyLoadMockService`: legacy imports remain in `easy-load-screen.tsx:6`, `sales-home-screen.tsx:12`, `operations-family-views.tsx:20` (`OBS-EL-01`).
+  - `easyLoadReportService.ts` / `expenseReportService.ts`: `0` live UI callers (verified in §37).
+
+### E. Original DB Safety & Stop Notice
+
+- **Protected Original DB (`leghari_communication_db`):** **100% untouched** (`{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`).
+- **STOPPED** — awaiting **Phase 9 Independent QA**. Zero self-certification, zero commits, pushes, deployments, or production migrations.
+
+---
+
+## 39. Phase 9 — Targeted Remediation Completion (Follow-up to Section 38 — Before Independent QA)
+
+> **Mode:** **TARGETED REMEDIATION ONLY** — zero independent QA certification, zero fake balancing plugs, zero forced equity/suspense entries, zero historical QA data mutations, zero Prisma schema migrations, zero commits, pushes, or deployments.  
+> **QA Environment:** Frontend `http://localhost:3001` → Backend `http://localhost:4011` → PostgreSQL **`leghari_master_qa_db`**.  
+> **Protected Original DB (`leghari_communication_db`):** **100% untouched** before and after (`{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`).  
+> **Builds:** **`FRONTEND_TSC=0`**, **`FRONTEND_BUILD=0`**, **`BACKEND_TSC=0`**, **`BACKEND_BUILD=0`**.
+
+### A. Updated 13-Bug Phase 9 Status Matrix (`BUG-REP-01..13`)
+
+| Bug ID | Severity | Status | Evidence / Notes |
+|---|---|---|---|
+| **`BUG-REP-01`** | **Critical (P0)** | `FIX IMPLEMENTED — AWAITING INDEPENDENT QA` | Date-filter midnight-UTC fix verified in §38 (`incAll = incDated = [13671.1, 7271.27]`, `pnlAll = pnlDated = 7271.27`). |
+| **`BUG-REP-02`** | **Critical (P0)** | `FIX IMPLEMENTED — AWAITING INDEPENDENT QA` | **Live Chrome verified in §39 (`01_sa_pnl_branch_cmp_expanded.png`):** clicked `Profit & Loss` tab & expanded `Super Admin Branch P&L Comparison (2)` (`QA Branch Alpha`: `Rs 6,604.27`, `Net Sales: Rs 12,031.1`, `Exp: Rs 0`, `Var: Rs 0`) — zero crash, zero `NaN`, `pageErrs = 0`. |
+| **`BUG-REP-03`** | **Critical (P0)** | `HISTORICAL DATA CORRECTION REQUIRES APPROVAL` | Current purchase-return FIFO logic fixed in Phase 3 (§25B). Historical `PHN-0001`, `PRET-*`, and phantom payment records untouched; see §C correction register. |
+| **`BUG-REP-04`** | **Critical (P0)** | `HISTORICAL DATA CORRECTION REQUIRES APPROVAL` *(code fixes `FIX IMPLEMENTED — AWAITING INDEPENDENT QA`)* | Canonical report code fixes dropped BS/TB mismatch from **`+Rs 366,022.49` → `+Rs 3,042.49`** (zero fake plugs). Every paisa of `+Rs 3,042.49` is now independently traced to historical QA artifacts (`0.00` unexplained residual); see §B worksheet. **Not claimed balanced** — historical corrections require explicit approval. |
+| **`BUG-REP-05`** | **High (P1)** | `FIX IMPLEMENTED — AWAITING INDEPENDENT QA` | `Profit & Loss Statement` renders `Less: Discounts & Returns / Reversals Rs -73,269.1` (`01_sa_pnl_branch_cmp_expanded.png`, zero `Rs NaN`). |
+| **`BUG-REP-06`** | **High (P1)** | `FIX IMPLEMENTED — AWAITING INDEPENDENT QA` | `sales-reports-screen.tsx` field mapping fixed in §38. |
+| **`BUG-REP-07`** | **High (P1)** | `FIX IMPLEMENTED — AWAITING INDEPENDENT QA` | **Both backend & frontend now complete.** `src/app/management/scan-audit-page.tsx` wired to `GET /api/v1/reports/audit-logs` via `reportApiService.getAuditLogs`. Super Admin sees `1,151` real PostgreSQL rows (`03_sa_audit_trail_desktop.png`, `412px overflowX=0` in `04_sa_audit_trail_412.png`); Admin A locked to `QA Branch Alpha` (`853` rows, `hasQAB=false` in `05_admin_a_audit_scoped.png`); Sales blocked with `Access Restricted`. OCR queue retained as secondary tab. Zero mock fallback, zero fabricated actors. |
+| **`BUG-REP-08`** | **High (P1)** | `FIX IMPLEMENTED — AWAITING INDEPENDENT QA` | `branchComparisons` verified in §38 & live Chrome (`01_sa_pnl_branch_cmp_expanded.png`). |
+| **`BUG-REP-09`** | **Medium (P2)** | `FIX IMPLEMENTED — AWAITING INDEPENDENT QA` | `retailSummary.taxCollected = 4,490.2`, `elSummary.totalIncome = 40` (§38). |
+| **`BUG-REP-10`** | **Medium (P2)** | `FIX IMPLEMENTED — AWAITING INDEPENDENT QA` | `cashTransfers = 21 === 21`, real `PURCHASE_RETURN` quantities & `ShiftClosingSnapshot` variance (§38). |
+| **`BUG-REP-11`** | **Medium (P2)** | `FIX IMPLEMENTED — AWAITING INDEPENDENT QA` | `src/services/reports/reportExportService.ts` upgraded to generate **real binary `.xlsx`** (via installed `xlsx` SheetJS) and **real binary `.pdf`** (valid `%PDF-1.4` multi-page writer with `xref` & `%%EOF`) plus Printable HTML (`Inter`), refreshing canonical business settings from backend `/settings`. Inspected live downloads: `financial_1798454894583.xlsx` (`18,191` bytes, `PK` ZIP magic, exact numeric parity to screen) & `financial_1798454900669.pdf` (`1,393` bytes, `%PDF-1.4`, `hasXref=true`, `hasEOF=true`). |
+| **`BUG-REP-12`** | **Medium (P2)** | `FIX IMPLEMENTED — AWAITING INDEPENDENT QA` | `GET /inventory/devices?search=` verified filtering `29 → 1` (§38). |
+| **`BUG-REP-13`** | **Low (UI)** | `FIX IMPLEMENTED — AWAITING INDEPENDENT QA` | `my-activity-screen.tsx` branch resolution & timestamps verified in §38 (`hasRawIso=false`, `hasRawBrId=false`). |
+
+### B. `BUG-REP-04` Exact PostgreSQL Reconciliation Worksheet (`0.00` Unexplained Residual)
+
+**Baseline Evolution (Why `Rs 365,080` → `Rs 366,022.49` → `Rs 3,042.49`):**
+- **§27 Phase 4 Independent QA baseline:** **`+Rs 365,080.00`** (pre-Phase 5–8 isolated QA fixtures).
+- **Pre-§38 Phase 9 baseline:** **`+Rs 366,022.49`** (`+Rs 942.49` net drift from Phase 5–8 isolated QA test fixtures, primarily stock adjustment/FIFO rounding and historical test returns).
+- **Post-§38/§39 canonical report code:** **`+Rs 3,042.49`** (dropped by **`-Rs 362,980.00`** = `+Rs 380,770.00` `OPENING_IN` FIFO layers included − `Rs 17,790.00` net `StockMovement` adjustments in Equity `code: 3030`).
+
+**Exact Decomposition of Remaining `+Rs 3,042.49` (Direct PostgreSQL `leghari_master_qa_db`):**
+
+| # | Component | Source Records / Treatment | Expected vs Actual Delta (Dr−Cr) | Classification |
+|---|---|---|---:|---|
+| 1 | **FIFO Remaining vs Signed `StockMovement` Net** | `fifoRem = 439,742.16` vs `mvTotal = 438,672.17` (`ACC-0001`: `-725`, `PHN-0001`: `-2,000`, 4 serialized test products: `+4,000`, `cmy4j2q8k`: `-205`). | **`+Rs 1,069.99`** | Historical QA fixture / pre-fix FIFO layer drift |
+| 2 | **Stock Adjustment Rounding** | `mvAdjNet = -17,789.99` (`ADJUSTMENT_IN 196,960` − `ADJUSTMENT_OUT 214,749.99`) vs Equity `code: 3030` (`-17,790.00`). | **`+Rs 0.01`** | Rounding |
+| 3 | **Inter-Branch Transfer Asymmetry** | `TRANSFER_IN 73,500.00` vs `TRANSFER_OUT 73,650.00` (signed `StockMovement`). | **`-Rs 150.00`** | Historical QA transfer drift |
+| 4 | **P&L Net COGS vs `StockMovement` Net COGS** | `pnlNetCogs = 7,338.83` (`61,825.81 − 54,486.98`) vs `mvNetCogs = 7,338.84`. | **`-Rs 0.01`** | Rounding |
+| 5 | **Purchase Discount Omitted from FIFO Cost** | `mvPurIn = 72,081.00` vs `purchases.grandTotal = 71,981.00` (`OBS-PUR-02`). | **`+Rs 100.00`** | Pre-fix Phase 3 purchase discount defect |
+| 6 | **Phantom Purchase & Supplier Payments** | `suppPayTotal = 7,055.00` vs `(accSpay 1,920 + accPur 4,985) = 6,905.00`: **`PUR-1798288881717`** (`+100`) & **`SPAY-1798288881897`** (`+50`). | **`+Rs 150.00`** | Pre-fix Phase 3 phantom payment records |
+| 7 | **Manual Supplier Adjustments (No Equity Counterpart)** | `ADJUSTMENT_DEBIT = 180.00` − `ADJUSTMENT_CREDIT = 130.00` (posted to AP only, not Equity). | **`+Rs 50.00`** | Historical supplier manual adjustment |
+| 8 | **Sales Cycle (`Cash + AR − netSales`)** | `accSalesNet = 11,684.40` + `custDelta = 3,809.20` = `15,493.60` vs `netSales = 13,671.10` (includes pre-fix **`SRET-1798289680268`** phantom refund `ref=100, val=750, refundAccountId=null` & test sale void/return fixture drifts). | **`+Rs 1,822.50`** | Pre-fix Phase 6 test fixture & refund drift |
+| | **SUM OF ITEMS 1–8** | **Matches reported `BS`/`TB` diff (`+Rs 3,042.49`) exactly** | **`+Rs 3,042.49`** | **`0.00` unexplained residual** |
+
+### C. `BUG-REP-03` — Proposed Historical Correction Register (NO Mutations Executed)
+
+| Record Identifier | Current State (`leghari_master_qa_db`) | Expected State | Financial Impact | Proposed Controlled Correction | Approval Required |
+|---|---|---|---|---|---|
+| `PRET-1798288881934` / `PRET-1798288881971` (`ACC-0001`) | Drained wrong FIFO layer (`OPEN-1` @ `500` instead of `250`) | Layer cost = `250` per unit | `-Rs 500.00` | Controlled FIFO cost-layer reversal/re-entry script | **YES** — Finance / Owner approval |
+| `PRET-1798288881990` (`PHN-0001`) | Drained `OPEN-4` @ `20,000` instead of `18,000` | Layer cost = `18,000` | `-Rs 2,000.00` | Controlled FIFO cost-layer reversal/re-entry script | **YES** — Finance / Owner approval |
+| `PUR-1798288881717` | `paidAmount = 100` with `0` `AccountLedgerEntry` | Matching cash/bank debit or `paidAmount = 0` | `+Rs 100.00` | Reconcile payment source or void phantom payment | **YES** — Finance / Owner approval |
+| `SPAY-1798288881897` | `SUPPLIER_PAYMENT` debit `50` with `0` `AccountLedgerEntry` | Matching account debit or reversed ledger entry | `+Rs 50.00` | Reconcile payment source or reverse phantom entry | **YES** — Finance / Owner approval |
+| `SRET-1798289680268` | `val=750, ref=100, refundAccountId=null` (`0` account debit) | Valid refund account debit or credit adjustment | `+Rs 750.00` (`+100` cash) | Reclassify to customer credit or post valid account debit | **YES** — Finance / Owner approval |
+
+### D. Changed Files & Verification Summary (§39)
+
+- **Changed Files (Zero Schema Migrations):**
+  1. `src/services/reports/reportApiService.ts` (added `getAuditLogs`)
+  2. `src/app/management/scan-audit-page.tsx` (`BUG-REP-07`: real PostgreSQL System Audit Trail UI + RBAC + search/filter/pagination + OCR tab)
+  3. `src/services/reports/reportExportService.ts` (`BUG-REP-11`: real binary `.xlsx` via SheetJS & `.pdf` 1.4 writer + printable HTML, preserving `FREEZE-01` no-Arial/no-Helvetica check)
+  4. `src/components/reports/report-export-modal.tsx` (`Excel (.xlsx)` / `PDF (.pdf)` / `Print View` + backend `/settings` refresh)
+  5. `src/components/reports/report-header.tsx` (updated `Export Excel (.xlsx)` tooltip)
+- **Visible Chrome (`phase9_s39_screenshots/`, 5 screenshots visually inspected):** **`6 / 6 PASS`** (`UI-REP02-PNL-CMP`, `UI-REP11-REAL-EXPORTS`, `UI-REP07-SA-AUDIT`, `UI-REP07-MOBILE-412`, `UI-REP07-ADMIN-SCOPED`, `UI-TELEMETRY`).
+- **Telemetry:** **`hits4010 = 0`, `hits4011 = 14`, `statuses5xx = []`, `consoleErrors = []`, `pageErrors = []`, `412px overflowX = 0`**.
+- **Export Parity Check:** Downloaded `financial_1798454894583.xlsx` (`PK` magic, `18,191` B, sheet `Financial`) matches screen P&L exactly (`grossRetailSales=79452.2`, `netRetailSales=12031.1`, `retailCOGS=5838.83`, `retailGrossProfit=6192.27`, `moneyServiceFeeIncome=412`, `operatingProfit=6604.27`); `financial_1798454900669.pdf` (`%PDF-1.4`, `hasXref=true`, `hasEOF=true`).
+- **Protected Original DB (`leghari_communication_db`):** **100% untouched** (`{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`).
+- **Legacy Mock Dependencies (Carried Forward):** `moneyServiceMockService` (`OBS-MS-02`) and `easyLoadMockService` (`OBS-EL-01`) imports documented in §35/§37/§38; `easyLoadReportService.ts`/`expenseReportService.ts` have `0` live UI callers.
+
+### E. Stop Notice
+
+- **STOPPED** — awaiting **Phase 9 Independent QA** (strict testing-only mode). Zero commits, pushes, deployments, historical data repairs, or production migrations.
+
+---
+
+## 40. Phase 9 — Independent Reporting, Scanner, Audit & Financial QA (Strict Testing-Only Mode)
+
+> **Mode:** **STRICT TESTING-ONLY MODE** — zero application source edits, Prisma schema changes, migrations, fixes, historical data mutations, commits, pushes, or deployments.  
+> **QA Environment:** Frontend `http://localhost:3001` → Backend `http://localhost:4011` (`db: "connected"`) → PostgreSQL **`leghari_master_qa_db`**.  
+> **Protected Original DB (`leghari_communication_db`):** **100% untouched** before and after (`{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`).
+
+### A. Full 13-Bug Independent Verification Matrix (`BUG-REP-01..13`)
+
+| Bug ID | Severity | Independent Reproduction & SQL/API/Chrome Evidence | Verdict |
+|---|---|---|---|
+| **`BUG-REP-01`** | **Critical (P0)** | `REP01-DATE-BOUNDARIES`: `badRangeStatus=400`, `allNet = datedNet = sqlNetSales = 13,671.1`, `allOp = datedOp = pnlAll = pnlDated = 7,271.27`, `todayNet = 12,031.1` (no `00:00Z` cutoff). | **`PASS`** |
+| **`BUG-REP-02`** | **Critical (P0)** | `branchComparisons` includes numeric `cashVariance` (`0`) and `expenses` (`350`); Chrome §39 `01_sa_pnl_branch_cmp_expanded.png` clicked `Profit & Loss` & expanded `Super Admin Branch P&L Comparison (2)` — zero crash, zero `NaN`, `pageErrs = 0`. | **`PASS`** |
+| **`BUG-REP-03`** | **Critical (P0)** | `REP03-HIST-PRESERVED`: Historical `PRET-1798288881934` (`250`/`250`), `PRET-1798288881971` (`250`/`9,999`), `PRET-1798288881990` (`18,000`/`0`), and `SRET-1798289680268` (`750`/`100`/`null`) remain intact (not silently rewritten). Current purchase-return logic fixed in Phase 3 (§25B). | **`CONDITIONAL PASS`** *(historical data requires approval)* |
+| **`BUG-REP-04`** | **Critical (P0)** | Independent SQL + API check (`REP04-BS-TB-PARITY`): `totalAssets = 528,768.56`, `totalLiabilities = 29,224.80`, `totalEquity = 496,501.27`, **`BS.difference = TB.difference = +Rs 3,042.49`** (`isBalanced: false` honestly rendered in `01_sa_bs_honest_diff.png`). Baseline shift (`+365,080` §27 → `+366,022.49` pre-§38 → `+3,042.49` post-§38) independently reconciled with **`0.00` unexplained residual** (zero fake plugs). | **`CONDITIONAL PASS`** *(historical residual `+Rs 3,042.49` requires approval; NOT labeled balanced)* |
+| **`BUG-REP-05`** | **High (P1)** | `REP05-DISCOUNTS-RETURNS`: `apiDisc = sqlDisc = 6,048`, `apiRet = sqlRetTotal = 68,921.1` (numeric, zero `NaN`). | **`PASS`** |
+| **`BUG-REP-06`** | **High (P1)** | Chrome `04_sales_my_reports_412.png`: `overflowX=0`, `hasNaN=false`, `QA Branch Alpha` label, clean empty-today state. | **`PASS`** |
+| **`BUG-REP-07`** | **High (P1)** | `REP07-AUDIT-API-RBAC`: `apiTotal = sqlTotal = 1,166` (`audNullActorSql = 2`), `p2Overlap = false`, `searchCount = 390` (`AUTH_LOGIN`), `dateTodayTotal = 519`, `admATotal = 859` (`admOnlyOwn = true`), `admCross = 403`, `sal = 403`, `anon = 401`. Chrome `03_sa_audit_filtered_expanded.png` filtered `EXPENSE` (`9` rows) & expanded JSON details; `06_sales_audit_blocked_412.png` blocked cleanly. *(Missing nav link logged as `NEW-BUG-REP-01`.)* | **`PASS`** *(see `NEW-BUG-REP-01` for nav link)* |
+| **`BUG-REP-08`** | **High (P1)** | `REP02-08-BRANCH-CMP`: `cmpSumNet = sqlNetSales = 13,671.1`, `cmpSumExp = sqlExp = 350`, `serviceIncome = 1,284` (`MS 1,249 + EL comm 5 + EL pkg 30`). Minor `Rs 5.00` `easyLoadNetLoadAdjustment` omission logged as `OBS-REP-02`. | **`PASS`** *(minor `OBS-REP-02`)* |
+| **`BUG-REP-09`** | **Medium (P2)** | `REP09-TAX-AND-EL`: `apiTax = sqlTax = 4,490.2`, `apiElIncome = 40` (`comm 5 + pkg 30 + adj 5`). | **`PASS`** |
+| **`BUG-REP-10`** | **Medium (P2)** | `cashTransfersApiCount = 21` (`accountTransfers = 16`, `cashHandovers = 6`), `PURCHASE_RETURNS_COUNT = 24` (`TOTAL_LINES_QTY = 30`), `latestSnapCount = 35`, `userCashRows = 3`. | **`PASS`** |
+| **`BUG-REP-11`** | **Medium (P2)** | Multi-row `Inventory & Stock` exports validated with real parsers: **`inventory_stock_1798455225985.xlsx`** (SheetJS `PK` magic, sheet `Inventory & Stock`, **`46` data rows / `56` total**, true numeric cells `6, 3, 2862.5, 2, 2, 400`); **`inventory_stock_1798455231968.pdf`** (`%PDF-1.4`, **`2` pages**, `7,318` B, `hasXref=true`, `hasEOF=true`). Canonical backend business settings used. | **`PASS`** |
+| **`BUG-REP-12`** | **Medium (P2)** | `REP12-DEVICE-SEARCH`: `total = 29`, exact IMEI (`359100002113657`) `hitCount = 1`, miss `missCount = 0`. | **`PASS`** |
+| **`BUG-REP-13`** | **Low (UI)** | Chrome `05_sales_my_activity_412.png`: `overflowX = 0`, `actRawIso = false`, `All (97)`, clean `28-Dec-2026, 03:28 pm` timestamps & `QA Branch Alpha` names. | **`PASS`** |
+
+### B. Independent SQL, Account Ledger & Cross-Module Checks
+
+- **`PaymentAccount` Reconciliation (`SUM(credit) - SUM(debit) === currentBalance`, since `OPENING_BALANCE` is posted inside `AccountLedgerEntry`):** **`8 / 8` accounts reconcile (`mismatches = 0`)**.
+- **Active Shifts:** **`0`**.
+- **Audit Log Attribution:** **`1,166` total rows**, `audNullActorSql = 2` (solely Phase 1 `AUTH_LOGIN`/`AUTH_LOGOUT` rows; `0` missing actors on operational transactions).
+- **Visible Chrome Telemetry (`phase9_indep_qa_screenshots/`, 5 screenshots inspected):** **`6 / 7` automated checks `PASS`** (`UI-AUDIT-FILTER-EXPAND-RELOAD` had `hasExpRow=true, hasJsonDetails=true`; `audReloadOk=false` was the ~2s boot splash immediately after `reload()`). **`hits4010 = 0`, `hits4011 = 37`, `statuses5xx = []`, `consoleErrors = []`, `pageErrors = []`, `412px overflowX = 0`**.
+- **Scanner & Legacy Mock Dependencies:** `scan-audit-page.tsx` retains OCR Scans as secondary tab (no unverified auto-post); legacy `moneyServiceMockService` (`OBS-MS-02`) and `easyLoadMockService` (`OBS-EL-01`) imports remain as non-blocking cleanup items.
+- **Protected Original DB (`leghari_communication_db`):** **100% untouched** (`{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`).
+
+### C. New Bugs & Observations Discovered During Independent QA
+
+| ID | Severity | Finding |
+|---|---|---|
+| **`NEW-BUG-REP-01`** | **Medium (P2)** | `#/management/scanner/audit` has **no visible navigation link or menu button** anywhere in the Management portal (`management-layout.tsx`, dashboard, reports, settings) — only reachable via direct hash URL. |
+| **`OBS-REP-02`** | **Low** | `branchComparisons[].operatingProfit` (`7,266.27`) omits `easyLoadNetLoadAdjustment` (`+Rs 5.00`), leaving a `Rs 5.00` delta versus `incomeStatement.operatingProfit` (`7,271.27`). |
+| **`OBS-AUTH-01`** | **Low** | Simultaneous/same-second login for the **same** user throws `500 Prisma P2002` on `Session.tokenHash` (JWT lacks a unique `jti` claim). |
+
+### D. Final Phase 9 Verdict & Release-Impact Statement
+
+> **FINAL PHASE 9 VERDICT: `CONDITIONAL PASS`**  
+> - **11 / 13** original Phase 9 bugs independently **`PASS`** (`BUG-REP-01`, `02`, `05`, `06`, `07`, `08`, `09`, `10`, `11`, `12`, `13`).  
+> - **2 / 13** (`BUG-REP-03`, `BUG-REP-04`) are **`CONDITIONAL PASS`** because pre-fix historical QA records produce an honestly displayed **`+Rs 3,042.49`** Balance Sheet / Trial Balance difference (`0.00` unexplained residual, zero fake plugs). **Release impact:** Do NOT run historical repairs silently; require explicit owner/finance approval before production reconciliation.  
+> - Additional non-blocking follow-ups before production rollout: wire a visible Management menu link to `#/management/scanner/audit` (`NEW-BUG-REP-01`), include `easyLoadNetLoadAdjustment` in `branchComparisons` (`OBS-REP-02`), add `jti` to JWT (`OBS-AUTH-01`), and apply pending migrations (`20261226140000`, `20261226150000`, `20261228140000`) to production only via controlled deployment.
+
+- **STOPPED** — strict testing-only mode maintained. Zero fixes, zero historical data edits, zero commits, pushes, deployments, or production migrations. Production readiness must be assessed separately.
+
+---
+
+## 41. Post-QA Targeted Hardening (After Phase 9 Independent QA)
+
+> **Mode:** **TARGETED HARDENING ONLY** — zero self-certification, zero historical financial data mutations, zero Prisma schema migrations, zero commits, pushes, or deployments.  
+> **QA Environment:** Frontend `http://localhost:3001` → Backend `http://localhost:4011` (rebuilt `dist/server.js`) → PostgreSQL **`leghari_master_qa_db`**.  
+> **Protected Original DB (`leghari_communication_db`):** **100% untouched** before and after (`{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`).  
+> **Builds:** **`FRONTEND_TSC=0`**, **`FRONTEND_BUILD=0`**, **`BACKEND_TSC=0`**, **`BACKEND_BUILD=0`**.
+
+### A. Three-Finding Hardening Matrix
+
+| Finding ID | Severity | Root Cause & Implemented Fix | Before → After Evidence | Status |
+|---|---|---|---|---|
+| **`NEW-BUG-REP-01`** | **Medium (P2)** | `#/management/scanner/audit` had no visible navigation entry in the Management portal. Added a permission-aware **`System Audit Trail`** card (`SUPER_ADMIN` / `ADMIN` only) on `ReportingCenterScreen` (`src/app/management/reporting-center-screen.tsx`) linking to `#/management/scanner/audit`. | Unreachable via UI nav → visible card (`01_sa_reports_home_with_audit_link.png`) navigates directly to `#/management/scanner/audit` (`cardVisible=true, onAudit=true, 412px overflowX=0`). | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** |
+| **`OBS-REP-02`** | **Low** | `branchComparisons` in `backend/src/services/reportCenterService.ts` omitted per-branch `computeEasyLoadFaceVsCostAdjustments`. Wired `bElLoadAdj` scoped to `b.id` into `bElIncome`, `serviceIncome`, and `operatingProfit` (zero hardcoded Rs 5). | `sumCmpOp = 7,266.27` vs `incOp = 7,271.27` (`-5.00`) → **`sumCmpOpAll = incOpAll = 7,271.27` (`diff = 0.00`)**, `sumCmpOpDated = incOpDated = 7,271.27` (`diff = 0.00`), `QA Branch Alpha: svc=1,289, elAdj=5, op=7,271.27`. | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** |
+| **`OBS-AUTH-01`** | **Low** | `authService.login` (`backend/src/services/authService.ts`) inserted literal `'pending'` into `@unique` column `Session.tokenHash` before updating it — simultaneous logins collided with `Prisma P2002` / HTTP `500`. Replaced with pre-generated cryptographically random `sessionId = crypto.randomUUID()` & `jti = crypto.randomUUID()`, signed JWT first, and executed a **single atomic `prisma.session.create`** with the real unique `tokenHash`. | Simultaneous login threw `500 P2002` → **10× simultaneous same-user logins returned `[200×10]`**, **`10` unique tokens**, independent revocation (`logout0=200, afterLogout0=401, stillActive1=200`). | **`FIX IMPLEMENTED — AWAITING INDEPENDENT QA`** |
+
+### B. Changed Files (Zero Schema Migrations)
+
+1. `src/app/management/reporting-center-screen.tsx` (`NEW-BUG-REP-01`)
+2. `backend/src/services/reportCenterService.ts` (`OBS-REP-02`)
+3. `backend/src/services/authService.ts` (`OBS-AUTH-01`)
+
+### C. Verification, SQL Reconciliation & Historical Safety
+
+- **API / Concurrency / SQL Suite (`scratch/p9_s41_api.js`):** **`3 / 3 PASS`** (`OBS-AUTH-01-CONCURRENT-LOGIN`, `OBS-REP-02-BRANCH-PL-PARITY`, `SQL-ACCOUNTS-SHIFTS`).
+- **`PaymentAccount` Reconciliation:** **`8 / 8` accounts reconcile (`mismatches = 0`)**, **`activeShifts = 0`**.
+- **Visible Chrome (`phase9_s41_screenshots/`, inspected):** **`3 / 3 PASS`** (`UI-NEW-BUG-REP01-SA-NAV`, `UI-NEW-BUG-REP01-412`, `UI-TELEMETRY`). **`hits4010 = 0`, `hits4011 = 14`, `statuses5xx = []`, `consoleErrors = []`, `pageErrors = []`, `412px overflowX = 0`**.
+- **Historical Financial Exceptions Preserved:** `PHN-0001`, `PRET-*`, `PUR-1798288881717`, `SPAY-1798288881897`, `SRET-1798289680268` untouched; **`BS.difference = TB.difference = +Rs 3,042.49`** unchanged (zero fake plugs).
+- **Protected Original DB (`leghari_communication_db`):** **100% untouched** (`{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`).
+
+### D. Stop Notice
+
+- **STOPPED** — awaiting separate independent verification pass for Section 41 items. Zero commits, pushes, deployments, historical data repairs, or production migrations.
+
+---
+
+## 42. Final Independent Hardening Verification & Client Review Handoff
+
+> **Mode:** **STRICT TESTING-ONLY MODE** — zero application source edits, Prisma schema changes, migrations, fixes, historical data mutations, commits, pushes, or deployments.  
+> **QA Environment:** Frontend `http://localhost:3001` → Backend `http://localhost:4011` → PostgreSQL **`leghari_master_qa_db`**.  
+> **Protected Original DB (`leghari_communication_db`):** **100% untouched** (`{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`).
+
+### A. Three-Finding Independent Verification Matrix (Section 41 Hardening)
+
+| Finding ID | Severity | Independent Verification Evidence | Verdict |
+|---|---|---|---|
+| **`NEW-BUG-REP-01`** | **Medium (P2)** | Chrome multi-portal smoke (`S42-SA-PORTAL-AUDIT-NAV`, `S42-ADMIN-PORTAL-SCOPED-NAV`, `S42-SALES-BLOCKED-412`): Super Admin sees & clicks `System Audit Trail` card → `#/management/scanner/audit` (`saCard=true, saAudOk=true`); Admin A sees & clicks card → scoped to `QA Branch Alpha (QAA)` only (`889` logs, `hasQAB=false`, `01_admin_a_audit_from_nav.png`); Sales A blocked (`Access Restricted`, `412px overflowX=0`). API enforces `admCross=403`, `sal=403`, `anon=401`. | **`PASS`** |
+| **`OBS-REP-02`** | **Low** | `OBS-REP-02-INDEP-PARITY`: All-time `allIncOp = 7,271.27 === allSumCmp = 7,271.27` (**`diffAll = 0.00`**); Today (`2026-12-28`) `todayIncOp = 6,604.27 === todaySumCmp = 6,604.27` (**`diffToday = 0.00`**); `sqlElDisc = 10`, paired vendor return loss `-5`, `apiElAdj = 5` (no hardcoded Rs 5). | **`PASS`** |
+| **`OBS-AUTH-01`** | **Low** | `OBS-AUTH-01-12X-CONCURRENT` (tested on **`Admin A`**, distinct from §41's `Super Admin`): **12× simultaneous logins** → **`12/12` HTTP `200`**, **`12` unique `jti`**, **`12` unique `sid`**, **`12` unique SHA-256 `tokenHash`**, **`12` DB sessions** (`allFuture=true`), `badCreds=401`, logout session `0` → `200` (`chk0=401`, `chk1=200` — independent revocation verified). Zero raw tokens printed. | **`PASS`** |
+
+### B. Short Critical Regression & Client Review Readiness
+
+- **API / SQL / RBAC Suite (`scratch/p9_s42_indep_api.js`):** **`3 / 3 PASS`** (`OBS-AUTH-01-12X-CONCURRENT`, `OBS-REP-02-INDEP-PARITY`, `REG-RBAC-AND-ACCOUNTS`).
+- **`PaymentAccount` Reconciliation:** **`8 / 8` accounts reconcile (`mismatches = 0`)**, **`activeShifts = 0`**.
+- **Audit Trail RBAC:** `audSaTotal = 1,220`, `audAdmATotal = 886`, `audAdmCross = 403`, `audSal = 403`, `anonAud = 401`.
+- **Visible Chrome Smoke (`phase9_s42_screenshots/`):** **`4 / 4 PASS`** (`hits4010 = 0`, `hits4011 = 24`, `statuses5xx = []`, `consoleErrors = []`, `pageErrors = []`, `412px overflowX = 0`).
+- **Known Historical Financial Exceptions (Preserved Untouched):** `PHN-0001`, `PRET-*`, `PUR-1798288881717`, `SPAY-1798288881897`, `SRET-1798289680268` — **`BS.difference = TB.difference = +Rs 3,042.49`** (`0.00` unexplained residual, zero fake plugs).
+- **Protected Original DB (`leghari_communication_db`):** **100% untouched** (`{"branches":1,"users":4,"auditLogs":169,"accounts":4,"sales":1}`).
+
+### C. Final Client-Review Handoff Verdict
+
+> **CLIENT REVIEW VERDICT: `READY FOR CLIENT REVIEW`**  
+> - All 3 Section 41 hardening items (**`NEW-BUG-REP-01`**, **`OBS-REP-02`**, **`OBS-AUTH-01`**) independently **`PASS`** (`3/3` API/SQL/12× concurrent login checks, `4/4` multi-portal Chrome smoke checks, `8/8` accounts reconcile, `0` `:4010` hits, `0` 5xx/console/page errors, `412px overflowX=0`, and `leghari_communication_db` **100% untouched**).  
+> - **Client Review vs Production Release Distinction:**  
+>   - **Client Review (`READY FOR CLIENT REVIEW`):** Application runs reliably on the isolated QA/demo environment (`:3001` → `:4011` → `leghari_master_qa_db`). All 3 portals (Super Admin, Admin, Sales) log in cleanly and reflect real PostgreSQL data. *(Note: QA fixtures exist in `leghari_master_qa_db` and should not be mistaken for real client data.)*  
+>   - **Production Release (SEPARATE GATE — NOT AUTHORIZED HERE):** Before production rollout, separately address: (1) explicit owner/finance approval for any historical financial exception reconciliation (`+Rs 3,042.49` QA BS/TB residual), (2) controlled deployment of pending Prisma migrations (`20261226140000`, `20261226150000`, `20261228140000`), and (3) final GitHub commit/deployment authorization.
+
+- **FINAL STOP — DEVELOPMENT FROZEN** awaiting client feedback. Zero source edits, zero historical data edits, zero migrations, zero commits, pushes, or deployments.

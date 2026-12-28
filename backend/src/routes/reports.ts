@@ -15,3 +15,4 @@ reportRouter.get('/sales', validateQuery(reportQuerySchema), reportController.ge
 reportRouter.get('/inventory', validateQuery(reportQuerySchema), reportController.getInventoryReport);
 reportRouter.get('/receivables-payables', validateQuery(reportQuerySchema), reportController.getReceivablesAndPayables);
 reportRouter.get('/cash-flow', validateQuery(reportQuerySchema), reportController.getAccountAndCashFlowReport);
+reportRouter.get('/audit-logs', validateQuery(reportQuerySchema), reportController.getAuditLogs);

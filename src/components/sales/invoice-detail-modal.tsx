@@ -7,7 +7,6 @@ import React, { useEffect, useState } from 'react';
 import { salesApiService } from '../../services/sales/salesApiService';
 import { mapApiSalesInvoice } from '../../services/api/domainMappers';
 import { SalesInvoice, SalesPayment } from '../../types/sales';
-import { salesMockService } from '../../services/sales/salesMockService';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
 import { CurrencyText } from '../ui/currency-text';
@@ -143,10 +142,9 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({
     );
   }
 
-  const liveInvoice = salesMockService.getInvoiceById(invoice.id) || invoice;
-  const liveOutstanding = salesMockService.getInvoiceOutstanding(liveInvoice.id);
-  const invoiceBranchLabel =
-    branches.find((b) => b.id === liveInvoice.branchId)?.name || liveInvoice.branchName || liveInvoice.branchId;
+  const liveInvoice = invoice;
+  const liveOutstanding = invoice.status === 'REVERSED' ? 0 : Math.max(0, Number(invoice.outstanding ?? 0));
+  const invoiceBranchLabel = liveInvoice.branchName || branches.find((b) => b.id === liveInvoice.branchId)?.name || liveInvoice.branchId;
 
   // Sensitive cost & margin permissions
   const canViewCost =
@@ -160,6 +158,8 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({
 
   const isReversed = liveInvoice.status === 'REVERSED';
   const isFullyReturned = liveInvoice.returnStatus === 'FULLY_RETURNED';
+  const formatStatusLabel = (st: string) =>
+    st === 'REVERSED' ? 'VOIDED' : st.replace(/_/g, ' ');
 
   return (
     <WorkflowPageLayout
@@ -179,10 +179,13 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({
                 <AlertTriangle className="h-4 w-4" />
                 <span>INVOICE REVERSED</span>
               </div>
-              <p className="text-[11px]">Reason: {liveInvoice.reversalReason || 'Administrative error correction'}</p>
-              <p className="text-[10px] text-rose-600 font-mono">
-                Reversed by: {liveInvoice.reversedBy} on {new Date(liveInvoice.reversedAt || '').toLocaleString()}
-              </p>
+              <p className="text-[11px]">Reason: {liveInvoice.reversalReason || 'Approved void reversal'}</p>
+              {(liveInvoice.reversedBy || liveInvoice.reversedAt) && (
+                <p className="text-[10px] text-rose-600 font-mono">
+                  Reversed by: {liveInvoice.reversedBy || 'Authorized Manager'}
+                  {liveInvoice.reversedAt ? ` on ${new Date(liveInvoice.reversedAt).toLocaleString()}` : ''}
+                </p>
+              )}
             </div>
           )}
 
@@ -205,14 +208,14 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({
               <div className="flex flex-col items-end gap-1">
                 <Badge
                   variant={
-                    liveInvoice.status === 'PAID'
-                      ? 'success'
-                      : liveInvoice.status === 'REVERSED'
-                        ? 'error'
+                    liveInvoice.status === 'REVERSED' || liveInvoice.returnStatus === 'FULLY_RETURNED'
+                      ? 'error'
+                      : liveInvoice.status === 'PAID'
+                        ? 'success'
                         : 'warning'
                   }
                 >
-                  {liveInvoice.status}
+                  {isReversed ? 'VOIDED' : formatStatusLabel(liveInvoice.status)}
                 </Badge>
                 {liveInvoice.returnStatus !== 'NOT_RETURNED' && (
                   <Badge variant="outline" size="sm">
@@ -296,7 +299,7 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({
                 <span className="text-slate-500">Payment Status:</span>
                 <Badge
                   variant={
-                    isReversed
+                    isReversed || liveInvoice.returnStatus === 'FULLY_RETURNED'
                       ? 'error'
                       : liveInvoice.status === 'PAID'
                         ? 'success'
@@ -304,7 +307,7 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({
                   }
                   size="sm"
                 >
-                  {liveInvoice.status}
+                  {isReversed ? 'VOIDED' : formatStatusLabel(liveInvoice.status)}
                 </Badge>
               </div>
               <div className="py-1.5 flex justify-between">
@@ -365,7 +368,7 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({
               <div className="space-y-1.5">
                 {liveInvoice.payments.map((p) => (
                   <div
-                    key={p.paymentId || p.id}
+                    key={p.id}
                     className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2"
                   >
                     <div className="flex items-start gap-2 min-w-0">
@@ -377,7 +380,7 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({
                         <span className="text-[10px] text-slate-500 font-medium block">
                           {p.paymentMethod}
                           {p.sourceType === 'LATER_CUSTOMER_PAYMENT' ? ' • Later Collection' : ' • POS'}
-                          {p.reference ? ` • Ref: ${p.reference}` : ''}
+                          {p.reference || p.receiptNo ? ` • Ref: ${p.reference || p.receiptNo}` : ''}
                         </span>
                         <span className="text-[10px] text-slate-400 block">
                           {new Date(p.collectedAt || p.timestamp).toLocaleString()} • {p.actorUserName || liveInvoice.createdByName}
