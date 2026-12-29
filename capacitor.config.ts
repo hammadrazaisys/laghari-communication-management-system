@@ -5,9 +5,8 @@ const config: CapacitorConfig = {
   appName: 'Laghari Communication',
   webDir: 'dist',
   android: {
-    // Development QA build only: allow HTTPS WebView (https://localhost) to call LAN HTTP backend (192.168.18.253:4010).
-    // Revert to false once the backend is served over HTTPS.
-    allowMixedContent: true,
+    // Production HTTPS backend (https://api.laghari.isywarecloud.com/api/v1) — mixed content disabled.
+    allowMixedContent: false,
     backgroundColor: '#FCFBF9',
   },
 };
