@@ -16,7 +16,8 @@ export interface ShiftExpectedCashBreakdown {
 
 const SHIFTS_STORAGE_KEY = 'lc_store_shifts';
 
-export const SHIFT_VARIANCE_TOLERANCE = 100; // Rs 100
+export { SHIFT_VARIANCE_TOLERANCE } from '../../utils/shiftConstants';
+import { SHIFT_VARIANCE_TOLERANCE } from '../../utils/shiftConstants';
 
 export type ShiftStatus = 'ACTIVE' | 'PENDING_REVIEW' | 'APPROVED' | 'RETURNED' | 'CLOSED';
 

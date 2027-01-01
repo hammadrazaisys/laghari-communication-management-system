@@ -29,30 +29,18 @@ import { CurrencyText } from '../../components/ui/currency-text';
 import { StatusBadge } from '../../components/ui/status-badge';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
-import { shiftMockService, ShiftRecord } from '../../services/shift/shiftMockService';
-import {
-  LoadProvider,
-} from '../../services/easyLoad/loadProviderMockService';
-import {
-  loadAccountMockService,
-  LoadAccount,
-} from '../../services/easyLoad/loadAccountMockService';
-import {
+import type { ShiftRecord } from '../../services/shift/shiftMockService';
+import type { LoadProvider } from '../../services/easyLoad/loadProviderMockService';
+import type { LoadAccount } from '../../services/easyLoad/loadAccountMockService';
+import type {
   EasyLoadTransaction,
   EasyLoadSaleType,
   PostEasyLoadParams,
 } from '../../services/easyLoad/easyLoadMockService';
 import { calculateEasyLoadTransaction } from '../../services/easyLoad/easyLoadCalculation';
-import {
-  loadPackageMockService,
-  LoadPackage,
-} from '../../services/easyLoad/loadPackageMockService';
-import { customerMockService } from '../../services/customer/customerMockService';
+import type { LoadPackage } from '../../services/easyLoad/loadPackageMockService';
 import { Customer } from '../../types/sales';
-import {
-  paymentAccountMockService,
-  PaymentAccount,
-} from '../../services/account/paymentAccountMockService';
+import type { PaymentAccount } from '../../services/account/paymentAccountMockService';
 import { useToast } from '../../components/ui/toast';
 import {
   moneyServicesApiService,
@@ -213,7 +201,7 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
   const { session } = useAuth();
   const { currentBranch, currentBranchId } = useBranch();
 
-  const userId = session?.user.id || 'usr-sales-001';
+  const userId = session?.user.id || '';
   const userName = session?.user.fullName || 'Sales Operator';
   const userRole = session?.user.role || 'SALES';
   const branchId =
@@ -561,11 +549,6 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
     return providerPackages.find((p) => p.id === selectedPackageId);
   }, [providerPackages, selectedPackageId]);
 
-  const resolvedPkgQty = useMemo(() => {
-    if (saleType !== 'PACKAGE') return 1;
-    return Math.max(1, Math.floor(Number(packageQuantity) || 1));
-  }, [saleType, packageQuantity]);
-
   const selectedPkgAvailQty = useMemo(() => {
     if (!selectedPackage) return undefined;
     if (!(selectedPackage as any).hasStockHistory && !selectedPackage.tracksQuantity) return undefined;
@@ -579,6 +562,47 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
       Boolean((selectedPackage as any).hasStockHistory)
     );
   }, [saleType, selectedPackage]);
+
+  const packageQtyValidation = useMemo((): {
+    isValid: boolean;
+    qty: number;
+    error: string | null;
+  } => {
+    if (saleType !== 'PACKAGE') return { isValid: true, qty: 1, error: null };
+    if (!selectedPackage) return { isValid: false, qty: 0, error: null };
+    const trimmed = packageQuantity.trim();
+    if (!trimmed || !/^-?\d+(\.\d+)?$/.test(trimmed)) {
+      return { isValid: false, qty: 0, error: 'Enter a valid whole number quantity.' };
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      return { isValid: false, qty: 0, error: 'Enter a valid whole number quantity.' };
+    }
+    if (!Number.isInteger(parsed)) {
+      return { isValid: false, qty: 0, error: 'Quantity must be a whole number (no decimals).' };
+    }
+    if (parsed <= 0) {
+      return { isValid: false, qty: 0, error: 'Quantity must be at least 1.' };
+    }
+    if (isDiscreteSelectedPkg && selectedPkgAvailQty !== undefined && parsed > selectedPkgAvailQty) {
+      if (selectedPkgAvailQty <= 0) {
+        return { isValid: false, qty: parsed, error: 'Out of stock. 0 units available.' };
+      }
+      return {
+        isValid: false,
+        qty: parsed,
+        error: `Insufficient stock. Only ${selectedPkgAvailQty} unit${selectedPkgAvailQty === 1 ? '' : 's'} available.`,
+      };
+    }
+    return { isValid: true, qty: parsed, error: null };
+  }, [saleType, selectedPackage, packageQuantity, isDiscreteSelectedPkg, selectedPkgAvailQty]);
+
+  const packageQtyError = packageQtyValidation.error;
+
+  const resolvedPkgQty = useMemo(() => {
+    if (saleType !== 'PACKAGE') return 1;
+    return packageQtyValidation.qty;
+  }, [saleType, packageQtyValidation.qty]);
 
   const selectedCustomer = useMemo(() => {
     if (!selectedCustomerId || selectedCustomerId === 'WALK-IN') return undefined;
@@ -650,6 +674,11 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
       return;
     }
 
+    if (saleType === 'PACKAGE' && packageQtyError) {
+      setFormError(packageQtyError);
+      return;
+    }
+
     if (
       saleType === 'PACKAGE' &&
       isDiscreteSelectedPkg &&
@@ -657,7 +686,9 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
       selectedPkgAvailQty < resolvedPkgQty
     ) {
       setFormError(
-        `Insufficient stock for package "${selectedPackage?.packageName || (selectedPackage as any)?.name || 'Selected Package'}". Available: ${selectedPkgAvailQty}, Needed: ${resolvedPkgQty}.`
+        selectedPkgAvailQty <= 0
+          ? 'Out of stock. 0 units available.'
+          : `Insufficient stock. Only ${selectedPkgAvailQty} unit${selectedPkgAvailQty === 1 ? '' : 's'} available.`
       );
       return;
     }
@@ -1329,37 +1360,61 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
                 </select>
 
                 {selectedPackage && (
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="space-y-1">
-                      <label className="text-[11px] font-semibold text-slate-700">Package Qty</label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={selectedPkgAvailQty !== undefined ? Math.max(1, selectedPkgAvailQty) : undefined}
-                        value={packageQuantity}
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          setPackageQuantity(raw);
-                          const q = Math.max(1, Math.floor(Number(raw) || 1));
-                          setFaceValue(String(selectedPackage.faceValue * q));
-                          setCustomerCharged(String(selectedPackage.defaultSellingPrice * q));
-                        }}
-                        disabled={!isShiftActive}
-                        className="w-full h-9 px-2.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 bg-white focus:outline-hidden focus:border-orange-500"
-                      />
-                    </div>
-                    <div className="flex items-end">
-                      <div className="w-full h-9 px-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-[11px] text-slate-600">
-                        <span>Stock Mode</span>
-                        <strong className="text-slate-800">
-                          {isDiscreteSelectedPkg
-                            ? 'Unit Stock'
-                            : selectedPackage.tracksQuantity
-                            ? 'Tracked + Load'
-                            : 'Provider Load'}
-                        </strong>
+                  <div className="space-y-1.5">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-semibold text-slate-700">Package Qty</label>
+                        <input
+                          type="number"
+                          min={1}
+                          step={1}
+                          max={isDiscreteSelectedPkg && selectedPkgAvailQty !== undefined ? Math.max(1, selectedPkgAvailQty) : undefined}
+                          value={packageQuantity}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setPackageQuantity(raw);
+                            setFormError(null);
+                            const n = Number(raw);
+                            if (raw.trim() !== '' && Number.isInteger(n) && n > 0) {
+                              setFaceValue(String(selectedPackage.faceValue * n));
+                              setCustomerCharged(String(selectedPackage.defaultSellingPrice * n));
+                            } else {
+                              setFaceValue('');
+                              setCustomerCharged('');
+                            }
+                          }}
+                          aria-invalid={Boolean(packageQtyError)}
+                          disabled={!isShiftActive}
+                          className={cn(
+                            'w-full h-9 px-2.5 rounded-xl border text-xs font-semibold text-slate-900 bg-white focus:outline-hidden',
+                            packageQtyError
+                              ? 'border-red-500 ring-1 ring-red-500/30 focus:border-red-600'
+                              : 'border-slate-300 focus:border-orange-500'
+                          )}
+                        />
+                      </div>
+                      <div className="flex items-end">
+                        <div className="w-full h-9 px-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-[11px] text-slate-600">
+                          <span>Stock Mode</span>
+                          <strong className="text-slate-800">
+                            {isDiscreteSelectedPkg
+                              ? 'Unit Stock'
+                              : selectedPackage.tracksQuantity
+                              ? 'Tracked + Load'
+                              : 'Provider Load'}
+                          </strong>
+                        </div>
                       </div>
                     </div>
+                    {packageQtyError && (
+                      <div
+                        role="alert"
+                        className="p-2 rounded-lg bg-red-50 border border-red-200 text-red-700 text-[11px] font-semibold flex items-center gap-1.5"
+                      >
+                        <AlertCircle className="h-3.5 w-3.5 text-red-600 shrink-0" />
+                        <span>{packageQtyError}</span>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -1570,7 +1625,11 @@ export const SalesEasyLoadScreen: React.FC<SalesEasyLoadScreenProps> = ({
             {/* Review & Confirm Button */}
             <button
               type="submit"
-              disabled={!isShiftActive || isSubmitting}
+              disabled={
+                !isShiftActive ||
+                isSubmitting ||
+                (saleType === 'PACKAGE' && (!selectedPackage || Boolean(packageQtyError)))
+              }
               className="w-full h-12 rounded-xl bg-orange-500 hover:bg-orange-600 active:scale-98 text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-xs transition-all cursor-pointer disabled:bg-slate-300 disabled:cursor-not-allowed"
             >
               <Eye className="h-4 w-4" />

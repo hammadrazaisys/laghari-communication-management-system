@@ -82,7 +82,8 @@ export const SalesHistoryScreen: React.FC = () => {
         if (salesRes?.sales) {
           setInvoices(salesRes.sales.map((s) => mapApiSalesInvoice(s)));
         }
-        const mappedCustomers: Customer[] = (custRes?.customers || []).map((c: any) => ({
+        const rawCustomers = custRes?.customers || [];
+        const mappedCustomers: Customer[] = rawCustomers.map((c: any) => ({
           id: c.id,
           customerCode: c.customerCode || c.id,
           name: c.name,
@@ -95,17 +96,15 @@ export const SalesHistoryScreen: React.FC = () => {
           createdBy: c.createdById || 'System',
         }));
         setCustomers(mappedCustomers);
-        if (mappedCustomers.length > 0) {
-          const entries = await Promise.all(
-            mappedCustomers.map((c) =>
-              salesApiService
-                .getCustomerLedger(c.id, branchId)
-                .then((lr) => [c.id, Number(lr?.closingBalance ?? 0)] as const)
-                .catch(() => [c.id, 0] as const)
-            )
-          );
-          setCustomerBalances(Object.fromEntries(entries));
-        }
+        // Use canonical ledger-aggregated outstandingBalance from GET /sales/customers (zero N+1 ledger fan-out)
+        setCustomerBalances(
+          Object.fromEntries(
+            rawCustomers.map((c: any) => [
+              c.id,
+              Number(c.outstandingBalance ?? c.currentBalance ?? 0),
+            ])
+          )
+        );
         if (msRes?.transactions) {
           setMoneyTransactions(
             msRes.transactions.map((t: any) => ({

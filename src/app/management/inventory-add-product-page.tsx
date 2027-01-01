@@ -14,7 +14,6 @@ import {
   Trash2,
 } from 'lucide-react';
 import { Product, ProductType } from '../../types/inventory';
-import { productMockService } from '../../services/inventory/productMockService';
 import {
   OpeningDeviceInput,
   inventoryOnboardingService,

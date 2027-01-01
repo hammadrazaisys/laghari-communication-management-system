@@ -196,6 +196,12 @@ export const ThermalInvoiceReceipt: React.FC<ThermalInvoiceReceiptProps> = ({
             <span>- Rs {invoice.discountTotal.toLocaleString()}</span>
           </div>
         )}
+        {invoice.taxTotal > 0 && (
+          <div className="flex justify-between text-slate-600">
+            <span>Tax</span>
+            <span>+ Rs {invoice.taxTotal.toLocaleString()}</span>
+          </div>
+        )}
         <div className="flex justify-between text-[12px] font-semibold text-slate-900 pt-1 border-t border-slate-200">
           <span>Grand Total</span>
           <span>Rs {invoice.grandTotal.toLocaleString()}</span>
@@ -213,8 +219,8 @@ export const ThermalInvoiceReceipt: React.FC<ThermalInvoiceReceiptProps> = ({
             <span>Rs 0</span>
           </div>
         ) : (
-          invoice.payments.map((p) => (
-            <div key={p.paymentId || p.id} className="flex justify-between text-slate-700">
+          invoice.payments.map((p, idx) => (
+            <div key={p.id || `${p.paymentId}-${idx}`} className="flex justify-between text-slate-700">
               <span>
                 {p.paymentMethod} ({p.paymentAccountName})
               </span>

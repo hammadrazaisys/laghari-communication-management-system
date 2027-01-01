@@ -192,7 +192,7 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({ onBack }) => {
               <Mail className="h-3.5 w-3.5 text-slate-400" />
               Email Address
             </span>
-            <span className="font-mono text-slate-800 text-[11px] truncate max-w-[170px]">{email}</span>
+            <span className="font-mono text-slate-800 text-[11px] truncate max-w-[170px]">{email && email.includes('@') ? email : 'Not available'}</span>
           </div>
 
           <div className="flex items-center justify-between py-1 border-b border-dashed border-slate-100">
@@ -200,7 +200,7 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({ onBack }) => {
               <Calendar className="h-3.5 w-3.5 text-slate-400" />
               Member Since
             </span>
-            <span className="font-medium text-slate-800">January 15, 2026</span>
+            <span className="font-medium text-slate-500">Not available</span>
           </div>
 
           <div className="flex items-center justify-between py-1">
@@ -208,7 +208,7 @@ export const MyProfileScreen: React.FC<MyProfileScreenProps> = ({ onBack }) => {
               <Clock className="h-3.5 w-3.5 text-slate-400" />
               Last Sign-In
             </span>
-            <span className="font-mono text-[11px] text-slate-600">Today, 09:00 AM</span>
+            <span className="font-mono text-[11px] text-slate-500">Not available</span>
           </div>
         </div>
       </div>

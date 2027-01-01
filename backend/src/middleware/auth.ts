@@ -99,6 +99,48 @@ export function requirePermission(permission: string) {
 }
 
 /**
+ * Enforces management role plus fine-grained permissions.
+ * - SUPER_ADMIN: always allowed.
+ * - ADMIN with empty permissions array: role defaults apply (allowed).
+ * - ADMIN with non-empty permissions array: must hold '*' or at least one required permission.
+ * - SALES (and any other role): always denied on management routes.
+ */
+export function requireAnyPermission(...permissions: string[]) {
+  return (req: Request, _res: Response, next: NextFunction): void => {
+    if (!req.auth) {
+      next(new AppError(401, 'Authentication required.', 'UNAUTHORIZED'));
+      return;
+    }
+    if (req.auth.role === 'SUPER_ADMIN') {
+      next();
+      return;
+    }
+    if (req.auth.role !== 'ADMIN') {
+      next(new AppError(403, 'Insufficient role permissions.', 'FORBIDDEN'));
+      return;
+    }
+    if (req.auth.permissions.length === 0) {
+      next();
+      return;
+    }
+    if (
+      req.auth.permissions.includes('*') ||
+      permissions.some((permission) => req.auth!.permissions.includes(permission))
+    ) {
+      next();
+      return;
+    }
+    next(
+      new AppError(
+        403,
+        `Missing required permission: ${permissions.join(' or ')}`,
+        'FORBIDDEN'
+      )
+    );
+  };
+}
+
+/**
  * Enforces branch isolation and blocks SUPER_ADMIN from operational writes when branchId === 'ALL'.
  */
 export function resolveOperationalBranch(

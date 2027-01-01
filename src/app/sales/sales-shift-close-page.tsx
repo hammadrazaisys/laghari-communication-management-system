@@ -5,7 +5,7 @@ import { shiftApiService } from '../../services/shift/shiftApiService';
 import { salesApiService } from '../../services/sales/salesApiService';
 import { accountApiService } from '../../services/account/accountApiService';
 import { useBranch } from '../../store/branchContext';
-import { SHIFT_VARIANCE_TOLERANCE } from '../../services/shift/shiftMockService';
+import { SHIFT_VARIANCE_TOLERANCE } from '../../utils/shiftConstants';
 import { WorkflowPageLayout } from '../../components/layout/workflow-page-layout';
 import { Button } from '../../components/ui/button';
 import { cn } from '../../utils/cn';

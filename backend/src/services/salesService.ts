@@ -651,7 +651,7 @@ export const salesService = {
 
     const invoiceNo = `INV-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     const paymentStatus =
-      paidAmount === 0 ? 'UNPAID' : outstandingAmount === 0 ? 'PAID' : 'PARTIALLY_PAID';
+      outstandingAmount === 0 ? 'PAID' : paidAmount === 0 ? 'UNPAID' : 'PARTIALLY_PAID';
 
     try {
       const created = await prisma.$transaction(async (tx) => {
@@ -719,19 +719,30 @@ export const salesService = {
               where: { id: { in: l.deviceIds }, branchId, productId: product.id, stockStatus: 'AVAILABLE' },
             });
             if (devs.length !== l.quantity) {
-              throw new AppError(400, 'One or more selected devices are unavailable or already sold.', 'DEVICE_UNAVAILABLE');
+              throw new AppError(
+                400,
+                'One or more selected devices are unavailable for sale (must be AVAILABLE in this branch and product).',
+                'DEVICE_UNAVAILABLE'
+              );
             }
             const updDevs = await tx.inventoryDevice.updateMany({
-              where: { id: { in: l.deviceIds }, branchId, stockStatus: 'AVAILABLE' },
+              where: { id: { in: l.deviceIds }, branchId, productId: product.id, stockStatus: 'AVAILABLE' },
               data: { stockStatus: 'SOLD' },
             });
             if (updDevs.count !== l.quantity) {
-              throw new AppError(409, 'One or more selected devices were just sold concurrently.', 'DEVICE_UNAVAILABLE');
+              throw new AppError(409, 'One or more selected devices were just sold or became unavailable concurrently.', 'DEVICE_UNAVAILABLE');
             }
             lineCogs = roundMoney(devs.reduce((s, d) => s + d.acquisitionCost, 0));
             deviceIds.push(...devs.map((d) => d.id));
             await stockMovementService.consumeFifoLayersTx(tx, branchId, product.id, l.quantity);
           } else {
+            if (l.deviceIds && l.deviceIds.length > 0) {
+              throw new AppError(
+                400,
+                `Non-serialized product "${product.name}" must not include deviceIds.`,
+                'INVALID_IMEI_FOR_NON_SERIALIZED'
+              );
+            }
             lineCogs = await stockMovementService.consumeFifoLayersTx(tx, branchId, product.id, l.quantity);
           }
 
@@ -1184,6 +1195,7 @@ export const salesService = {
           sale.returns.flatMap((r) => r.lines.flatMap((rl) => rl.deviceIds || []))
         );
 
+        const seenReturnDeviceIds = new Set<string>();
         for (const reqLine of data.lines) {
           const origLine = sale.lines.find((l) => l.productId === reqLine.productId);
           if (!origLine) {
@@ -1217,6 +1229,10 @@ export const salesService = {
               if (priorReturnedDeviceIds.has(dId)) {
                 throw new AppError(409, `Device ${dId} was already returned previously.`, 'DEVICE_ALREADY_RETURNED');
               }
+              if (seenReturnDeviceIds.has(dId)) {
+                throw new AppError(400, `Duplicate device ID "${dId}" specified across sale return lines.`, 'DUPLICATE_IMEI');
+              }
+              seenReturnDeviceIds.add(dId);
             }
             const devs = await tx.inventoryDevice.findMany({
               where: { id: { in: reqDevs }, branchId, productId: reqLine.productId, stockStatus: 'SOLD' },
@@ -1224,11 +1240,20 @@ export const salesService = {
             if (devs.length !== reqDevs.length) {
               throw new AppError(400, 'One or more selected devices are not currently marked SOLD in this branch.', 'DEVICE_NOT_SOLD');
             }
-            await tx.inventoryDevice.updateMany({
-              where: { id: { in: reqDevs } },
+            const updRetDevs = await tx.inventoryDevice.updateMany({
+              where: { id: { in: reqDevs }, branchId, productId: reqLine.productId, stockStatus: 'SOLD' },
               data: { stockStatus: reqLine.condition === 'DAMAGED' ? 'DAMAGED' : 'AVAILABLE' },
             });
+            if (updRetDevs.count !== reqDevs.length) {
+              throw new AppError(409, 'One or more selected devices are no longer SOLD in this branch.', 'DEVICE_NOT_SOLD');
+            }
             returnedDeviceIds.push(...reqDevs);
+          } else if (reqLine.deviceIds && reqLine.deviceIds.length > 0) {
+            throw new AppError(
+              400,
+              `Non-serialized product must not include deviceIds on sale return.`,
+              'INVALID_IMEI_FOR_NON_SERIALIZED'
+            );
           }
 
           const newCumQty = alreadyReturned + reqLine.quantity;
@@ -1309,7 +1334,10 @@ export const salesService = {
               unitCost,
               totalCost: lineCogs,
               sourceReference: returnNo,
-              reason: data.reason.trim(),
+              reason: (reqLine.condition === 'DAMAGED'
+                ? `[DAMAGED - NOT RESTOCKED] ${data.reason.trim()}`
+                : data.reason.trim()
+              ).slice(0, 255),
               actorUserId: auth.userId,
             },
           });
@@ -1691,7 +1719,7 @@ export const salesService = {
         const unitCost = line.quantity > 0 ? roundMoney(line.cogsTotal / line.quantity) : 0;
         if (line.deviceIds && line.deviceIds.length > 0) {
           await tx.inventoryDevice.updateMany({
-            where: { id: { in: line.deviceIds } },
+            where: { id: { in: line.deviceIds }, branchId: sale.branchId, productId: line.productId, stockStatus: 'SOLD' },
             data: { stockStatus: 'AVAILABLE' },
           });
         }

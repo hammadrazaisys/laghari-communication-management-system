@@ -241,6 +241,12 @@ export const stockMovementService = {
         );
       }
       await this.createDevicesTx(tx, product, data.branchId, data.reference, data.unitCost, data.devices);
+    } else if (data.devices && data.devices.length > 0) {
+      throw new AppError(
+        400,
+        'Non-serialized products must not include device IMEI records.',
+        'INVALID_IMEI_FOR_NON_SERIALIZED'
+      );
     }
 
     const totalCost =
@@ -379,6 +385,7 @@ export const stockMovementService = {
     let totalCost = 0;
     let unitCost = data.unitCost ?? product.defaultPurchaseCost;
     let affectedImeis: string[] = [];
+    let affectedDeviceIds: string[] = [];
 
     if (data.adjustmentType === 'ADJUSTMENT_OUT') {
       if (currentQty < data.quantity) {
@@ -416,20 +423,46 @@ export const stockMovementService = {
             'DEVICE_UNAVAILABLE'
           );
         }
-        await tx.inventoryDevice.updateMany({
-          where: { id: { in: uniqueIds } },
+        const updDevs = await tx.inventoryDevice.updateMany({
+          where: {
+            id: { in: uniqueIds },
+            branchId,
+            productId: product.id,
+            stockStatus: 'AVAILABLE',
+          },
           data: { stockStatus: 'DAMAGED' },
         });
+        if (updDevs.count !== data.quantity) {
+          throw new AppError(
+            409,
+            'One or more selected serialized devices are no longer AVAILABLE at this branch.',
+            'DEVICE_UNAVAILABLE'
+          );
+        }
         affectedImeis = devs.map((d: any) => d.imei1);
+        affectedDeviceIds = devs.map((d: any) => d.id);
+      } else if (data.deviceIds && data.deviceIds.length > 0) {
+        throw new AppError(
+          400,
+          'Non-serialized products must not include deviceIds in stock adjustment.',
+          'INVALID_IMEI_FOR_NON_SERIALIZED'
+        );
       }
 
       totalCost = await this.consumeFifoLayersTx(tx, branchId, product.id, data.quantity);
       unitCost = r2(totalCost / data.quantity);
 
-      await tx.branchStock.update({
-        where: { branchId_productId: { branchId, productId: product.id } },
+      const stockUpd = await tx.branchStock.updateMany({
+        where: { branchId, productId: product.id, quantity: { gte: data.quantity } },
         data: { quantity: { decrement: data.quantity } },
       });
+      if (stockUpd.count === 0) {
+        throw new AppError(
+          409,
+          'Insufficient stock for adjustment due to concurrent stock movement.',
+          'INSUFFICIENT_STOCK'
+        );
+      }
     } else {
       if (product.imeiTracked) {
         if (!data.devices || data.devices.length !== data.quantity) {
@@ -448,9 +481,17 @@ export const stockMovementService = {
           data.devices
         );
         affectedImeis = createdDevs.map((d: any) => d.imei1);
+        affectedDeviceIds = createdDevs.map((d: any) => d.id);
         totalCost = r2(createdDevs.reduce((s: number, d: any) => s + Number(d.acquisitionCost || 0), 0));
         unitCost = r2(totalCost / data.quantity);
       } else {
+        if (data.devices && data.devices.length > 0) {
+          throw new AppError(
+            400,
+            'Non-serialized products must not include devices in stock adjustment.',
+            'INVALID_IMEI_FOR_NON_SERIALIZED'
+          );
+        }
         totalCost = r2(data.quantity * unitCost);
       }
 
@@ -473,6 +514,10 @@ export const stockMovementService = {
     }
 
     const imeiSuffix = affectedImeis.length > 0 ? ` [IMEI: ${affectedImeis.join(', ')}]` : '';
+    const baseReason =
+      imeiSuffix.length > 0 && imeiSuffix.length < 255
+        ? data.reason.slice(0, Math.max(0, 255 - imeiSuffix.length))
+        : data.reason;
     const movement = await tx.stockMovement.create({
       data: {
         branchId,
@@ -482,7 +527,7 @@ export const stockMovementService = {
         unitCost,
         totalCost,
         sourceReference: data.reference,
-        reason: `${data.reason}${imeiSuffix}`.slice(0, 255),
+        reason: `${baseReason}${imeiSuffix}`.slice(0, 255),
         idempotencyKey: data.idempotencyKey || undefined,
         reversalOfId: data.reversalOfId || undefined,
         actorUserId: auth.userId,
@@ -501,6 +546,7 @@ export const stockMovementService = {
           quantity: data.quantity,
           reason: data.reason,
           affectedImeis,
+          affectedDeviceIds,
           reversalOfId: data.reversalOfId || undefined,
         },
       },
@@ -598,17 +644,33 @@ export const stockMovementService = {
         const revRef = `REV-${orig.sourceReference}`.slice(0, 80);
 
         if (isOutReversal) {
-          // Restore serialized devices referenced in reason [IMEI: ...] if tracked
+          // Restore exact serialized devices referenced in reason [IMEI: ...] if tracked
           if (product.imeiTracked) {
             const match = String(orig.reason || '').match(/\[IMEI:\s*([^\]]+)\]/);
-            const imeis = match
-              ? match[1].split(',').map((s) => s.trim()).filter(Boolean)
-              : [];
-            if (imeis.length > 0) {
-              await tx.inventoryDevice.updateMany({
-                where: { branchId, productId: product.id, imei1: { in: imeis }, stockStatus: 'DAMAGED' },
-                data: { stockStatus: 'AVAILABLE' },
-              });
+            const imeis = Array.from(
+              new Set(
+                match
+                  ? match[1].split(',').map((s) => s.trim()).filter(Boolean)
+                  : []
+              )
+            );
+            if (imeis.length !== orig.quantity) {
+              throw new AppError(
+                409,
+                'Cannot reverse serialized adjustment OUT: exact IMEI references are missing or incomplete.',
+                'DEVICE_UNAVAILABLE'
+              );
+            }
+            const updRestored = await tx.inventoryDevice.updateMany({
+              where: { branchId, productId: product.id, imei1: { in: imeis }, stockStatus: 'DAMAGED' },
+              data: { stockStatus: 'AVAILABLE' },
+            });
+            if (updRestored.count !== orig.quantity) {
+              throw new AppError(
+                409,
+                'Cannot reverse serialized adjustment OUT: one or more devices are no longer marked DAMAGED in this branch.',
+                'DEVICE_UNAVAILABLE'
+              );
             }
           }
 
@@ -658,17 +720,36 @@ export const stockMovementService = {
               );
             }
             const targetIds = devs.slice(0, orig.quantity).map((d: any) => d.id);
-            await tx.inventoryDevice.updateMany({
-              where: { id: { in: targetIds } },
+            const updRemoved = await tx.inventoryDevice.updateMany({
+              where: {
+                id: { in: targetIds },
+                branchId,
+                productId: product.id,
+                stockStatus: 'AVAILABLE',
+              },
               data: { stockStatus: 'REMOVED' },
             });
+            if (updRemoved.count !== orig.quantity) {
+              throw new AppError(
+                409,
+                'Cannot reverse serialized movement: one or more devices changed status concurrently.',
+                'DEVICE_UNAVAILABLE'
+              );
+            }
           }
 
           await this.consumeFifoLayersTx(tx, branchId, product.id, orig.quantity);
-          await tx.branchStock.update({
-            where: { branchId_productId: { branchId, productId: product.id } },
+          const stockUpd = await tx.branchStock.updateMany({
+            where: { branchId, productId: product.id, quantity: { gte: orig.quantity } },
             data: { quantity: { decrement: orig.quantity } },
           });
+          if (stockUpd.count === 0) {
+            throw new AppError(
+              409,
+              'Cannot reverse movement: insufficient stock remaining due to concurrent movement.',
+              'INSUFFICIENT_STOCK'
+            );
+          }
         }
 
         const reversal = await tx.stockMovement.create({
@@ -749,13 +830,18 @@ export const stockMovementService = {
           throw new AppError(400, 'Insufficient stock in source branch.', 'INSUFFICIENT_STOCK');
         }
 
+        let transferDeviceIds: string[] = [];
         if (product.imeiTracked) {
           if (!data.deviceIds || data.deviceIds.length !== data.quantity) {
             throw new AppError(400, 'Serialized transfer requires exact deviceIds.', 'IMEI_COUNT_MISMATCH');
           }
+          const uniqueDeviceIds = Array.from(new Set(data.deviceIds));
+          if (uniqueDeviceIds.length !== data.quantity) {
+            throw new AppError(400, 'Duplicate device IDs submitted in transfer.', 'DUPLICATE_DEVICE_ID');
+          }
           const devices = await tx.inventoryDevice.findMany({
             where: {
-              id: { in: data.deviceIds },
+              id: { in: uniqueDeviceIds },
               branchId: fromBranchId,
               productId: product.id,
               stockStatus: 'AVAILABLE',
@@ -764,19 +850,45 @@ export const stockMovementService = {
           if (devices.length !== data.quantity) {
             throw new AppError(400, 'One or more selected devices are unavailable.', 'DEVICE_UNAVAILABLE');
           }
-          await tx.inventoryDevice.updateMany({
-            where: { id: { in: data.deviceIds } },
+          const updDevs = await tx.inventoryDevice.updateMany({
+            where: {
+              id: { in: uniqueDeviceIds },
+              branchId: fromBranchId,
+              productId: product.id,
+              stockStatus: 'AVAILABLE',
+            },
             data: { stockStatus: 'IN_TRANSIT' },
           });
+          if (updDevs.count !== data.quantity) {
+            throw new AppError(
+              409,
+              'One or more selected devices are no longer AVAILABLE in source branch.',
+              'DEVICE_UNAVAILABLE'
+            );
+          }
+          transferDeviceIds = uniqueDeviceIds;
+        } else if (data.deviceIds && data.deviceIds.length > 0) {
+          throw new AppError(
+            400,
+            'Non-serialized product transfer must not include deviceIds.',
+            'INVALID_IMEI_FOR_NON_SERIALIZED'
+          );
         }
 
         const totalCost = await this.consumeFifoLayersTx(tx, fromBranchId, product.id, data.quantity);
         const unitCost = r2(totalCost / data.quantity);
 
-        await tx.branchStock.update({
-          where: { branchId_productId: { branchId: fromBranchId, productId: product.id } },
+        const stockUpd = await tx.branchStock.updateMany({
+          where: { branchId: fromBranchId, productId: product.id, quantity: { gte: data.quantity } },
           data: { quantity: { decrement: data.quantity } },
         });
+        if (stockUpd.count === 0) {
+          throw new AppError(
+            409,
+            'Insufficient stock in source branch due to concurrent movement.',
+            'INSUFFICIENT_STOCK'
+          );
+        }
 
         await tx.stockMovement.create({
           data: {
@@ -799,7 +911,7 @@ export const stockMovementService = {
             productId: product.id,
             quantity: data.quantity,
             unitCost,
-            deviceIds: data.deviceIds || [],
+            deviceIds: transferDeviceIds,
             status: 'DISPATCHED',
             dispatchedById: auth.userId,
           },
@@ -840,11 +952,38 @@ export const stockMovementService = {
           throw new AppError(409, 'Transfer already received or cancelled.', 'INVALID_TRANSFER_STATE');
         }
 
-        if (transfer.deviceIds.length > 0) {
-          await tx.inventoryDevice.updateMany({
-            where: { id: { in: transfer.deviceIds } },
+        const product = await tx.product.findUnique({ where: { id: transfer.productId } });
+        if (product?.imeiTracked) {
+          const uniqueDeviceIds = Array.from(new Set(transfer.deviceIds || []));
+          if (uniqueDeviceIds.length !== transfer.quantity || (transfer.deviceIds || []).length !== transfer.quantity) {
+            throw new AppError(
+              409,
+              'Serialized transfer is missing exact unique deviceIds.',
+              'IMEI_COUNT_MISMATCH'
+            );
+          }
+          const updDevs = await tx.inventoryDevice.updateMany({
+            where: {
+              id: { in: uniqueDeviceIds },
+              branchId: transfer.fromBranchId,
+              productId: transfer.productId,
+              stockStatus: 'IN_TRANSIT',
+            },
             data: { branchId: transfer.toBranchId, stockStatus: 'AVAILABLE' },
           });
+          if (updDevs.count !== transfer.quantity) {
+            throw new AppError(
+              409,
+              'One or more transferred devices are not IN_TRANSIT from source branch.',
+              'DEVICE_UNAVAILABLE'
+            );
+          }
+        } else if (transfer.deviceIds.length > 0) {
+          throw new AppError(
+            409,
+            'Non-serialized transfer unexpectedly contains deviceIds.',
+            'INVALID_IMEI_FOR_NON_SERIALIZED'
+          );
         }
 
         await tx.fifoCostLayer.create({

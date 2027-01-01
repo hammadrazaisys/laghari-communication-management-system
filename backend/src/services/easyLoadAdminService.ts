@@ -160,6 +160,10 @@ export const easyLoadAdminService = {
   async listVendors(auth: AuthContext, branchId?: string) {
     const where: any = {};
     if (auth.role !== 'SUPER_ADMIN') {
+      if (!auth.assignedBranchId) return [];
+      if (branchId && branchId !== 'ALL' && branchId !== auth.assignedBranchId) {
+        throw new AppError(403, 'Cross-branch vendor access denied.', 'CROSS_BRANCH_FORBIDDEN');
+      }
       where.OR = [{ branchId: auth.assignedBranchId }, { branchId: null }];
     } else if (branchId && branchId !== 'ALL') {
       where.OR = [{ branchId }, { branchId: null }];
@@ -168,11 +172,12 @@ export const easyLoadAdminService = {
       where,
       orderBy: { name: 'asc' },
     });
+    if (vendors.length === 0) return [];
     const entries = await prisma.easyLoadVendorLedgerEntry.findMany({
       where: {
         vendorId: { in: vendors.map((v) => v.id) },
         ...(auth.role !== 'SUPER_ADMIN'
-          ? { branchId: auth.assignedBranchId ?? undefined }
+          ? { branchId: auth.assignedBranchId! }
           : branchId && branchId !== 'ALL'
           ? { branchId }
           : {}),

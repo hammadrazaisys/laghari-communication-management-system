@@ -10,10 +10,13 @@ function roundMoney(v: number): number {
 
 function resolveBranchScope(auth: AuthContext, requestedBranchId?: string): string | undefined {
   if (auth.role !== 'SUPER_ADMIN') {
+    if (!auth.assignedBranchId) {
+      throw new AppError(403, 'Assigned branch is required for report access.', 'FORBIDDEN');
+    }
     if (requestedBranchId && requestedBranchId !== auth.assignedBranchId) {
       throw new AppError(403, 'Cross-branch report access denied.', 'FORBIDDEN');
     }
-    return auth.assignedBranchId ?? undefined;
+    return auth.assignedBranchId;
   }
   if (requestedBranchId && requestedBranchId !== 'ALL') {
     return requestedBranchId;

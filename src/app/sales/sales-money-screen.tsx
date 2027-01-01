@@ -48,8 +48,8 @@ export const SalesMoneyScreen: React.FC<SalesMoneyScreenProps> = ({
   const { session } = useAuth();
   const { currentBranch } = useBranch();
 
-  const userId = session?.user.id || 'usr-sales-001';
-  const branchId = session?.assignedBranch || 'BR-001';
+  const userId = session?.user.id || '';
+  const branchId = session?.assignedBranch || '';
 
   const [activeShift, setActiveShift] = useState<ShiftRecord | undefined>(undefined);
 
@@ -86,6 +86,7 @@ export const SalesMoneyScreen: React.FC<SalesMoneyScreenProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
 
   useEffect(() => {
+    if (!session?.token || !userId || !branchId) return;
     Promise.all([
       accountApiService.listAccounts(branchId),
       salesApiService.getActiveShift(branchId),
@@ -410,7 +411,7 @@ export const SalesMoneyScreen: React.FC<SalesMoneyScreenProps> = ({
       <div className="space-y-2 pt-2">
         <div className="flex items-center justify-between px-0.5">
           <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-            Today's Money Transactions
+            Recent Money Transactions
           </h3>
           <span className="text-[10px] font-mono font-semibold text-slate-400">
             {filteredTransactions.length} Recorded

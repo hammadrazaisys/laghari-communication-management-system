@@ -10,19 +10,38 @@ import {
   InventoryValuationSummary,
   ProductType,
 } from '../../types/inventory';
-import { productMockService } from '../../services/inventory/productMockService';
-import { productCategoryMockService } from '../../services/inventory/productCategoryMockService';
-import { brandMockService } from '../../services/inventory/brandMockService';
-import { unitMockService } from '../../services/inventory/unitMockService';
-import { inventoryStockService } from '../../services/inventory/inventoryStockService';
-import { inventoryValuationService } from '../../services/inventory/inventoryValuationService';
-import { inventoryAlertService } from '../../services/inventory/inventoryAlertService';
-import { inventoryDeviceMockService } from '../../services/inventory/inventoryDeviceMockService';
-import { stockMovementMockService } from '../../services/inventory/stockMovementMockService';
-import { physicalCountMockService } from '../../services/inventory/physicalCountMockService';
-import { branchStockTransferMockService } from '../../services/inventory/branchStockTransferMockService';
 import { inventoryApiService } from '../../services/inventory/inventoryApiService';
 import { mapApiStockInfo } from '../../services/api/domainMappers';
+
+interface MasterOption {
+  id: string;
+  name: string;
+  status?: string;
+}
+
+function mapApiProduct(p: any): Product {
+  return {
+    id: p.id,
+    sku: p.sku,
+    barcode: p.barcode || '',
+    name: p.name,
+    productType: (p.productType || 'ACCESSORY') as ProductType,
+    categoryId: p.categoryId,
+    brandId: p.brandId,
+    unitId: p.unitId,
+    model: p.model || '',
+    defaultPurchaseCost: Number(p.defaultPurchaseCost || 0),
+    defaultSalePrice: Number(p.defaultSellingPrice ?? p.defaultSalePrice ?? 0),
+    reorderLevel: Number(p.reorderLevel || 0),
+    imeiTracking: Boolean(p.imeiTracked ?? p.imeiTracking),
+    serialTracking: Boolean(p.serialTracking),
+    status: p.status || 'ACTIVE',
+    createdAt: p.createdAt || new Date().toISOString(),
+    createdBy: p.createdById || p.createdBy || 'System',
+    updatedAt: p.updatedAt || new Date().toISOString(),
+    updatedBy: p.updatedById || p.updatedBy || p.createdById || 'System',
+  };
+}
 import { useBranch } from '../../store/branchContext';
 import { useAuth } from '../../store/authContext';
 import { CurrencyText } from '../../components/ui/currency-text';
@@ -64,8 +83,32 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const { currentBranchId, branches, canSwitchBranch, setCurrentBranch } = useBranch();
   const { session } = useAuth();
   const isSuperAdmin = session?.user.role === 'SUPER_ADMIN';
+  const isAdmin = session?.user.role === 'ADMIN';
   const permSet = new Set<string>(session?.permissions || []);
-  const hasAnyPerm = (...keys: string[]) => permSet.size === 0 || keys.some((k) => permSet.has(k));
+  const hasAnyPerm = (...keys: string[]) =>
+    isSuperAdmin ||
+    (isAdmin && (permSet.size === 0 || permSet.has('*') || keys.some((k) => permSet.has(k))));
+  const canManageMasters = hasAnyPerm(
+    'MANAGE_PRODUCT_CATEGORIES',
+    'MANAGE_BRANDS',
+    'MANAGE_PRODUCTS',
+    'MANAGE_INVENTORY'
+  );
+  const canViewValuation = hasAnyPerm('VIEW_STOCK_VALUATION', 'VIEW_INVENTORY', 'MANAGE_INVENTORY');
+  const canViewMovements = hasAnyPerm('VIEW_STOCK_LEDGER', 'VIEW_INVENTORY', 'MANAGE_INVENTORY');
+  const canViewCounts = hasAnyPerm(
+    'CREATE_PHYSICAL_COUNT',
+    'APPROVE_PHYSICAL_COUNT',
+    'VIEW_INVENTORY',
+    'MANAGE_INVENTORY'
+  );
+  const canViewTransfers = hasAnyPerm(
+    'CREATE_BRANCH_TRANSFER',
+    'DISPATCH_BRANCH_TRANSFER',
+    'RECEIVE_BRANCH_TRANSFER',
+    'VIEW_INVENTORY',
+    'MANAGE_INVENTORY'
+  );
 
   // Live Data State
   const [products, setProducts] = useState<Product[]>([]);
@@ -109,8 +152,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
 
-  const categories = productCategoryMockService.getCategories();
-  const brands = brandMockService.getBrands();
+  const [categories, setCategories] = useState<MasterOption[]>([]);
+  const [brands, setBrands] = useState<MasterOption[]>([]);
 
   const branchLabelById = (id?: string | null) => {
     if (!id) return '—';
@@ -122,19 +165,31 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     let active = true;
     setLoadError(null);
     Promise.all([
-      productCategoryMockService.refreshCategories(),
-      brandMockService.refreshBrands(),
-      unitMockService.refreshUnits(),
-      productMockService.refreshProducts(currentBranchId),
+      inventoryApiService.listCategories(),
+      inventoryApiService.listBrands(),
+      inventoryApiService.listProducts(currentBranchId),
       inventoryApiService.getBranchStock(currentBranchId),
-      inventoryApiService.getValuation(currentBranchId),
+      canViewValuation
+        ? inventoryApiService.getValuation(currentBranchId)
+        : Promise.resolve({ valuation: null }),
       inventoryApiService.getDevices(currentBranchId),
-      inventoryApiService.getMovements(currentBranchId),
-      inventoryApiService.getStockCounts(currentBranchId),
-      inventoryApiService.getTransfers(currentBranchId),
+      canViewMovements
+        ? inventoryApiService.getMovements(currentBranchId)
+        : Promise.resolve({ movements: [] }),
+      canViewCounts
+        ? inventoryApiService.getStockCounts(currentBranchId)
+        : Promise.resolve({ counts: [] }),
+      canViewTransfers
+        ? inventoryApiService.getTransfers(currentBranchId)
+        : Promise.resolve({ transfers: [] }),
     ])
-      .then(([, , , apiProducts, stockRes, valRes, devRes, movRes, cntRes, trfRes]) => {
+      .then(([catRes, brRes, prodRes, stockRes, valRes, devRes, movRes, cntRes, trfRes]) => {
         if (!active) return;
+        setCategories(Array.isArray(catRes?.categories) ? catRes.categories : []);
+        setBrands(Array.isArray(brRes?.brands) ? brRes.brands : []);
+        const apiProducts = Array.isArray(prodRes?.products)
+          ? prodRes.products.map(mapApiProduct)
+          : [];
         setProducts(apiProducts);
         if (Array.isArray(devRes?.devices)) setLiveDevices(devRes.devices);
         if (Array.isArray(movRes?.movements)) setLiveMovements(movRes.movements);
@@ -201,7 +256,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     return () => {
       active = false;
     };
-  }, [currentBranchId, reloadTick]);
+  }, [currentBranchId, reloadTick, canViewValuation, canViewMovements, canViewCounts, canViewTransfers]);
 
   // Combined Filtering
   const filteredProducts = products.filter((prod) => {
@@ -287,6 +342,21 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
         {/* COMPACT TOP HEADER ACTIONS */}
         <div className="flex items-center gap-2 shrink-0">
+          {canManageMasters && (
+            <Button
+              size="md"
+              variant="outline"
+              onClick={() => navigateToWorkflow('inventory/masters')}
+              aria-label="Categories & Masters"
+              title="Manage Categories, Brands & Units"
+              data-testid="inventory-categories-button"
+              className="h-10 px-3 rounded-lg border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer flex items-center gap-1.5 text-xs font-semibold"
+            >
+              <Layers className="h-[15px] w-[15px] text-orange-600 shrink-0" />
+              <span>Categories</span>
+            </Button>
+          )}
+
           <Button
             size="md"
             variant="outline"
@@ -911,7 +981,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 </button>
               )}
 
-              {hasAnyPerm('MANAGE_PRODUCT_CATEGORIES', 'MANAGE_BRANDS', 'MANAGE_PRODUCTS') && (
+              {canManageMasters && (
                 <button
                   type="button"
                   onClick={() => {

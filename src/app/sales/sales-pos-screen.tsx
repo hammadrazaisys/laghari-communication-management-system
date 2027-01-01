@@ -20,14 +20,21 @@ import { inventoryApiService } from '../../services/inventory/inventoryApiServic
 import { accountApiService } from '../../services/account/accountApiService';
 import { Product, InventoryDevice } from '../../types/inventory';
 import {
-  Customer,
-  DiscountType,
-  PaymentAllocation,
-  SalesInvoice,
-  SalesPaymentMethod,
-} from '../../types/sales';
-import { inventoryStockService } from '../../services/inventory/inventoryStockService';
-import { paymentAccountMockService } from '../../services/account/paymentAccountMockService';
+  buildValidatedPaymentPlan,
+  computeSaleRequestFingerprint,
+  createCleanCheckoutDefaults,
+  createDefaultSplitRows,
+  isAmbiguousPostError,
+  reconcileSaleByIdempotencyKey,
+  resolveSaleIdempotencyKey,
+  PosPaymentMode,
+  PosSettlementType,
+  SplitRowDraft,
+} from '../../services/sales/posCheckoutHelpers';
+import { SalesInvoice, SalesPaymentMethod } from '../../types/sales';
+import { mapApiSalesInvoice } from '../../services/api/domainMappers';
+import { Customer, DiscountType } from '../../types/sales';
+import { isAccountCompatibleWithMethod } from '../../utils/paymentAccountUtils';
 import { posCartService } from '../../services/sales/posCartService';
 import { salesCalculationService } from '../../services/sales/salesCalculationService';
 import { SalesMoneyQuickAction, SalesPosMode } from '../../constants/routes';
@@ -137,20 +144,20 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
   const [invoiceDiscountValue, setInvoiceDiscountValue] = useState(0);
 
   // Step 3: Payment Collection (Tax Management is OUT OF SCOPE)
-  const [settlementType, setSettlementType] = useState<'FULL' | 'PARTIAL' | 'UNPAID'>('FULL');
+  const [settlementType, setSettlementType] = useState<PosSettlementType>('FULL');
   const [partialAmountInput, setPartialAmountInput] = useState<string>('');
-  const [paymentMode, setPaymentMode] = useState<'CASH' | 'BANK' | 'JAZZCASH' | 'EASYPAISA' | 'SPLIT'>('CASH');
+  const [paymentMode, setPaymentMode] = useState<PosPaymentMode>('CASH');
 
-  // Accounts (strictly authorized for current user, branch, custody tier, and excluding LOAD_WALLET)
+  // Accounts (mirrors backend validatePaymentAccountTx: active, same branch, non-LOAD_WALLET;
+  // for SALES, allows legacy custodyTier: null cash tills while blocking management vaults/safes
+  // and requiring explicit user assignment)
   const accounts = useMemo(() => {
     const userId = session?.user.id || '';
     const role = session?.user.role;
     return liveAccounts.filter((a) => {
       if (a.status !== 'ACTIVE' || a.branchId !== branchId || a.type === 'LOAD_WALLET') return false;
       if (role === 'SALES') {
-        if (a.type === 'PHYSICAL_CASH') {
-          return a.custodyTier === 'SALES_CUSTODY' && (a.assignedUserIds || []).includes(userId);
-        }
+        if (a.isManagementVault || a.custodyTier === 'MANAGEMENT_SAFE') return false;
         return (a.assignedUserIds || []).includes(userId);
       }
       return true;
@@ -161,15 +168,9 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
     method: SalesPaymentMethod,
     accList = accounts
   ): string => {
-    const matched = accList.find((a) => {
-      const t = a.type.toUpperCase();
-      if (method === 'CASH') return t === 'PHYSICAL_CASH';
-      if (method === 'JAZZCASH') return t === 'JAZZCASH';
-      if (method === 'EASYPAISA') return t === 'EASYPAISA';
-      if (method === 'BANK') return t === 'BANK';
-      if (method === 'ONLINE_ACCOUNT') return t === 'ONLINE_ACCOUNT' || t === 'BANK';
-      return t !== 'PHYSICAL_CASH';
-    });
+    const matched = accList.find((a) =>
+      isAccountCompatibleWithMethod(a, method)
+    );
     return matched?.id || '';
   };
 
@@ -181,112 +182,182 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
   );
 
   useEffect(() => {
-    if (paymentMode === 'BANK' || paymentMode === 'JAZZCASH' || paymentMode === 'EASYPAISA') {
+    if (
+      paymentMode === 'BANK' ||
+      paymentMode === 'JAZZCASH' ||
+      paymentMode === 'EASYPAISA' ||
+      paymentMode === 'ONLINE_ACCOUNT'
+    ) {
       const matchedId = resolveAccountForMethod(paymentMode, accounts);
       setSelectedDigitalAccountId(matchedId);
     }
-  }, [paymentMode, branchId, accounts.length]);
+  }, [paymentMode, branchId, accounts]);
   const [cashTendered, setCashTendered] = useState<string>('');
 
   // Multi-row Split Payment Allocations (never emits paymentMethod: 'SPLIT')
-  const [splitRows, setSplitRows] = useState<
-    {
-      id: string;
-      paymentMethod: SalesPaymentMethod;
-      paymentAccountId: string;
-      appliedAmount: string;
-      tenderedAmount: string;
-    }[]
-  >(() => [
-    {
-      id: 'split-1',
-      paymentMethod: 'CASH',
-      paymentAccountId: resolveAccountForMethod('CASH'),
-      appliedAmount: '',
-      tenderedAmount: '',
-    },
-    {
-      id: 'split-2',
-      paymentMethod: 'JAZZCASH',
-      paymentAccountId: resolveAccountForMethod('JAZZCASH'),
-      appliedAmount: '',
-      tenderedAmount: '',
-    },
-  ]);
+  const [splitRows, setSplitRows] = useState<SplitRowDraft[]>(() =>
+    createDefaultSplitRows((method) => resolveAccountForMethod(method))
+  );
 
   // Step 5: Post-Sale Result & Receipt
   const [postedInvoice, setPostedInvoice] = useState<SalesInvoice | null>(null);
   const [receiptModalOpen, setReceiptModalOpen] = useState(false);
 
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const [posLoadError, setPosLoadError] = useState<string | null>(null);
+  const [isLoadingPosData, setIsLoadingPosData] = useState(false);
   const [posNotice, setPosNotice] = useState<string | null>(null);
   const [notFoundBarcode, setNotFoundBarcode] = useState<string | null>(null);
   const [quickCustError, setQuickCustError] = useState<string | null>(null);
   const [isPosting, setIsPosting] = useState(false);
+  const [isReconciling, setIsReconciling] = useState(false);
   const isPostingRef = useRef(false);
   const [saleIdempotencyKey, setSaleIdempotencyKey] = useState<string>('');
+  const [saleFingerprint, setSaleFingerprint] = useState<string>('');
+  const [timeoutPendingKey, setTimeoutPendingKey] = useState<string | null>(null);
+  const [timeoutPendingFingerprint, setTimeoutPendingFingerprint] = useState<string | null>(null);
+  const [reconcileNotice, setReconcileNotice] = useState<string | null>(null);
 
   const handleScanCodeSubmit = (rawCode: string) => {
     const clean = (rawCode || '').trim();
     if (!clean || !branchId) return;
     setPosNotice(null);
     setNotFoundBarcode(null);
-    const res = posCartService.scanBarcodeIntoCart(clean, branchId);
-    if (res.status === 'ADDED') {
+    const needle = clean.toLowerCase();
+
+    // 1. Exact serialized device match (IMEI1 / IMEI2 / Serial) against live PostgreSQL devices
+    const matchedDevice = liveDevices.find((d: any) => {
+      const imei1 = String(d.imei1 || '').trim().toLowerCase();
+      const imei2 = String(d.imei2 || '').trim().toLowerCase();
+      const serial = String(d.serialNumber || '').trim().toLowerCase();
+      return imei1 === needle || (imei2 && imei2 === needle) || (serial && serial === needle);
+    });
+    if (matchedDevice) {
+      const prod = products.find((p) => p.id === matchedDevice.productId && p.status === 'ACTIVE');
+      if (!prod) {
+        setNotFoundBarcode(clean);
+        setPosNotice('Product Not Found or inactive.');
+        return;
+      }
+      if (matchedDevice.branchId !== branchId) {
+        setPosNotice(`Device IMEI ${matchedDevice.imei1} belongs to another branch and cannot be sold here.`);
+        return;
+      }
+      if (matchedDevice.stockStatus !== 'AVAILABLE') {
+        setPosNotice(`Device IMEI ${matchedDevice.imei1} is ${matchedDevice.stockStatus} and cannot be sold.`);
+        return;
+      }
+      const res = posCartService.addItem(prod, branchId, matchedDevice, liveStockMap[prod.id] ?? 0);
+      if (!res.success) {
+        setPosNotice(res.error || 'Unable to add selected device to cart.');
+        return;
+      }
       setSearchQuery('');
       return;
     }
-    if (res.status === 'REQUIRES_IMEI' && res.product && res.availableDevices) {
-      setAvailableDevicesForModal(res.availableDevices);
-      setDeviceModalProduct(res.product);
-      setSearchQuery('');
-      return;
-    }
-    if (res.status === 'NOT_FOUND') {
+
+    // 2. Exact barcode or SKU match against live PostgreSQL products
+    const matchedProduct = products.find((p) => {
+      if (p.status !== 'ACTIVE') return false;
+      const bc = String(p.barcode || '').trim().toLowerCase();
+      const sku = String(p.sku || '').trim().toLowerCase();
+      return (bc && bc === needle) || (sku && sku === needle);
+    });
+    if (!matchedProduct) {
       setNotFoundBarcode(clean);
-      setPosNotice(res.error || 'Product Not Found');
+      setPosNotice(`Product Not Found for barcode "${clean}".`);
       return;
     }
-    if (res.error) {
-      setPosNotice(res.error);
+
+    const available = liveStockMap[matchedProduct.id] ?? 0;
+    if (available <= 0) {
+      setPosNotice(`"${matchedProduct.name}" is out of stock at this branch.`);
+      return;
     }
+
+    if (matchedProduct.imeiTracking) {
+      const cartDeviceIds = new Set(cartItems.flatMap((it) => it.selectedDeviceIds));
+      const availableDevices = liveDevices.filter(
+        (d) =>
+          d.productId === matchedProduct.id &&
+          d.branchId === branchId &&
+          d.stockStatus === 'AVAILABLE' &&
+          !cartDeviceIds.has(d.id)
+      );
+      if (availableDevices.length === 0) {
+        setPosNotice(`All available IMEI units for "${matchedProduct.name}" are already in the cart.`);
+        return;
+      }
+      setAvailableDevicesForModal(availableDevices);
+      setDeviceModalProduct(matchedProduct);
+      setSearchQuery('');
+      return;
+    }
+
+    const res = posCartService.addItem(matchedProduct, branchId, undefined, available);
+    if (!res.success) {
+      setPosNotice(res.error || 'Unable to add product to cart.');
+      return;
+    }
+    setSearchQuery('');
   };
 
-  // Consume any pending barcode handed off from Unified Scanner
+  // Consume any pending barcode handed off from Unified Scanner once live catalog finishes loading
   useEffect(() => {
-    if (!branchId || posMode !== 'sale') return;
+    if (!branchId || posMode !== 'sale' || isLoadingPosData) return;
+    if (products.length === 0 && liveDevices.length === 0) return;
     const pending = posCartService.consumePendingScanCode();
     if (pending) {
       handleScanCodeSubmit(pending);
     }
-  }, [branchId, posMode]);
+  }, [branchId, posMode, isLoadingPosData, products.length, liveDevices.length]);
 
-  // Keep branch payment account selections synced to live authorized accounts
+  // Keep branch payment account selections synced to live authorized compatible accounts
   useEffect(() => {
-    if (!accounts.some((a) => a.id === selectedCashAccountId)) {
+    const currentCash = accounts.find((a) => a.id === selectedCashAccountId);
+    if (!currentCash || currentCash.type !== 'PHYSICAL_CASH') {
       setSelectedCashAccountId(resolveAccountForMethod('CASH', accounts));
     }
-    if (!accounts.some((a) => a.id === selectedDigitalAccountId)) {
-      setSelectedDigitalAccountId(resolveAccountForMethod('BANK', accounts));
+    const activeDigitalMethod: SalesPaymentMethod =
+      paymentMode === 'BANK' ||
+      paymentMode === 'JAZZCASH' ||
+      paymentMode === 'EASYPAISA' ||
+      paymentMode === 'ONLINE_ACCOUNT'
+        ? paymentMode
+        : 'BANK';
+    const currentDigital = accounts.find((a) => a.id === selectedDigitalAccountId);
+    if (
+      !currentDigital ||
+      !isAccountCompatibleWithMethod(currentDigital, activeDigitalMethod)
+    ) {
+      setSelectedDigitalAccountId(resolveAccountForMethod(activeDigitalMethod, accounts));
     }
     setSplitRows((prev) =>
-      prev.map((row) =>
-        accounts.some((a) => a.id === row.paymentAccountId)
+      prev.map((row) => {
+        const existingAcc = accounts.find((a) => a.id === row.paymentAccountId);
+        return existingAcc &&
+          isAccountCompatibleWithMethod(existingAcc, row.paymentMethod)
           ? row
-          : { ...row, paymentAccountId: resolveAccountForMethod(row.paymentMethod, accounts) }
-      )
+          : { ...row, paymentAccountId: resolveAccountForMethod(row.paymentMethod, accounts) };
+      })
     );
-  }, [branchId, accounts]);
+  }, [branchId, accounts, paymentMode]);
 
   // Refresh live PostgreSQL data into POS
   const refreshData = async () => {
-    if (!branchId) return;
+    if (!branchId) {
+      setPosLoadError(null);
+      setIsLoadingPosData(false);
+      return;
+    }
+    setIsLoadingPosData(true);
+    setPosLoadError(null);
     try {
       const [shiftRes, prodRes, stockRes, devRes, accRes, custRes] = await Promise.all([
-        salesApiService.getActiveShift(branchId).catch(() => ({ shift: null })),
+        salesApiService.getActiveShift(branchId),
         inventoryApiService.listProducts(branchId),
         inventoryApiService.getBranchStock(branchId),
-        inventoryApiService.getDevices(branchId).catch(() => ({ devices: [] })),
+        inventoryApiService.getDevices(branchId),
         accountApiService.listAccounts(branchId),
         salesApiService.listCustomers(branchId),
       ]);
@@ -320,7 +391,15 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
       });
       setLiveStockMap(stockMap);
 
-      setLiveDevices((devRes.devices || []) as InventoryDevice[]);
+      const mappedDevices: InventoryDevice[] = (devRes.devices || []).map((d: any) => ({
+        ...d,
+        stockStatus: d.stockStatus || 'AVAILABLE',
+        purchaseCostSnapshot: Number(d.purchaseCostSnapshot ?? d.acquisitionCost ?? 0),
+        salePriceSnapshot: d.salePriceSnapshot !== undefined && d.salePriceSnapshot !== null
+          ? Number(d.salePriceSnapshot)
+          : undefined,
+      }));
+      setLiveDevices(mappedDevices);
       setLiveAccounts(accRes.accounts || []);
 
       const mappedCustomers: (Customer & { outstandingBalance?: number })[] = (custRes.customers || []).map((c: any) => ({
@@ -331,7 +410,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
         address: c.address || undefined,
         customerType: c.customerType || 'RETAIL',
         openingBalance: Number(c.openingBalance || 0),
-        outstandingBalance: Number(c.outstandingBalance ?? c.currentBalance ?? c.openingBalance ?? 0),
+        outstandingBalance: Number(c.outstandingBalance ?? c.currentBalance ?? 0),
         status: c.status || 'ACTIVE',
         notes: c.notes || undefined,
         branchId: c.branchId || undefined,
@@ -340,8 +419,10 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
       }));
       setCustomers(mappedCustomers);
       setCartItems(posCartService.getItems());
-    } catch {
-      // Never substitute fake POS data on API failure
+    } catch (err: any) {
+      setPosLoadError(err?.message || 'Unable to load POS data from server. Please retry.');
+    } finally {
+      setIsLoadingPosData(false);
     }
   };
 
@@ -395,11 +476,14 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
     }
 
     if (product.imeiTracking) {
-      const devices = liveDevices.filter(
-        (d: any) => d.productId === product.id && d.branchId === branchId && d.status === 'IN_STOCK'
+      const cartDeviceIds = new Set(cartItems.flatMap((it) => it.selectedDeviceIds));
+      const unselectedDevices = liveDevices.filter(
+        (d) =>
+          d.productId === product.id &&
+          d.branchId === branchId &&
+          d.stockStatus === 'AVAILABLE' &&
+          !cartDeviceIds.has(d.id)
       );
-      const cartDeviceIds = cartItems.flatMap((it) => it.selectedDeviceIds);
-      const unselectedDevices = devices.filter((d) => !cartDeviceIds.includes(d.id));
 
       setAvailableDevicesForModal(unselectedDevices);
       setDeviceModalProduct(product);
@@ -492,23 +576,205 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
     }
   };
 
-  // Open Checkout Workflow safely when cart is non-empty
+  // Single shared validated payment plan used by BOTH Step 4 Review UI and POST /sales payload
+  const paymentPlan = useMemo(
+    () =>
+      buildValidatedPaymentPlan({
+        settlementType,
+        paymentMode,
+        grandTotal: calculatedTotals.grandTotal,
+        partialAmountInput,
+        selectedCashAccountId,
+        selectedDigitalAccountId,
+        cashTendered,
+        splitRows,
+        accounts,
+        isAccountCompatible: (acc, method) =>
+          isAccountCompatibleWithMethod(acc as any, method),
+        isWalkIn,
+        hasSelectedCustomer: Boolean(selectedCustomer),
+      }),
+    [
+      settlementType,
+      paymentMode,
+      calculatedTotals.grandTotal,
+      partialAmountInput,
+      selectedCashAccountId,
+      selectedDigitalAccountId,
+      cashTendered,
+      splitRows,
+      accounts,
+      isWalkIn,
+      selectedCustomer,
+    ]
+  );
+
+  const splitTargetAmount =
+    settlementType === 'PARTIAL'
+      ? Math.round((Number(partialAmountInput) || 0) * 100) / 100
+      : calculatedTotals.grandTotal;
+  const activeSplitRows = splitRows.filter((r) => (Number(r.appliedAmount) || 0) > 0);
+  const hasInvalidSplitAccount = activeSplitRows.some((r) => {
+    const acc = accounts.find((a) => a.id === r.paymentAccountId);
+    return !acc || !isAccountCompatibleWithMethod(acc, r.paymentMethod);
+  });
+  const isSplitBalanced = paymentMode !== 'SPLIT' || paymentPlan.valid;
+
+  const requestLinesPayload = useMemo(
+    () =>
+      cartItems.map((item) => {
+        const lineGross = item.unitSalePrice * item.quantity;
+        const lineDisc =
+          item.discountType === 'PERCENTAGE'
+            ? Math.round(lineGross * ((item.discountValue || 0) / 100) * 100) / 100
+            : Math.min(lineGross, Math.max(0, Number(item.discountValue || 0)));
+        return {
+          productId: item.productId,
+          quantity: item.quantity,
+          unitPrice: item.unitSalePrice,
+          discountAmt: lineDisc,
+          deviceIds: item.selectedDeviceIds,
+        };
+      }),
+    [cartItems]
+  );
+
+  const currentSaleFingerprint = useMemo(
+    () =>
+      computeSaleRequestFingerprint({
+        branchId,
+        shiftId: activeShift?.id || '',
+        customerId: !isWalkIn && selectedCustomer ? selectedCustomer.id : undefined,
+        customerName: !isWalkIn && selectedCustomer ? selectedCustomer.name : 'Walk-in Customer',
+        discountAmount: calculatedTotals.invoiceDiscountAmount,
+        lines: requestLinesPayload,
+        payments: paymentPlan.allocations.map((p) => ({
+          paymentAccountId: p.paymentAccountId,
+          paymentMethod: p.paymentMethod,
+          appliedAmount: p.appliedAmount,
+          tenderedAmount: p.tenderedAmount,
+        })),
+      }),
+    [
+      branchId,
+      activeShift?.id,
+      isWalkIn,
+      selectedCustomer,
+      calculatedTotals.invoiceDiscountAmount,
+      requestLinesPayload,
+      paymentPlan.allocations,
+    ]
+  );
+
+  const hasUnresolvedDifferentTimeout = Boolean(
+    timeoutPendingKey && timeoutPendingFingerprint !== currentSaleFingerprint
+  );
+
+  // Full checkout state reset — called ONLY after sale completion or explicit Cancel Sale (never on Back)
+  const resetCheckoutState = () => {
+    const defaults = createCleanCheckoutDefaults((method) =>
+      resolveAccountForMethod(method, accounts)
+    );
+    setCheckoutStep(defaults.checkoutStep);
+    setInvoiceDiscountType(defaults.invoiceDiscountType);
+    setInvoiceDiscountValue(defaults.invoiceDiscountValue);
+    setSelectedCustomer(defaults.selectedCustomer);
+    setCustomerSearch(defaults.customerSearch);
+    setIsWalkIn(defaults.isWalkIn);
+    setNewCustomerOpen(defaults.newCustomerOpen);
+    setNewCustomerName(defaults.newCustomerName);
+    setNewCustomerMobile(defaults.newCustomerMobile);
+    setQuickCustError(defaults.quickCustError);
+    setSettlementType(defaults.settlementType);
+    setPartialAmountInput(defaults.partialAmountInput);
+    setPaymentMode(defaults.paymentMode);
+    setSelectedCashAccountId(defaults.selectedCashAccountId);
+    setSelectedDigitalAccountId(defaults.selectedDigitalAccountId);
+    setCashTendered(defaults.cashTendered);
+    setSplitRows(defaults.splitRows);
+    setCheckoutError(defaults.checkoutError);
+    setSaleIdempotencyKey(defaults.saleIdempotencyKey);
+    setSaleFingerprint(defaults.saleFingerprint);
+    setTimeoutPendingKey(defaults.timeoutPendingKey);
+    setTimeoutPendingFingerprint(defaults.timeoutPendingFingerprint);
+    setReconcileNotice(null);
+  };
+
+  // Build receipt safely from canonical backend Sale record (never mutates calculations)
+  const finalizePostedSale = async (salePayload: any) => {
+    const mappedInvoice = mapApiSalesInvoice(salePayload);
+    const invoice: SalesInvoice = {
+      ...mappedInvoice,
+      branchName: currentBranch?.name || mappedInvoice.branchName || branchId,
+      customerMobile:
+        mappedInvoice.customerMobile || ((!isWalkIn && selectedCustomer?.mobile) || ''),
+      createdByName:
+        mappedInvoice.createdByName || session?.user.fullName || 'Sales Operator',
+      invoiceDiscountAmount: calculatedTotals.invoiceDiscountAmount,
+      lines: mappedInvoice.lines.map((line, idx) => ({
+        ...line,
+        productName:
+          line.productName && line.productName !== 'Product'
+            ? line.productName
+            : cartItems[idx]?.productName || line.productName,
+        sku: line.sku || cartItems[idx]?.sku,
+        imeis:
+          line.imeis && line.imeis.length > 0
+            ? line.imeis
+            : cartItems[idx]?.imeis?.length
+              ? cartItems[idx].imeis
+              : undefined,
+      })),
+    };
+    posCartService.clearCart();
+    await refreshData();
+    resetCheckoutState();
+    setCheckoutOpen(false);
+    setPostedInvoice(invoice);
+    setReceiptModalOpen(true);
+  };
+
+  // Reconcile an ambiguous timeout/network error against real PostgreSQL sales before allowing retry
+  const handleReconcilePendingSale = async () => {
+    if (!timeoutPendingKey || !branchId || isReconciling) return;
+    setIsReconciling(true);
+    setCheckoutError(null);
+    setReconcileNotice(null);
+    try {
+      const salesRes = await salesApiService.listSales(branchId);
+      const matched = reconcileSaleByIdempotencyKey(salesRes?.sales || [], timeoutPendingKey);
+      if (matched) {
+        await finalizePostedSale(matched);
+        return;
+      }
+      setTimeoutPendingKey(null);
+      setTimeoutPendingFingerprint(null);
+      setReconcileNotice(
+        'Verified with server: previous attempt was not recorded. You may safely retry or adjust the sale.'
+      );
+    } catch (err: any) {
+      setCheckoutError(
+        err?.message ||
+          'Unable to verify previous submission status. Check connection and try Verify Sale Status again before resubmitting.'
+      );
+    } finally {
+      setIsReconciling(false);
+    }
+  };
+
+  // Open Checkout Workflow safely when cart is non-empty (does NOT wipe in-progress state)
   const handleOpenCheckout = () => {
     if (cartItems.length === 0) return;
     setCheckoutError(null);
     setCheckoutStep(1);
-    if (!saleIdempotencyKey) {
-      setSaleIdempotencyKey(
-        `SALE-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`
-      );
-    }
     setCheckoutOpen(true);
   };
 
-  // Final POS Post
+  // Final POS Post (uses exact paymentPlan.allocations shown on Step 4 Review)
   const handleConfirmAndPostSale = async () => {
-    if (isPostingRef.current || isPosting) return;
+    if (isPostingRef.current || isPosting || isReconciling) return;
     setCheckoutError(null);
+    setReconcileNotice(null);
     if (cartItems.length === 0) {
       setCheckoutError('Cart cannot be empty. Add at least one item before posting.');
       return;
@@ -521,122 +787,36 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
       setCheckoutError('Active shift is required before posting a sale.');
       return;
     }
+    if (!paymentPlan.valid) {
+      setCheckoutError(paymentPlan.error || 'Please review payment details before posting.');
+      return;
+    }
+    if (hasUnresolvedDifferentTimeout) {
+      setCheckoutError(
+        'A previous sale request timed out. Click "Verify Sale Status" before posting a modified sale.'
+      );
+      return;
+    }
+
+    const idempState = resolveSaleIdempotencyKey(
+      { key: saleIdempotencyKey, fingerprint: saleFingerprint },
+      currentSaleFingerprint
+    );
+    setSaleIdempotencyKey(idempState.key);
+    setSaleFingerprint(idempState.fingerprint);
 
     isPostingRef.current = true;
     setIsPosting(true);
     try {
-      const targetPayAmount =
-        settlementType === 'UNPAID'
-          ? 0
-          : settlementType === 'PARTIAL'
-            ? Math.round((Number(partialAmountInput) || 0) * 100) / 100
-            : calculatedTotals.grandTotal;
-
-      if (settlementType !== 'FULL' && (isWalkIn || !selectedCustomer)) {
-        throw new Error(
-          'Partial and unpaid credit sales require a registered customer. Select a customer in Step 2.'
-        );
-      }
-
-      if (settlementType === 'PARTIAL' && (targetPayAmount <= 0 || targetPayAmount >= calculatedTotals.grandTotal)) {
-        throw new Error(
-          `Partial payment must be between Rs 1 and Rs ${(calculatedTotals.grandTotal - 0.01).toLocaleString()}. Use Credit Unpaid for Rs 0 upfront.`
-        );
-      }
-
-      // Build canonical PaymentAllocation[] for ALL modes (FULL / PARTIAL / UNPAID / SPLIT)
-      const paymentAllocations: PaymentAllocation[] = [];
-
-      if (targetPayAmount > 0) {
-        if (paymentMode === 'CASH') {
-          const cashAcc = accounts.find((a) => a.id === selectedCashAccountId) || accounts[0];
-          if (!cashAcc) {
-            throw new Error('No active Cash account configured in this branch.');
-          }
-          const tendered = Number(cashTendered) > 0 ? Number(cashTendered) : targetPayAmount;
-          paymentAllocations.push({
-            paymentMethod: 'CASH',
-            paymentAccountId: cashAcc.id,
-            appliedAmount: targetPayAmount,
-            tenderedAmount: tendered,
-            changeAmount: tendered > targetPayAmount ? Math.round((tendered - targetPayAmount) * 100) / 100 : 0,
-          });
-        } else if (paymentMode === 'BANK' || paymentMode === 'JAZZCASH' || paymentMode === 'EASYPAISA') {
-          const digAcc = accounts.find((a) => a.id === selectedDigitalAccountId);
-          if (!digAcc) {
-            throw new Error('No active Digital/Bank account configured in this branch.');
-          }
-          paymentAllocations.push({
-            paymentMethod: paymentMode,
-            paymentAccountId: digAcc.id,
-            appliedAmount: targetPayAmount,
-          });
-        } else if (paymentMode === 'SPLIT') {
-          const activeRows = splitRows
-            .map((r) => ({
-              ...r,
-              amt: Math.round((Number(r.appliedAmount) || 0) * 100) / 100,
-              tend: r.tenderedAmount ? Math.round((Number(r.tenderedAmount) || 0) * 100) / 100 : undefined,
-            }))
-            .filter((r) => r.amt > 0);
-
-          if (activeRows.length < 2) {
-            throw new Error('Split payment requires at least 2 active payment rows with amount > 0.');
-          }
-
-          const splitSum = Math.round(activeRows.reduce((s, r) => s + r.amt, 0) * 100) / 100;
-          if (splitSum > calculatedTotals.grandTotal) {
-            throw new Error(
-              `Split payments sum (Rs ${splitSum.toLocaleString()}) cannot exceed Grand Total (Rs ${calculatedTotals.grandTotal.toLocaleString()}).`
-            );
-          }
-          if (splitSum !== targetPayAmount) {
-            throw new Error(
-              `Split payments sum (Rs ${splitSum.toLocaleString()}) must equal collected amount (Rs ${targetPayAmount.toLocaleString()}).`
-            );
-          }
-
-          activeRows.forEach((row) => {
-            paymentAllocations.push({
-              paymentMethod: row.paymentMethod,
-              paymentAccountId: row.paymentAccountId,
-              appliedAmount: row.amt,
-              tenderedAmount: row.paymentMethod === 'CASH' ? row.tend : undefined,
-              changeAmount:
-                row.paymentMethod === 'CASH' && row.tend && row.tend > row.amt
-                  ? Math.round((row.tend - row.amt) * 100) / 100
-                  : 0,
-            });
-          });
-        }
-      }
-
-      const idempKey =
-        saleIdempotencyKey ||
-        `SALE-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
-
       const apiSaleRes = await salesApiService.postSale({
         branchId,
         shiftId: activeShift.id,
         customerId: !isWalkIn && selectedCustomer ? selectedCustomer.id : undefined,
         customerName: !isWalkIn && selectedCustomer ? selectedCustomer.name : 'Walk-in Customer',
-        discountAmount: invoiceDiscountValue || 0,
-        idempotencyKey: idempKey,
-        lines: cartItems.map((item) => {
-          const lineGross = item.unitSalePrice * item.quantity;
-          const lineDisc =
-            item.discountType === 'PERCENTAGE'
-              ? Math.round(lineGross * ((item.discountValue || 0) / 100) * 100) / 100
-              : Number(item.discountValue || 0);
-          return {
-            productId: item.productId,
-            quantity: item.quantity,
-            unitPrice: item.unitSalePrice,
-            discountAmt: lineDisc,
-            deviceIds: item.selectedDeviceIds,
-          };
-        }),
-        payments: paymentAllocations.map((p) => ({
+        discountAmount: calculatedTotals.invoiceDiscountAmount,
+        idempotencyKey: idempState.key,
+        lines: requestLinesPayload,
+        payments: paymentPlan.allocations.map((p) => ({
           paymentAccountId: p.paymentAccountId,
           paymentMethod: p.paymentMethod,
           appliedAmount: p.appliedAmount,
@@ -644,72 +824,17 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
         })),
       });
 
-      const s = apiSaleRes.sale;
-      const invoice: any = {
-        id: s.id,
-        invoiceNo: s.invoiceNo || idempKey,
-        branchId: s.branchId,
-        branchName: currentBranch?.name || branchId,
-        customerId: s.customerId || undefined,
-        customerName: s.customerName || 'Walk-in Customer',
-        customerMobile: (!isWalkIn && selectedCustomer?.mobile) || '',
-        items: cartItems.map((it) => ({
-          ...it,
-          productName: it.productName || 'Item',
-          unitSalePrice: Number(it.unitSalePrice ?? 0),
-          quantity: Number(it.quantity ?? 1),
-          lineTotal: Number(it.unitSalePrice ?? 0) * Number(it.quantity ?? 1),
-          discountAmount: 0,
-        })),
-        subtotal: Number(s.grossSales ?? s.subtotal ?? s.grandTotal ?? 0),
-        grossSubtotal: Number(s.grossSales ?? s.subtotal ?? s.grandTotal ?? 0),
-        discountAmount: Number(s.discountAmount || 0),
-        invoiceDiscountAmount: Number(s.discountAmount || 0),
-        lineDiscountTotal: 0,
-        taxAmount: Number(s.taxAmount || 0),
-        grandTotal: Number(s.grandTotal || 0),
-        paidAmount: Number(s.paidAmount || 0),
-        totalPaid: Number(s.paidAmount || 0),
-        remainingDue: Number(s.outstandingAmount ?? s.outstandingAmt ?? 0),
-        outstandingAmount: Number(s.outstandingAmount ?? s.outstandingAmt ?? 0),
-        changeAmount: paymentAllocations.reduce((sum, p) => sum + Number(p.changeAmount || 0), 0),
-        paymentStatus: s.paymentStatus || 'PAID',
-        paymentMethod: s.payments?.[0]?.paymentMethod || paymentAllocations[0]?.paymentMethod || 'CASH',
-        payments: paymentAllocations.map((p, idx) => ({
-          id: s.payments?.[idx]?.id || `PAY-${idx}`,
-          paymentMethod: p.paymentMethod,
-          method: p.paymentMethod,
-          paymentAccountId: p.paymentAccountId,
-          paymentAccountName: accounts.find((a) => a.id === p.paymentAccountId)?.name || p.paymentAccountId,
-          appliedAmount: Number(p.appliedAmount || 0),
-          amount: Number(p.appliedAmount || 0),
-          tenderedAmount: Number(p.tenderedAmount || p.appliedAmount || 0),
-          changeAmount: Number(p.changeAmount || 0),
-          paymentSource: 'INITIAL_CHECKOUT',
-          timestamp: s.createdAt || new Date().toISOString(),
-        })),
-        totalCostOfGoods: Number(s.totalCogs || 0),
-        grossProfit: Number(s.grossProfit || 0),
-        soldByUserId: session?.user.id || '',
-        soldByUserName: session?.user.fullName || 'Sales Operator',
-        cashierName: session?.user.fullName || 'Sales Operator',
-        shiftId: s.shiftId || activeShift.id,
-        status: s.status || 'POSTED',
-        createdAt: s.createdAt || new Date().toISOString(),
-      };
-
-      // Clear cart and refresh live PostgreSQL stock/balances/shift
-      posCartService.clearCart();
-      await refreshData();
-      setSaleIdempotencyKey('');
-      setCheckoutOpen(false);
-      setPostedInvoice(invoice);
-      setReceiptModalOpen(true);
-      setCheckoutStep(1);
-      setSettlementType('FULL');
-      setPartialAmountInput('');
+      await finalizePostedSale(apiSaleRes.sale);
     } catch (err: any) {
-      setCheckoutError(err.message || 'POS sale posting failed.');
+      if (isAmbiguousPostError(err)) {
+        setTimeoutPendingKey(idempState.key);
+        setTimeoutPendingFingerprint(idempState.fingerprint);
+        setCheckoutError(
+          'Network error or timeout while posting sale. Do not post a different sale until you click "Verify Sale Status" below.'
+        );
+      } else {
+        setCheckoutError(err?.message || 'POS sale posting failed.');
+      }
     } finally {
       isPostingRef.current = false;
       setIsPosting(false);
@@ -718,14 +843,8 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
 
   const handleCancelDraftSale = () => {
     posCartService.clearCart();
-    setSaleIdempotencyKey('');
+    resetCheckoutState();
     setCheckoutOpen(false);
-    setCheckoutStep(1);
-    setSelectedCustomer(null);
-    setIsWalkIn(true);
-    setSettlementType('FULL');
-    setPartialAmountInput('');
-    setCheckoutError(null);
   };
 
   const totalCartCount = cartItems.reduce((sum, it) => sum + it.quantity, 0);
@@ -837,8 +956,33 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
       {posMode === 'sale' && (
         <>
 
+      {/* MISSING BRANCH OR POS LOAD ERROR BANNER */}
+      {!branchId && !isSuperAdmin && (
+        <div className="p-3 bg-rose-50 rounded-xl border border-rose-200 text-rose-800 text-xs flex items-start gap-2">
+          <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+          <span>No branch is assigned to your user account. Contact your Admin or Super Admin to assign a branch before operating POS.</span>
+        </div>
+      )}
+
+      {posLoadError && (
+        <div className="p-3 bg-rose-50 rounded-xl border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-2">
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+            <span>{posLoadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void refreshData()}
+            disabled={isLoadingPosData}
+            className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            {isLoadingPosData ? 'Retrying...' : 'Retry'}
+          </button>
+        </div>
+      )}
+
       {/* SHIFT WARNING BANNER IF INACTIVE */}
-      {!activeShift && (
+      {branchId && !posLoadError && !activeShift && !isLoadingPosData && (
         <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 text-amber-900 text-xs flex items-center justify-between">
           <div className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
@@ -883,6 +1027,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
             onChange={(e) => {
               setSearchQuery(e.target.value);
               if (notFoundBarcode) setNotFoundBarcode(null);
+              if (posNotice) setPosNotice(null);
             }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && searchQuery.trim()) {
@@ -963,6 +1108,28 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
       </div>
 
       {/* 4. PRODUCT CARDS GRID */}
+      {filteredProducts.length === 0 ? (
+        <div className="p-6 rounded-xl bg-white border border-slate-200 text-center space-y-2 text-xs">
+          <p className="font-semibold text-slate-800">No products found</p>
+          <p className="text-[11px] text-slate-500">
+            No active products in this branch match your search or category filter.
+          </p>
+          {(searchQuery.trim() || selectedCategory !== 'All') && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                setSelectedCategory('All');
+                setNotFoundBarcode(null);
+                setPosNotice(null);
+              }}
+              className="mt-1 px-3 py-1.5 rounded-lg bg-orange-50 border border-orange-200 text-orange-700 font-semibold text-[11px] hover:bg-orange-100 cursor-pointer"
+            >
+              Clear Search & Filter
+            </button>
+          )}
+        </div>
+      ) : (
       <div className="grid grid-cols-2 gap-2.5">
         {filteredProducts.map((p) => {
           const availableStock = liveStockMap[p.id] ?? 0;
@@ -1022,6 +1189,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
           );
         })}
       </div>
+      )}
 
       {/* 5. STICKY BOTTOM CART ACTION BAR */}
       {cartItems.length > 0 && (
@@ -1185,14 +1353,15 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                     disabled={
                       cartItems.length === 0 ||
                       (checkoutStep === 3 &&
+                        calculatedTotals.grandTotal > 0 &&
                         settlementType !== 'UNPAID' &&
                         ((paymentMode === 'CASH' && !selectedCashAccountId) ||
                           ((paymentMode === 'BANK' ||
                             paymentMode === 'JAZZCASH' ||
-                            paymentMode === 'EASYPAISA') &&
+                            paymentMode === 'EASYPAISA' ||
+                            paymentMode === 'ONLINE_ACCOUNT') &&
                             !selectedDigitalAccountId) ||
-                          (paymentMode === 'SPLIT' &&
-                            splitRows.some((r) => !r.paymentAccountId))))
+                          (paymentMode === 'SPLIT' && !isSplitBalanced)))
                     }
                     onClick={() => {
                       if (cartItems.length === 0) return;
@@ -1206,11 +1375,17 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                 ) : (
                   <Button
                     type="button"
-                    disabled={isPosting || cartItems.length === 0}
+                    disabled={
+                      isPosting ||
+                      isReconciling ||
+                      cartItems.length === 0 ||
+                      !paymentPlan.valid ||
+                      hasUnresolvedDifferentTimeout
+                    }
                     onClick={handleConfirmAndPostSale}
                     className="flex-1 h-11 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    {isPosting ? 'Processing...' : 'Confirm & Post Sale'}
+                    {isPosting ? 'Processing...' : isReconciling ? 'Verifying...' : 'Confirm & Post Sale'}
                   </Button>
                 )}
               </>
@@ -1221,6 +1396,32 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
               <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
                 <AlertTriangle className="h-4 w-4 shrink-0" />
                 <span>{checkoutError}</span>
+              </div>
+            )}
+
+            {reconcileNotice && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span>{reconcileNotice}</span>
+              </div>
+            )}
+
+            {timeoutPendingKey && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex items-center justify-between gap-2">
+                <div className="flex items-start gap-2 min-w-0">
+                  <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span className="leading-snug">
+                    Previous submit timed out ({timeoutPendingKey}). Verify whether the server recorded it before retrying or changing the sale.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleReconcilePendingSale()}
+                  disabled={isReconciling}
+                  className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold shrink-0 cursor-pointer disabled:opacity-50"
+                >
+                  {isReconciling ? 'Checking...' : 'Verify Sale Status'}
+                </button>
               </div>
             )}
 
@@ -1283,6 +1484,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                             <button
                               type="button"
                               onClick={() => posCartService.removeItem(it.productId)}
+                              aria-label={`Remove ${it.productName}`}
                               className="p-1 text-slate-400 hover:text-rose-600"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -1298,6 +1500,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                                   onClick={() =>
                                     posCartService.updateQuantity(it.productId, it.quantity - 1)
                                   }
+                                  aria-label={`Decrease quantity of ${it.productName}`}
                                   className="h-7 w-7 rounded-lg bg-slate-100 flex items-center justify-center hover:bg-slate-200 cursor-pointer"
                                 >
                                   <Minus className="h-3 w-3" />
@@ -1310,6 +1513,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                                   onClick={() =>
                                     posCartService.updateQuantity(it.productId, it.quantity + 1)
                                   }
+                                  aria-label={`Increase quantity of ${it.productName}`}
                                   className="h-7 w-7 rounded-lg bg-slate-100 flex items-center justify-center hover:bg-slate-200 cursor-pointer"
                                 >
                                   <Plus className="h-3 w-3" />
@@ -1418,7 +1622,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                               <span className="font-semibold text-orange-950 block">{selectedCustomer.name}</span>
                               <span className="text-[10px] text-orange-800 font-mono">
                                 {selectedCustomer.mobile} · Outstanding: Rs{' '}
-                                {Number((selectedCustomer as Customer & { outstandingBalance?: number; openingBalance?: number }).outstandingBalance ?? (selectedCustomer as Customer & { openingBalance?: number }).openingBalance ?? 0).toLocaleString()}
+                                {Number((selectedCustomer as Customer & { outstandingBalance?: number }).outstandingBalance ?? 0).toLocaleString()}
                               </span>
                             </div>
                             <button
@@ -1441,7 +1645,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                                 );
                               })
                               .map((c) => {
-                              const custBal = Number((c as Customer & { outstandingBalance?: number; openingBalance?: number }).outstandingBalance ?? (c as Customer & { openingBalance?: number }).openingBalance ?? 0);
+                              const custBal = Number((c as Customer & { outstandingBalance?: number }).outstandingBalance ?? 0);
                               return (
                                 <div
                                   key={c.id}
@@ -1505,7 +1709,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                   {/* INVOICE LEVEL DISCOUNT */}
                   <div className="bg-white rounded-xl p-4 border border-slate-200 shadow-2xs space-y-3 text-xs">
                     <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block">
-                      Counter Discount (Authorized Limit: Rs 2,000 / 10%)
+                      Counter Discount
                     </span>
 
                     <div className="grid grid-cols-2 gap-2">
@@ -1637,6 +1841,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                           { id: 'BANK', label: 'Bank' },
                           { id: 'JAZZCASH', label: 'JazzCash' },
                           { id: 'EASYPAISA', label: 'Easypaisa' },
+                          { id: 'ONLINE_ACCOUNT', label: 'Online Account' },
                           { id: 'SPLIT', label: 'Split Pay' },
                         ].map((pm) => (
                           <button
@@ -1711,9 +1916,12 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                       )}
 
                       {/* DIGITAL ACCOUNT */}
-                      {(paymentMode === 'BANK' || paymentMode === 'JAZZCASH' || paymentMode === 'EASYPAISA') && (() => {
+                      {(paymentMode === 'BANK' ||
+                        paymentMode === 'JAZZCASH' ||
+                        paymentMode === 'EASYPAISA' ||
+                        paymentMode === 'ONLINE_ACCOUNT') && (() => {
                         const digitalMethodAccounts = accounts.filter((a) =>
-                          paymentAccountMockService.isAccountCompatibleWithMethod(a, paymentMode)
+                          isAccountCompatibleWithMethod(a, paymentMode)
                         );
                         return (
                           <FormField label="Digital / Bank Payment Account">
@@ -1724,7 +1932,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                             >
                               {digitalMethodAccounts.length === 0 ? (
                                 <option value="">
-                                  No authorized {paymentMode} account available
+                                  No authorized {paymentMode.replace(/_/g, ' ')} account available
                                 </option>
                               ) : (
                                 digitalMethodAccounts.map((a) => (
@@ -1736,7 +1944,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                             </select>
                             {digitalMethodAccounts.length === 0 && (
                               <p className="text-[11px] text-rose-600 font-medium mt-1">
-                                No authorized {paymentMode} account available for this cashier/branch.
+                                No authorized {paymentMode.replace(/_/g, ' ')} account available for this cashier/branch.
                               </p>
                             )}
                           </FormField>
@@ -1788,7 +1996,7 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                                     ? Math.round((tenderedNum - appliedNum) * 100) / 100
                                     : 0;
                                 const rowAccounts = accounts.filter((a) =>
-                                  paymentAccountMockService.isAccountCompatibleWithMethod(a, row.paymentMethod)
+                                  isAccountCompatibleWithMethod(a, row.paymentMethod)
                                 );
                                 const MethodIcon =
                                   row.paymentMethod === 'CASH'
@@ -1856,7 +2064,6 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                                           <option value="EASYPAISA">Easypaisa</option>
                                           <option value="BANK">Bank</option>
                                           <option value="ONLINE_ACCOUNT">Online Account</option>
-                                          <option value="OTHER">Other</option>
                                         </select>
                                       </div>
 
@@ -1993,6 +2200,15 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                                       : `Rs ${(targetNow - allocatedNow).toLocaleString()}`}
                                 </span>
                               </div>
+                              {!isSplitBalanced && (
+                                <p className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mt-1">
+                                  {activeSplitRows.length < 2
+                                    ? 'Enter amounts greater than 0 on at least 2 payment rows to continue.'
+                                    : hasInvalidSplitAccount
+                                      ? 'Select a valid authorized receiving account for each active payment row.'
+                                      : `Split allocations must total exactly Rs ${targetNow.toLocaleString()} to continue.`}
+                                </p>
+                              )}
                             </div>
                           </div>
                         );
@@ -2054,30 +2270,93 @@ export const SalesPosScreen: React.FC<SalesPosScreenProps> = ({
                       <span className="font-semibold text-rose-600">- {totalCartCount} units</span>
                     </div>
 
-                    {/* Payment Account Effect */}
-                    <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <Wallet className="h-4 w-4 text-emerald-600 shrink-0" />
-                        <div>
-                          <span className="font-semibold text-slate-800 block text-[11px]">
-                            {settlementType === 'UNPAID' ? 'Customer Receivable Effect' : 'Account Effect'}
+                    {/* Payment Account Effect (uses exact paymentPlan.allocations submitted to POST /sales) */}
+                    <div
+                      className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5"
+                      data-testid="step4-payment-breakdown"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Wallet className="h-4 w-4 text-emerald-600 shrink-0" />
+                          <div>
+                            <span className="font-semibold text-slate-800 block text-[11px]">
+                              {settlementType === 'UNPAID'
+                                ? 'Customer Receivable Effect'
+                                : 'Payment & Account Breakdown'}
+                            </span>
+                            <span className="text-[10px] text-slate-400">
+                              {settlementType === 'UNPAID'
+                                ? 'Unpaid Credit Invoice'
+                                : settlementType === 'PARTIAL'
+                                  ? `${paymentMode.replace(/_/g, ' ')} · Partial Collection`
+                                  : `${paymentMode.replace(/_/g, ' ')} · Full Collection`}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {!paymentPlan.valid && paymentPlan.error && (
+                        <div className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-[11px] text-rose-700">
+                          {paymentPlan.error}
+                        </div>
+                      )}
+
+                      {paymentPlan.allocations.length > 0 ? (
+                        <div className="space-y-1.5 pt-1 border-t border-slate-200/80">
+                          {paymentPlan.allocations.map((alloc, idx) => (
+                            <div
+                              key={`${alloc.paymentMethod}-${alloc.paymentAccountId}-${idx}`}
+                              className="p-2 rounded-lg bg-white border border-slate-200/90 flex items-start justify-between gap-2 text-[11px]"
+                              data-testid={`step4-allocation-${idx}`}
+                            >
+                              <div className="min-w-0">
+                                <span className="font-semibold text-slate-900 block truncate">
+                                  {alloc.paymentMethod.replace(/_/g, ' ')} → {alloc.paymentAccountName}
+                                </span>
+                                {alloc.paymentMethod === 'CASH' && alloc.tenderedAmount !== undefined && (
+                                  <span className="text-[10px] text-slate-500 font-mono block tabular-nums">
+                                    Tendered: Rs {alloc.tenderedAmount.toLocaleString()}
+                                    {alloc.changeAmount > 0
+                                      ? ` · Change: Rs ${alloc.changeAmount.toLocaleString()}`
+                                      : ' · Exact'}
+                                  </span>
+                                )}
+                              </div>
+                              <span className="font-semibold text-emerald-700 font-mono shrink-0 tabular-nums">
+                                + Rs {alloc.appliedAmount.toLocaleString()}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        settlementType === 'UNPAID' && (
+                          <div className="p-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
+                            No upfront payment collected. Full balance posts to{' '}
+                            <strong>{selectedCustomer?.name || 'Customer'}</strong> ledger.
+                          </div>
+                        )
+                      )}
+
+                      <div className="pt-2 border-t border-slate-200/80 space-y-1 text-[11px] tabular-nums">
+                        <div className="flex justify-between font-semibold text-slate-800">
+                          <span>Total Collected Now</span>
+                          <span className="text-emerald-700 font-mono">
+                            Rs {paymentPlan.targetPayAmount.toLocaleString()}
                           </span>
-                          <span className="text-[10px] text-slate-400">
-                            {settlementType === 'UNPAID'
-                              ? 'Unpaid Credit Invoice'
-                              : settlementType === 'PARTIAL'
-                                ? `${paymentMode} Partial Collection`
-                                : `${paymentMode} Full Collection`}
+                        </div>
+                        <div className="flex justify-between font-semibold">
+                          <span className="text-slate-600">Outstanding Balance</span>
+                          <span
+                            className={
+                              paymentPlan.outstandingAmount > 0
+                                ? 'text-amber-800 font-mono'
+                                : 'text-slate-500 font-mono'
+                            }
+                          >
+                            Rs {paymentPlan.outstandingAmount.toLocaleString()}
                           </span>
                         </div>
                       </div>
-                      <span className="font-semibold text-emerald-600 tabular-nums">
-                        {settlementType === 'UNPAID'
-                          ? `Rs 0 Paid (Due Rs ${calculatedTotals.grandTotal.toLocaleString()})`
-                          : settlementType === 'PARTIAL'
-                            ? `+ Rs ${(Number(partialAmountInput) || 0).toLocaleString()} (Due Rs ${Math.max(0, calculatedTotals.grandTotal - (Number(partialAmountInput) || 0)).toLocaleString()})`
-                            : `+ Rs ${calculatedTotals.grandTotal.toLocaleString()}`}
-                      </span>
                     </div>
                   </div>
                 </div>

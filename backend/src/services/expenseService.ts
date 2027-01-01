@@ -276,6 +276,17 @@ export const expenseService = {
   },
 
   async listExpenses(auth: AuthContext, branchId?: string) {
+    if (
+      auth.role === 'SALES' &&
+      !auth.permissions.includes('VIEW_EXPENSES') &&
+      !auth.permissions.includes('CREATE_EXPENSE')
+    ) {
+      throw new AppError(
+        403,
+        'You do not have permission to view expenses.',
+        'FORBIDDEN'
+      );
+    }
     const where: any = {};
     if (auth.role !== 'SUPER_ADMIN') {
       where.branchId = auth.assignedBranchId;

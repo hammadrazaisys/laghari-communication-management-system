@@ -2,6 +2,7 @@ import { accountLedgerMockService } from './accountLedgerMockService';
 import { userMockService } from '../user/userMockService';
 import { branchMockService } from '../branch/branchMockService';
 import { loadPersistedData, savePersistedData } from '../storage/appDataPersistence';
+import { isAccountCompatibleWithMethod as checkAccountCompatibleWithMethod } from '../../utils/paymentAccountUtils';
 
 const ACCOUNTS_STORAGE_KEY = 'lc_store_payment_accounts';
 const SHARED_MASTERS_STORAGE_KEY = 'lc_store_shared_account_masters';
@@ -256,14 +257,7 @@ class PaymentAccountMockService {
   }
 
   isAccountCompatibleWithMethod(account: PaymentAccount, paymentMethod: string): boolean {
-    const t = account.type.toUpperCase();
-    const m = (paymentMethod || '').toUpperCase();
-    if (m === 'CASH' || m === 'CASH_DRAWER' || m === 'PHYSICAL_CASH') return t === 'PHYSICAL_CASH';
-    if (m === 'JAZZCASH') return t === 'JAZZCASH';
-    if (m === 'EASYPAISA') return t === 'EASYPAISA';
-    if (m === 'BANK') return t === 'BANK';
-    if (m === 'ONLINE_ACCOUNT') return t === 'ONLINE_ACCOUNT' || t === 'BANK';
-    return t !== 'PHYSICAL_CASH' && t !== 'LOAD_WALLET';
+    return checkAccountCompatibleWithMethod(account, paymentMethod);
   }
 
   getAuthorizedPosAccounts(

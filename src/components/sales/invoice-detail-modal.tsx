@@ -268,6 +268,12 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({
                   <span className="font-semibold">- <CurrencyText amount={liveInvoice.discountTotal} size="sm" /></span>
                 </div>
               )}
+              {liveInvoice.taxTotal > 0 && (
+                <div className="py-1.5 flex justify-between text-slate-600">
+                  <span>Tax:</span>
+                  <span className="font-semibold">+ <CurrencyText amount={liveInvoice.taxTotal} size="sm" /></span>
+                </div>
+              )}
               <div className="py-1.5 flex justify-between font-semibold">
                 <span className="text-slate-900">Customer Grand Total:</span>
                 <span className="text-slate-900 text-sm">

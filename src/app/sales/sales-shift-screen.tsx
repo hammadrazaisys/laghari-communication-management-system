@@ -5,9 +5,9 @@ import { salesApiService } from '../../services/sales/salesApiService';
 import { accountApiService } from '../../services/account/accountApiService';
 import { mapApiPaymentAccount } from '../../services/api/domainMappers';
 import { CurrencyText } from '../../components/ui/currency-text';
-import { Counter } from '../../services/counter/counterMockService';
+import type { Counter } from '../../services/counter/counterMockService';
 import { counterApiService } from '../../services/counter/counterApiService';
-import { PaymentAccount } from '../../services/account/paymentAccountMockService';
+import type { PaymentAccount } from '../../services/account/paymentAccountMockService';
 import { StatusBadge } from '../../components/ui/status-badge';
 import {
   Wallet,
@@ -82,6 +82,9 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
   const [declaredOpeningByAccountId, setDeclaredOpeningByAccountId] = useState<Record<string, string>>({});
   const [showStartConfirmModal, setShowStartConfirmModal] = useState<boolean>(false);
   const [startError, setStartError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [reloadTick, setReloadTick] = useState<number>(0);
   const [submitting, setSubmitting] = useState<boolean>(false);
 
   const digitalAccounts = useMemo(
@@ -98,8 +101,14 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
   );
 
   useEffect(() => {
-    if (!branchId || !userId) return;
+    if (!branchId || !userId) {
+      setIsLoading(false);
+      setLoadError(null);
+      return;
+    }
     let mounted = true;
+    setIsLoading(true);
+    setLoadError(null);
     Promise.all([
       salesApiService.getActiveShift(branchId),
       accountApiService.listAccounts(branchId),
@@ -127,7 +136,12 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
             setSelectedCounterId((prev) =>
               prev && mappedCounters.some((c) => c.id === prev) ? prev : preferred.id
             );
+          } else {
+            setSelectedCounterId('');
           }
+        } else {
+          setCounters([]);
+          setSelectedCounterId('');
         }
         if (shiftRes?.shift) {
           setActiveShift({
@@ -149,7 +163,13 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
         }
         if (accRes?.accounts) {
           const mapped = accRes.accounts
-            .filter((a) => a.status === 'ACTIVE' && (a.assignedUserIds || []).includes(userId))
+            .filter(
+              (a) =>
+                a.status === 'ACTIVE' &&
+                !a.isManagementVault &&
+                a.custodyTier !== 'MANAGEMENT_SAFE' &&
+                (a.assignedUserIds || []).includes(userId)
+            )
             .map((a) => mapApiPaymentAccount(a));
           setAssignedAccounts(mapped);
           setDeclaredOpeningByAccountId((prev) => {
@@ -162,13 +182,17 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
           });
         }
       })
-      .catch(() => {
-        // Never substitute fake shift/account data on API failure
+      .catch((err: any) => {
+        if (!mounted) return;
+        setLoadError(err?.message || 'Unable to load shift, counter, or account data from server.');
+      })
+      .finally(() => {
+        if (mounted) setIsLoading(false);
       });
     return () => {
       mounted = false;
     };
-  }, [branchId, userId, branchName]);
+  }, [branchId, userId, branchName, reloadTick]);
 
   const selectedCounter = useMemo(
     () => counters.find((c) => c.id === selectedCounterId) || counters[0],
@@ -295,6 +319,30 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
         </p>
       </div>
 
+      {!branchId && (
+        <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-medium flex items-start gap-2 shadow-2xs">
+          <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
+          <span>No branch is assigned to your user account. Contact your Admin or Super Admin to assign a branch before starting a shift.</span>
+        </div>
+      )}
+
+      {loadError && (
+        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 font-medium flex items-center justify-between gap-2 shadow-2xs">
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
+            <span>{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setReloadTick((t) => t + 1)}
+            disabled={isLoading}
+            className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            {isLoading ? 'Retrying...' : 'Retry'}
+          </button>
+        </div>
+      )}
+
       {!activeShift ? (
         <div className="space-y-4">
           {startError && (
@@ -332,9 +380,16 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
               <select
                 value={selectedCounterId}
                 onChange={(e) => setSelectedCounterId(e.target.value)}
-                className="w-full h-11 px-3 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:border-orange-500"
+                disabled={!branchId || isLoading || Boolean(loadError) || counters.length === 0}
+                className="w-full h-11 px-3 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-50 disabled:text-slate-500"
               >
-                {counters.length === 0 ? (
+                {!branchId ? (
+                  <option value="">No branch assigned to user</option>
+                ) : isLoading ? (
+                  <option value="">Loading active counters...</option>
+                ) : loadError ? (
+                  <option value="">Unable to load counters (retry above)</option>
+                ) : counters.length === 0 ? (
                   <option value="">No active counters available</option>
                 ) : (
                   counters.map((c) => (
@@ -344,6 +399,11 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
                   ))
                 )}
               </select>
+              {branchId && !isLoading && !loadError && counters.length === 0 && (
+                <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mt-1.5">
+                  No active register counters are configured for {branchName}. Ask your Admin or Super Admin to create or activate a counter in Shifts → Counters before starting a shift.
+                </p>
+              )}
             </div>
 
             <div className="pt-2 border-t border-slate-100">
@@ -427,7 +487,8 @@ export const SalesShiftScreen: React.FC<SalesShiftScreenProps> = ({ onNavigateTa
             <button
               type="button"
               onClick={handleOpenConfirmModal}
-              className="w-full h-12 rounded-xl bg-orange-500 hover:bg-orange-600 active:scale-98 text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-xs transition-all cursor-pointer mt-2"
+              disabled={!branchId || isLoading || Boolean(loadError) || counters.length === 0}
+              className="w-full h-12 rounded-xl bg-orange-500 hover:bg-orange-600 active:scale-98 text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-xs transition-all cursor-pointer mt-2 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Play className="h-4 w-4 fill-current" />
               <span>Start Counter Shift</span>

@@ -49,6 +49,43 @@ export const PurchasesScreen: React.FC<{
   const { currentBranchId, branches, canSwitchBranch, setCurrentBranch } = useBranch();
   const { session } = useAuth();
   const isSuperAdmin = session?.user.role === 'SUPER_ADMIN';
+  const isAdmin = session?.user.role === 'ADMIN';
+  const permSet = new Set<string>(session?.permissions || []);
+  const hasAnyPerm = (...keys: string[]) =>
+    isSuperAdmin ||
+    (isAdmin && (permSet.size === 0 || permSet.has('*') || keys.some((k) => permSet.has(k))));
+  const canCreatePurchase = hasAnyPerm('CREATE_PURCHASE', 'MANAGE_PURCHASES');
+  const canViewPurchases = hasAnyPerm(
+    'VIEW_PURCHASES',
+    'CREATE_PURCHASE',
+    'MANAGE_PURCHASES',
+    'PAY_SUPPLIER',
+    'CREATE_PURCHASE_RETURN'
+  );
+  const canManageSuppliers = hasAnyPerm('MANAGE_SUPPLIERS', 'MANAGE_PURCHASES');
+  const canViewSuppliers = hasAnyPerm(
+    'VIEW_SUPPLIERS',
+    'MANAGE_SUPPLIERS',
+    'MANAGE_PURCHASES',
+    'VIEW_PURCHASES',
+    'CREATE_PURCHASE',
+    'PAY_SUPPLIER'
+  );
+  const canViewSupplierLedger = hasAnyPerm(
+    'VIEW_SUPPLIER_LEDGER',
+    'VIEW_SUPPLIERS',
+    'MANAGE_SUPPLIERS',
+    'MANAGE_PURCHASES'
+  );
+  const canPaySupplier = hasAnyPerm('PAY_SUPPLIER', 'MANAGE_PURCHASES');
+  const canViewPayments = hasAnyPerm(
+    'PAY_SUPPLIER',
+    'VIEW_PURCHASES',
+    'MANAGE_PURCHASES',
+    'VIEW_SUPPLIER_LEDGER'
+  );
+  const canCreateReturn = hasAnyPerm('CREATE_PURCHASE_RETURN', 'MANAGE_PURCHASES');
+  const canViewReturns = hasAnyPerm('CREATE_PURCHASE_RETURN', 'VIEW_PURCHASES', 'MANAGE_PURCHASES');
 
   // 5 Consolidated Tabs (Purchases, Suppliers, Ledger, Payments, Returns)
   const [activeTab, setActiveTab] = useState<'purchases' | 'suppliers' | 'ledger' | 'payments' | 'returns'>(
@@ -100,11 +137,25 @@ export const PurchasesScreen: React.FC<{
     let active = true;
     setLoadError(null);
     const branchScope = currentBranchId === 'ALL' ? undefined : currentBranchId;
+    if (!canViewSuppliers && !canViewPurchases && !canViewPayments && !canViewReturns) {
+      setLoadError('You do not have permission to view purchases or supplier records.');
+      return () => {
+        active = false;
+      };
+    }
     Promise.all([
-      purchaseApiService.listSuppliers(branchScope),
-      purchaseApiService.listPurchases(branchScope),
-      purchaseApiService.listSupplierPayments(branchScope),
-      purchaseApiService.listPurchaseReturns(branchScope),
+      canViewSuppliers
+        ? purchaseApiService.listSuppliers(branchScope)
+        : Promise.resolve({ suppliers: [] }),
+      canViewPurchases
+        ? purchaseApiService.listPurchases(branchScope)
+        : Promise.resolve({ purchases: [] }),
+      canViewPayments
+        ? purchaseApiService.listSupplierPayments(branchScope)
+        : Promise.resolve({ payments: [] }),
+      canViewReturns
+        ? purchaseApiService.listPurchaseReturns(branchScope)
+        : Promise.resolve({ returns: [] }),
     ])
       .then(async ([supRes, purRes, payRes, retRes]) => {
         if (!active) return;
@@ -124,7 +175,7 @@ export const PurchasesScreen: React.FC<{
         if (retRes?.returns) {
           setReturns(retRes.returns.map((r) => mapApiPurchaseReturn(r)));
         }
-        if (mappedSups.length > 0) {
+        if (mappedSups.length > 0 && canViewSupplierLedger) {
           let totalLedgerPayable = 0;
           const balanceMap: Record<string, number> = {};
           const ledgerResults = await Promise.all(
@@ -184,7 +235,15 @@ export const PurchasesScreen: React.FC<{
     return () => {
       active = false;
     };
-  }, [currentBranchId, reloadTick]);
+  }, [
+    currentBranchId,
+    reloadTick,
+    canViewSuppliers,
+    canViewPurchases,
+    canViewPayments,
+    canViewReturns,
+    canViewSupplierLedger,
+  ]);
 
   // Filtered Suppliers
   const filteredSuppliers = suppliers.filter((s) => {
@@ -269,14 +328,17 @@ export const PurchasesScreen: React.FC<{
 
         {/* Quick Actions in Header */}
         <div className="flex items-center gap-1.5 shrink-0">
-          <Button
-            size="sm"
-            onClick={() => openWorkflow('purchases/new')}
-            className="h-9 px-3 text-xs font-semibold bg-orange-500 hover:bg-orange-600 text-white shadow-2xs gap-1 cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Plus className="h-4 w-4 shrink-0" />
-            <span>New Purchase</span>
-          </Button>
+          {canCreatePurchase && (
+            <Button
+              size="sm"
+              onClick={() => openWorkflow('purchases/new')}
+              data-testid="purchases-new-button"
+              className="h-9 px-3 text-xs font-semibold bg-orange-500 hover:bg-orange-600 text-white shadow-2xs gap-1 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Plus className="h-4 w-4 shrink-0" />
+              <span>New Purchase</span>
+            </Button>
+          )}
         </div>
       </div>
 
@@ -436,13 +498,15 @@ export const PurchasesScreen: React.FC<{
             <div className="p-8 text-center bg-white rounded-xl border border-slate-200 text-slate-400 text-xs space-y-2">
               <ShoppingCart className="h-8 w-8 mx-auto text-slate-300" />
               <p>No purchase records found matching your filters.</p>
-              <Button
-                size="sm"
-                onClick={() => openWorkflow('purchases/new')}
-                className="mt-2 text-xs bg-orange-500 text-white"
-              >
-                Record First Purchase
-              </Button>
+              {canCreatePurchase && (
+                <Button
+                  size="sm"
+                  onClick={() => openWorkflow('purchases/new')}
+                  className="mt-2 text-xs bg-orange-500 text-white"
+                >
+                  Record First Purchase
+                </Button>
+              )}
             </div>
           ) : (
             filteredPurchases.map((pur) => (
@@ -511,27 +575,32 @@ export const PurchasesScreen: React.FC<{
             <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
               Vendor Directory ({filteredSuppliers.length})
             </span>
-            <button
-              type="button"
-              onClick={() => openWorkflow('purchases/supplier/new')}
-              className="text-[11px] font-semibold text-orange-600 flex items-center gap-1 cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Add Vendor
-            </button>
+            {canManageSuppliers && (
+              <button
+                type="button"
+                onClick={() => openWorkflow('purchases/supplier/new')}
+                data-testid="purchases-add-vendor-button"
+                className="text-[11px] font-semibold text-orange-600 flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add Vendor
+              </button>
+            )}
           </div>
 
           {filteredSuppliers.length === 0 ? (
             <div className="p-8 text-center bg-white rounded-xl border border-slate-200 text-slate-400 text-xs space-y-2">
               <Building2 className="h-8 w-8 mx-auto text-slate-300" />
               <p>No supplier records found.</p>
-              <Button
-                size="sm"
-                onClick={() => openWorkflow('purchases/supplier/new')}
-                className="mt-2 text-xs bg-orange-500 text-white"
-              >
-                Register First Supplier
-              </Button>
+              {canManageSuppliers && (
+                <Button
+                  size="sm"
+                  onClick={() => openWorkflow('purchases/supplier/new')}
+                  className="mt-2 text-xs bg-orange-500 text-white"
+                >
+                  Register First Supplier
+                </Button>
+              )}
             </div>
           ) : (
             filteredSuppliers.map((s) => {
@@ -601,27 +670,31 @@ export const PurchasesScreen: React.FC<{
             <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
               Purchase Returns ({filteredReturns.length})
             </span>
-            <button
-              type="button"
-              onClick={() => openWorkflow('purchases/return?from=purchases')}
-              className="text-[11px] font-semibold text-rose-600 flex items-center gap-1 cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              New Return
-            </button>
+            {canCreateReturn && (
+              <button
+                type="button"
+                onClick={() => openWorkflow('purchases/return?from=purchases')}
+                className="text-[11px] font-semibold text-rose-600 flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                New Return
+              </button>
+            )}
           </div>
 
           {filteredReturns.length === 0 ? (
             <div className="p-8 text-center bg-white rounded-xl border border-slate-200 text-slate-400 text-xs space-y-2">
               <RotateCcw className="h-8 w-8 mx-auto text-slate-300" />
               <p>No purchase return records.</p>
-              <Button
-                size="sm"
-                onClick={() => openWorkflow('purchases/return?from=purchases')}
-                className="mt-2 text-xs bg-rose-600 text-white"
-              >
-                Record Return
-              </Button>
+              {canCreateReturn && (
+                <Button
+                  size="sm"
+                  onClick={() => openWorkflow('purchases/return?from=purchases')}
+                  className="mt-2 text-xs bg-rose-600 text-white"
+                >
+                  Record Return
+                </Button>
+              )}
             </div>
           ) : (
             filteredReturns.map((r) => (
@@ -729,47 +802,75 @@ export const PurchasesScreen: React.FC<{
 
       {/* TAB E: SUPPLIER PAYMENTS */}
       {activeTab === 'payments' && (
-        <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden shadow-2xs">
-          {(() => {
-            const q = searchQuery.toLowerCase().trim();
-            const filteredPays = payments.filter((p) => {
-              const supName = String(p.supplier?.name || p.supplierName || '').toLowerCase();
-              return !q
-                ? true
-                : supName.includes(q) ||
-                    String(p.paymentNo || '').toLowerCase().includes(q) ||
-                    String(p.reference || '').toLowerCase().includes(q);
-            });
-            if (filteredPays.length === 0) {
-              return (
-                <div className="p-8 text-center text-xs text-slate-400">
-                  No supplier payments posted yet.
-                </div>
-              );
-            }
-            return filteredPays.map((pay) => (
-              <div
-                key={pay.id}
-                onClick={() => pay.supplierId && openWorkflow(`purchases/suppliers/${encodeURIComponent(pay.supplierId)}`)}
-                className="p-3.5 flex items-center justify-between gap-2 text-xs hover:bg-slate-50 cursor-pointer"
+        <div className="space-y-2">
+          <div className="flex items-center justify-between px-0.5">
+            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+              Supplier Payments ({payments.length})
+            </span>
+            {canPaySupplier && (
+              <button
+                type="button"
+                onClick={() => openWorkflow('purchases/pay-supplier')}
+                data-testid="purchases-pay-supplier-button"
+                className="text-[11px] font-semibold text-emerald-700 hover:text-emerald-800 flex items-center gap-1 cursor-pointer"
               >
-                <div className="min-w-0">
-                  <span className="font-semibold text-slate-900 block truncate">
-                    {pay.paymentNo} · {pay.supplier?.name || 'Supplier'}
-                  </span>
-                  <span className="text-[10px] text-slate-500 font-mono block truncate">
-                    {pay.paymentAccountName || pay.paymentMethod}
-                    {pay.reference ? ` · ${pay.reference}` : ''}
-                    {pay.paidByName ? ` · Paid by ${pay.paidByName}` : ''}
-                  </span>
-                  <span className="text-[10px] text-slate-400 font-mono">
-                    {new Date(pay.paymentDate || pay.createdAt).toLocaleString()}
-                  </span>
+                <Plus className="h-3.5 w-3.5" />
+                Pay Supplier
+              </button>
+            )}
+          </div>
+          <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden shadow-2xs">
+            {(() => {
+              const q = searchQuery.toLowerCase().trim();
+              const filteredPays = payments.filter((p) => {
+                const supName = String(p.supplier?.name || p.supplierName || '').toLowerCase();
+                return !q
+                  ? true
+                  : supName.includes(q) ||
+                      String(p.paymentNo || '').toLowerCase().includes(q) ||
+                      String(p.reference || '').toLowerCase().includes(q);
+              });
+              if (filteredPays.length === 0) {
+                return (
+                  <div className="p-8 text-center text-xs text-slate-400 space-y-2">
+                    <Wallet className="h-8 w-8 mx-auto text-slate-300" />
+                    <p>No supplier payments posted yet.</p>
+                    {canPaySupplier && (
+                      <Button
+                        size="sm"
+                        onClick={() => openWorkflow('purchases/pay-supplier')}
+                        className="mt-2 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                      >
+                        Pay Supplier
+                      </Button>
+                    )}
+                  </div>
+                );
+              }
+              return filteredPays.map((pay) => (
+                <div
+                  key={pay.id}
+                  onClick={() => pay.supplierId && openWorkflow(`purchases/suppliers/${encodeURIComponent(pay.supplierId)}`)}
+                  className="p-3.5 flex items-center justify-between gap-2 text-xs hover:bg-slate-50 cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <span className="font-semibold text-slate-900 block truncate">
+                      {pay.paymentNo} · {pay.supplier?.name || 'Supplier'}
+                    </span>
+                    <span className="text-[10px] text-slate-500 font-mono block truncate">
+                      {pay.paymentAccountName || pay.paymentMethod}
+                      {pay.reference ? ` · ${pay.reference}` : ''}
+                      {pay.paidByName ? ` · Paid by ${pay.paidByName}` : ''}
+                    </span>
+                    <span className="text-[10px] text-slate-400 font-mono">
+                      {new Date(pay.paymentDate || pay.createdAt).toLocaleString()}
+                    </span>
+                  </div>
+                  <CurrencyText amount={Number(pay.amount || 0)} size="sm" className="text-emerald-700 font-semibold shrink-0" />
                 </div>
-                <CurrencyText amount={Number(pay.amount || 0)} size="sm" className="text-emerald-700 font-semibold shrink-0" />
-              </div>
-            ));
-          })()}
+              ));
+            })()}
+          </div>
         </div>
       )}
     </div>

@@ -5,13 +5,9 @@ import { CurrencyText } from '../../components/ui/currency-text';
 import { accountApiService } from '../../services/account/accountApiService';
 import { salesApiService } from '../../services/sales/salesApiService';
 import { mapApiPaymentAccount } from '../../services/api/domainMappers';
-import {
-  PaymentAccount,
-} from '../../services/account/paymentAccountMockService';
-import {
-  AccountLedgerEntry,
-} from '../../services/account/accountLedgerMockService';
-import { ShiftRecord } from '../../services/shift/shiftMockService';
+import type { PaymentAccount } from '../../services/account/paymentAccountMockService';
+import type { AccountLedgerEntry } from '../../services/account/accountLedgerMockService';
+import type { ShiftRecord } from '../../services/shift/shiftMockService';
 import {
   Wallet,
   Smartphone,
@@ -37,7 +33,7 @@ import { cn } from '../../utils/cn';
 export const SalesBalanceScreen: React.FC = () => {
   const { session } = useAuth();
   const { currentBranch } = useBranch();
-  const userId = session?.user.id || 'usr-sales-001';
+  const userId = session?.user.id || '';
   const branchId = session?.assignedBranch || '';
 
   const [activeTab, setActiveTab] = useState<'CUSTODY' | 'RECONCILIATION' | 'CALCULATOR' | 'LEDGER'>('CUSTODY');
@@ -61,7 +57,7 @@ export const SalesBalanceScreen: React.FC = () => {
   });
 
   useEffect(() => {
-    if (!branchId) return;
+    if (!branchId || !userId) return;
     let active = true;
     Promise.all([
       accountApiService.listAccounts(branchId),

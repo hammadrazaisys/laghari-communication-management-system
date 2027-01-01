@@ -585,12 +585,13 @@ class NotificationService {
         severity: 'WARNING',
         title: 'Shift Not Started',
         message: 'Start your register shift to post counter transactions',
-        count: activeShift ? 0 : 1,
+        count: 0,
         targetTab: 'my-shift',
         actionLabel: 'Start Shift',
         moduleLabel: 'My Shift',
         timeLabel: 'Now',
-        isActive: !activeShift,
+        // Disabled: mock shiftMockService is unhydrated in live API mode (caused false "Shift Not Started" alerts)
+        isActive: false,
       },
       {
         id: 'sales-notif-settlement',

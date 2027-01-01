@@ -9,7 +9,7 @@ export const customerService = {
   async listCustomers(auth: AuthContext, query: { branchId?: string; search?: string; status?: any }) {
     const scopeBranch = resolveOperationalBranch(auth, query.branchId, false);
     const q = query.search?.trim();
-    return prisma.customer.findMany({
+    const customers = await prisma.customer.findMany({
       where: {
         ...(scopeBranch === 'ALL' ? {} : { OR: [{ branchId: scopeBranch }, { branchId: null }] }),
         ...(query.status ? { status: query.status } : {}),
@@ -25,15 +25,56 @@ export const customerService = {
       },
       orderBy: { createdAt: 'desc' },
     });
+
+    if (customers.length === 0) return [];
+
+    // Canonical outstanding balance aggregated directly from CustomerLedgerEntry (matches getCustomerLedger)
+    const ledgerSums = await prisma.customerLedgerEntry.groupBy({
+      by: ['customerId'],
+      where: {
+        customerId: { in: customers.map((c) => c.id) },
+        ...(scopeBranch === 'ALL' ? {} : { branchId: scopeBranch }),
+      },
+      _sum: { debit: true, credit: true },
+    });
+
+    const balanceByCustomerId = new Map<string, number>();
+    for (const row of ledgerSums) {
+      const bal = roundMoney(Number(row._sum.debit || 0) - Number(row._sum.credit || 0));
+      balanceByCustomerId.set(row.customerId, bal);
+    }
+
+    return customers.map((c) => {
+      const outstandingBalance = balanceByCustomerId.get(c.id) ?? 0;
+      return {
+        ...c,
+        outstandingBalance,
+        currentBalance: outstandingBalance,
+      };
+    });
   },
 
   async getCustomerById(auth: AuthContext, id: string) {
     const customer = await prisma.customer.findUnique({ where: { id } });
     if (!customer) throw new AppError(404, 'Customer not found.', 'NOT_FOUND');
-    if (customer.branchId) {
-      resolveOperationalBranch(auth, customer.branchId, false);
-    }
-    return customer;
+    const scopeBranch = customer.branchId
+      ? resolveOperationalBranch(auth, customer.branchId, false)
+      : resolveOperationalBranch(auth, undefined, false);
+    const agg = await prisma.customerLedgerEntry.aggregate({
+      where: {
+        customerId: id,
+        ...(scopeBranch === 'ALL' ? {} : { branchId: scopeBranch }),
+      },
+      _sum: { debit: true, credit: true },
+    });
+    const outstandingBalance = roundMoney(
+      Number(agg._sum.debit || 0) - Number(agg._sum.credit || 0)
+    );
+    return {
+      ...customer,
+      outstandingBalance,
+      currentBalance: outstandingBalance,
+    };
   },
 
   async createCustomer(

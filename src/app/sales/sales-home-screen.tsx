@@ -5,14 +5,14 @@ import { salesApiService } from '../../services/sales/salesApiService';
 import { accountApiService } from '../../services/account/accountApiService';
 import { mapApiPaymentAccount } from '../../services/api/domainMappers';
 import { moneyServicesApiService } from '../../services/moneyService/moneyServicesApiService';
+import { expenseApiService } from '../../services/expense/expenseApiService';
+import { shiftApiService } from '../../services/shift/shiftApiService';
 import { CurrencyText } from '../../components/ui/currency-text';
 import { AppIcon } from '../../components/ui/app-icon';
-import { salesMockService, SalesCounterState } from '../../services/sales/salesMockService';
-import { moneyServiceMockService } from '../../services/moneyService/moneyServiceMockService';
-import { easyLoadMockService, EasyLoadTransaction } from '../../services/easyLoad/easyLoadMockService';
-import { shiftMockService, ShiftRecord } from '../../services/shift/shiftMockService';
-import { settlementMockService, SettlementRecord } from '../../services/settlement/settlementMockService';
-import { paymentAccountMockService, PaymentAccount } from '../../services/account/paymentAccountMockService';
+import type { EasyLoadTransaction } from '../../services/easyLoad/easyLoadMockService';
+import type { ShiftRecord } from '../../services/shift/shiftMockService';
+import type { SettlementRecord } from '../../services/settlement/settlementMockService';
+import type { PaymentAccount } from '../../services/account/paymentAccountMockService';
 import { MoneyServiceTransaction } from '../../types/moneyService';
 import { SalesInvoice } from '../../types/sales';
 import { hasPermission } from '../../utils/permissions';
@@ -39,15 +39,27 @@ export interface SalesHomeScreenProps {
   onNavigateTab: (tabId: string) => void;
 }
 
+function toLocalDateKey(isoOrDate?: string | Date | null): string {
+  if (!isoOrDate) return '';
+  const d = isoOrDate instanceof Date ? isoOrDate : new Date(isoOrDate);
+  if (Number.isNaN(d.getTime())) return String(isoOrDate).slice(0, 10);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 export const SalesHomeScreen: React.FC<SalesHomeScreenProps> = ({ onNavigateTab }) => {
   const { session } = useAuth();
   const { currentBranch } = useBranch();
-  const userId = session?.user.id || 'usr-sales-001';
+  const userId = session?.user.id || '';
+  const isSalesRole = session?.user.role === 'SALES';
   const branchId = session?.assignedBranch || '';
 
-  const [recentInvoices, setRecentInvoices] = useState<SalesInvoice[]>([]);
-  const [recentMoneyTxns, setRecentMoneyTxns] = useState<MoneyServiceTransaction[]>([]);
-  const [recentLoadTxns, setRecentLoadTxns] = useState<EasyLoadTransaction[]>([]);
+  const [allSalesInvoices, setAllSalesInvoices] = useState<SalesInvoice[]>([]);
+  const [allMoneyTxns, setAllMoneyTxns] = useState<MoneyServiceTransaction[]>([]);
+  const [allLoadTxns, setAllLoadTxns] = useState<EasyLoadTransaction[]>([]);
+  const [recentExpenses, setRecentExpenses] = useState<any[]>([]);
   const [activeShift, setActiveShift] = useState<ShiftRecord | undefined>(undefined);
   const [mySettlements, setMySettlements] = useState<SettlementRecord[]>([]);
 
@@ -55,17 +67,40 @@ export const SalesHomeScreen: React.FC<SalesHomeScreenProps> = ({ onNavigateTab 
 
   const [activeBalanceSlide, setActiveBalanceSlide] = useState(0);
   const [shiftPromptNotice, setShiftPromptNotice] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
   const balanceCarouselRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!session?.token) return;
+    if (!session?.token || !userId) {
+      setActiveShift(undefined);
+      setLoadError(null);
+      setIsLoading(false);
+      return;
+    }
+    if (!branchId) {
+      setActiveShift(undefined);
+      setLoadError(null);
+      setIsLoading(false);
+      return;
+    }
+    let mounted = true;
+    setIsLoading(true);
+    setLoadError(null);
+    const canAccessExpenses =
+      hasPermission(session, 'CREATE_EXPENSE') || hasPermission(session, 'VIEW_EXPENSES');
     Promise.all([
       salesApiService.getActiveShift(branchId),
       accountApiService.listAccounts(branchId),
       salesApiService.listSales(branchId),
       moneyServicesApiService.listTransactions(branchId),
+      moneyServicesApiService.listEasyLoadTransactions({ branchId }),
+      canAccessExpenses ? expenseApiService.listExpenses(branchId) : Promise.resolve({ expenses: [] }),
+      shiftApiService.listSettlements({ branchId }),
     ])
-      .then(([shiftRes, accRes, salesRes, msRes]) => {
+      .then(([shiftRes, accRes, salesRes, msRes, elRes, expRes, setlRes]) => {
+        if (!mounted) return;
         if (shiftRes?.shift) {
           const openingCash = Number(shiftRes.shift.openingCash || 0);
           setActiveShift({
@@ -82,33 +117,49 @@ export const SalesHomeScreen: React.FC<SalesHomeScreenProps> = ({ onNavigateTab 
             openingBalances: { cash: openingCash, jazzCash: 0, easyPaisa: 0, loadWallet: 0, accounts: [] },
             expectedBalances: { cash: openingCash, jazzCash: 0, easyPaisa: 0, loadWallet: 0, accounts: [] },
           } as ShiftRecord);
+        } else {
+          setActiveShift(undefined);
         }
         if (accRes?.accounts) {
           setAssignedAccounts(
             accRes.accounts
-              .filter((a) => a.status === 'ACTIVE' && (a.assignedUserIds || []).includes(userId))
+              .filter(
+                (a) =>
+                  a.status === 'ACTIVE' &&
+                  !a.isManagementVault &&
+                  a.custodyTier !== 'MANAGEMENT_SAFE' &&
+                  (a.assignedUserIds || []).includes(userId)
+              )
               .map((a) => mapApiPaymentAccount(a))
           );
         }
         if (salesRes?.sales) {
-          setRecentInvoices(
-            salesRes.sales.slice(0, 20).map((s: any) => ({
+          const scopedSales = isSalesRole
+            ? salesRes.sales.filter((s: any) => s.soldById === userId)
+            : salesRes.sales;
+          setAllSalesInvoices(
+            scopedSales.map((s: any) => ({
               id: s.id,
               invoiceNo: s.invoiceNo || s.id,
               branchId: s.branchId,
               customerName: s.customerName || s.customer?.name || 'Walk-in Customer',
               grandTotal: Number(s.grandTotal || 0),
               paidAmount: Number(s.paidAmount || 0),
-              remainingDue: Number(s.outstandingAmt ?? 0),
+              remainingDue: Number(s.outstandingAmount ?? 0),
               paymentStatus: s.paymentStatus || 'PAID',
               status: s.status || 'POSTED',
               createdAt: s.createdAt || new Date().toISOString(),
             })) as any
           );
+        } else {
+          setAllSalesInvoices([]);
         }
         if (msRes?.transactions) {
-          setRecentMoneyTxns(
-            msRes.transactions.slice(0, 20).map((t: any) => ({
+          const scopedMs = isSalesRole
+            ? msRes.transactions.filter((t: any) => t.userId === userId)
+            : msRes.transactions;
+          setAllMoneyTxns(
+            scopedMs.map((t: any) => ({
               id: t.id,
               transactionNo: t.txnNo || t.transactionNo || t.id,
               transactionType: String(t.serviceType || t.transactionType || 'OTHER_SERVICE'),
@@ -123,12 +174,63 @@ export const SalesHomeScreen: React.FC<SalesHomeScreenProps> = ({ onNavigateTab 
               postedAt: t.createdAt || new Date().toISOString(),
             })) as any
           );
+        } else {
+          setAllMoneyTxns([]);
+        }
+        if (elRes?.transactions) {
+          const scopedEl = isSalesRole
+            ? elRes.transactions.filter((l: any) => l.userId === userId)
+            : elRes.transactions;
+          setAllLoadTxns(
+            scopedEl.map((l: any) => ({
+              id: l.id,
+              transactionNo: l.txnNo || l.id,
+              providerName: l.network?.name || l.network?.code || 'Network',
+              customerMobile: l.customerPhone || '',
+              faceValue: Number(l.loadAmount || 0),
+              customerCharged: Number(l.customerPaid ?? l.loadAmount ?? 0),
+              status: l.status || 'POSTED',
+              createdAt: l.createdAt || new Date().toISOString(),
+              postedAt: l.createdAt || new Date().toISOString(),
+            })) as any
+          );
+        } else {
+          setAllLoadTxns([]);
+        }
+        if (expRes?.expenses) {
+          const scopedExp = isSalesRole
+            ? expRes.expenses.filter((e: any) => e.userId === userId)
+            : expRes.expenses;
+          setRecentExpenses(scopedExp);
+        } else {
+          setRecentExpenses([]);
+        }
+        if (setlRes?.settlements) {
+          const scopedSetl = isSalesRole
+            ? setlRes.settlements.filter((st: any) => st.userId === userId)
+            : setlRes.settlements;
+          setMySettlements(
+            scopedSetl.map((st: any) => ({
+              ...st,
+              remainingAmount: Number(st.remainingCash ?? st.remainingAmount ?? st.submittedAmount ?? 0),
+              submittedAmount: Number(st.submittedAmount ?? 0),
+            })) as any
+          );
+        } else {
+          setMySettlements([]);
         }
       })
-      .catch(() => {
-        // Never substitute fake data on API failure
+      .catch((err: any) => {
+        if (!mounted) return;
+        setLoadError(err?.message || 'Unable to load sales dashboard data from server.');
+      })
+      .finally(() => {
+        if (mounted) setIsLoading(false);
       });
-  }, [userId, branchId]);
+    return () => {
+      mounted = false;
+    };
+  }, [userId, isSalesRole, branchId, session?.token, reloadTick]);
 
   const getGreeting = () => {
     const hour = new Date().getHours();
@@ -252,16 +354,23 @@ export const SalesHomeScreen: React.FC<SalesHomeScreenProps> = ({ onNavigateTab 
     },
   ];
 
-  // Live combined read-only Recent Counter Activity feed (canonical sources)
-  const todayKey = new Date().toISOString().slice(0, 10);
-  const todayInvoicesLive = recentInvoices.filter(
-    (inv) => inv.status !== 'REVERSED' && String(inv.createdAt || '').slice(0, 10) === todayKey
+  // Daily KPIs sum over complete scoped datasets; Recent Counter Activity stays capped at 20 per stream
+  const recentInvoices = useMemo(() => allSalesInvoices.slice(0, 20), [allSalesInvoices]);
+  const recentMoneyTxns = useMemo(() => allMoneyTxns.slice(0, 20), [allMoneyTxns]);
+  const recentLoadTxns = useMemo(() => allLoadTxns.slice(0, 20), [allLoadTxns]);
+
+  const todayKey = toLocalDateKey(new Date());
+  const todayInvoicesLive = allSalesInvoices.filter(
+    (inv) => inv.status !== 'REVERSED' && toLocalDateKey(inv.createdAt) === todayKey
   );
-  const todayMoneyLive = recentMoneyTxns.filter(
-    (t) => t.status === 'POSTED' && String(t.createdAt || '').slice(0, 10) === todayKey
+  const todayMoneyLive = allMoneyTxns.filter(
+    (t) => t.status === 'POSTED' && toLocalDateKey(t.createdAt) === todayKey
   );
-  const todayLoadLive = recentLoadTxns.filter(
-    (l) => l.status !== 'REVERSED' && String(l.createdAt || '').slice(0, 10) === todayKey
+  const todayLoadLive = allLoadTxns.filter(
+    (l) => l.status !== 'REVERSED' && toLocalDateKey(l.createdAt) === todayKey
+  );
+  const todayExpensesLive = recentExpenses.filter(
+    (e: any) => e.status !== 'REVERSED' && toLocalDateKey(e.expenseDate || e.createdAt) === todayKey
   );
   const salesState = {
     todayActivity: {
@@ -271,8 +380,8 @@ export const SalesHomeScreen: React.FC<SalesHomeScreenProps> = ({ onNavigateTab 
       moneyServicesCount: todayMoneyLive.length,
       easyLoadAmount: todayLoadLive.reduce((s, l) => s + Number(l.faceValue || 0), 0),
       easyLoadCount: todayLoadLive.length,
-      expensesAmount: 0,
-      expensesCount: 0,
+      expensesAmount: todayExpensesLive.reduce((s, e: any) => s + Number(e.amount || 0), 0),
+      expensesCount: todayExpensesLive.length,
     },
   };
 
@@ -315,25 +424,16 @@ export const SalesHomeScreen: React.FC<SalesHomeScreenProps> = ({ onNavigateTab 
       .slice(0, 6);
   }, [recentInvoices, recentMoneyTxns, recentLoadTxns]);
 
-  const suggestedCarry = useMemo(
-    () => ({
-      carryAmount: 0,
-      hasPendingCarry: false,
-      lastClosedAt: undefined as string | undefined,
-      sourceShiftNo: undefined as string | undefined,
-    }),
-    []
-  );
-
   const pendingSettlementSummary = useMemo(() => {
     const pending = mySettlements.filter(
       (s) =>
         s.status === 'PENDING_APPROVAL' ||
         s.status === 'SUBMITTED' ||
-        s.status === 'PARTIALLY_ACCEPTED'
+        s.status === 'PARTIALLY_ACCEPTED' ||
+        (s.status as string) === 'PENDING'
     );
     const totalPending = pending.reduce(
-      (sum, s) => sum + (s.remainingAmount ?? s.submittedAmount ?? 0),
+      (sum, s) => sum + Number((s as any).remainingCash ?? s.remainingAmount ?? s.submittedAmount ?? 0),
       0
     );
     return { count: pending.length, amount: totalPending };
@@ -375,6 +475,31 @@ export const SalesHomeScreen: React.FC<SalesHomeScreenProps> = ({ onNavigateTab 
           </span>
         </div>
       </div>
+
+      {/* MISSING BRANCH OR API ERROR BANNER */}
+      {!branchId && (
+        <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-medium flex items-start gap-2 shadow-2xs">
+          <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+          <span>No branch is assigned to your user account. Contact your Admin or Super Admin to assign a branch.</span>
+        </div>
+      )}
+
+      {loadError && (
+        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 font-medium flex items-center justify-between gap-2 shadow-2xs">
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+            <span>{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setReloadTick((t) => t + 1)}
+            disabled={isLoading}
+            className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            {isLoading ? 'Retrying...' : 'Retry'}
+          </button>
+        </div>
+      )}
 
       {/* SHIFT REQUIRED NOTICE BANNER (if operator tapped an action without starting shift) */}
       {shiftPromptNotice && (
@@ -418,7 +543,7 @@ export const SalesHomeScreen: React.FC<SalesHomeScreenProps> = ({ onNavigateTab 
                 Start your shift to begin transactions
               </h3>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                My Cash Custody: <strong className="text-slate-700">Rs {myCurrentCashCustody.toLocaleString()}</strong> · Suggested Carry: <strong className="text-slate-700">Rs {suggestedCarry.carryAmount.toLocaleString()}</strong>
+                My Cash Custody: <strong className="text-slate-700">Rs {myCurrentCashCustody.toLocaleString()}</strong>
               </p>
               {pendingSettlementSummary.count > 0 && (
                 <p className="text-[11px] text-amber-800 font-medium mt-0.5">
@@ -456,7 +581,7 @@ export const SalesHomeScreen: React.FC<SalesHomeScreenProps> = ({ onNavigateTab 
 
           <div className="mt-2 flex items-center justify-between text-xs">
             <div>
-              <p className="text-[11px] text-slate-500">Started: <strong>{activeShift.startedAt}</strong></p>
+              <p className="text-[11px] text-slate-500">Started: <strong>{new Date(activeShift.startedAt).toLocaleString('en-PK', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</strong></p>
               <p className="text-[11px] text-slate-500">Opening / Carry: <strong>Rs {Number(activeShift.openingBalances?.cash ?? 0).toLocaleString()}</strong></p>
               <p className="text-[11px] text-slate-500">My Cash Custody: <strong>Rs {myCurrentCashCustody.toLocaleString()}</strong></p>
             </div>

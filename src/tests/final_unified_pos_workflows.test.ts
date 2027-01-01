@@ -704,13 +704,14 @@ async function runTests() {
     'SalesHistoryScreen navigates to full detail pages for Sales & Money Services and opens Easy Load quick receipt'
   );
 
-  // O: SalesHome live counter feed
+  // O: SalesHome live counter feed (now wired to canonical backend APIs, zero mock services)
   assert(
     salesHomeSource.includes('recentCounterActivity') &&
-    salesHomeSource.includes('moneyServiceMockService') &&
-    salesHomeSource.includes('easyLoadMockService') &&
+    salesHomeSource.includes('salesApiService') &&
+    salesHomeSource.includes('moneyServicesApiService') &&
+    salesHomeSource.includes('listEasyLoadTransactions') &&
     salesHomeSource.includes('Recent Counter Activity'),
-    'SalesHomeScreen builds live read-only Recent Counter Activity from canonical Sales, Money, and Easy Load services'
+    'SalesHomeScreen builds live read-only Recent Counter Activity from canonical Sales, Money, and Easy Load APIs'
   );
 
   // P: More Drawer & Expenses RBAC
@@ -862,7 +863,7 @@ async function runTests() {
   assert(
     !emptyPosHtml.includes('data-testid="pos-view-cart-cta"') &&
       posSource.includes('if (cartItems.length === 0) return;') &&
-      posSource.includes('disabled={cartItems.length === 0}'),
+      /disabled=\{[^}]*cartItems\.length === 0/.test(posSource),
     'E: Empty cart hides View Cart CTA and blocks empty checkout continuation'
   );
 
@@ -945,9 +946,10 @@ async function runTests() {
 
   // Case H (Idempotent Sale Posting: same idempotencyKey posts ONE invoice and ONE stock deduction)
   const br1Shift =
-    shiftMockService.getShifts('BR-001', 'ACTIVE')[0] ||
+    shiftMockService.getActiveShiftForUser(salesUser.id) ||
+    shiftMockService.getShifts('BR-001', 'ACTIVE').find((s) => s.userId === salesUser.id) ||
     shiftMockService.startShift({
-      userId: 'USR-SL-001',
+      userId: salesUser.id,
       userName: 'Counter Sales User',
       branchId: 'BR-001',
       branchName: 'Main Branch',
@@ -955,9 +957,12 @@ async function runTests() {
       counterName: 'Counter 1',
       openingCash: 5000,
     }).shift!;
-  const cashAccBr1 = paymentAccountMockService
-    .getAccounts('BR-001')
-    .find((a) => a.status === 'ACTIVE' && a.type === 'PHYSICAL_CASH')!;
+  const cashAccBr1 = paymentAccountMockService.getAuthorizedPosAccounts(
+    br1Shift.userId,
+    'SALES',
+    'BR-001',
+    'CASH'
+  )[0]!;
   const stockBefore = inventoryStockService.getAvailableQuantity(nonSerializedProd.id, 'BR-001');
   const invoicesBefore = salesMockService.getAllInvoices('BR-001').length;
   const movementsBefore = stockMovementMockService.getMovementsByProduct(

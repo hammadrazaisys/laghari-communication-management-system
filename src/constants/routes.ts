@@ -220,17 +220,27 @@ export function resolveRouteAccess(
         subRoute === 'masters' ||
         (subRoute === 'product' && Boolean(subAction)))
     ) {
+      const requiredPerms: string[] =
+        subRoute === 'masters'
+          ? ['MANAGE_PRODUCT_CATEGORIES', 'MANAGE_BRANDS', 'MANAGE_PRODUCTS', 'MANAGE_INVENTORY']
+          : subRoute === 'add-product'
+            ? ['MANAGE_PRODUCTS', 'MANAGE_INVENTORY']
+            : subRoute === 'bulk-import'
+              ? ['CREATE_OPENING_STOCK', 'MANAGE_PRODUCTS', 'MANAGE_INVENTORY']
+              : subRoute === 'adjustment'
+                ? ['CREATE_STOCK_ADJUSTMENT', 'APPROVE_STOCK_ADJUSTMENT', 'MANAGE_INVENTORY']
+                : subRoute === 'physical-count'
+                  ? ['CREATE_PHYSICAL_COUNT', 'APPROVE_PHYSICAL_COUNT', 'MANAGE_INVENTORY']
+                  : subRoute === 'transfer'
+                    ? ['CREATE_BRANCH_TRANSFER', 'DISPATCH_BRANCH_TRANSFER', 'RECEIVE_BRANCH_TRANSFER', 'MANAGE_INVENTORY']
+                    : subRoute === 'ledger'
+                      ? ['VIEW_STOCK_LEDGER', 'VIEW_INVENTORY', 'MANAGE_INVENTORY']
+                      : ['VIEW_INVENTORY', 'MANAGE_PRODUCTS', 'MANAGE_INVENTORY'];
       const canAccess =
+        isSuperAdmin ||
         perms.size === 0 ||
-        perms.has('MANAGE_INVENTORY') ||
-        perms.has('MANAGE_PRODUCTS') ||
-        perms.has('MANAGE_PRODUCT_CATEGORIES') ||
-        perms.has('MANAGE_BRANDS') ||
-        perms.has('VIEW_INVENTORY') ||
-        perms.has('VIEW_STOCK_LEDGER') ||
-        perms.has('CREATE_BRANCH_TRANSFER') ||
-        perms.has('CREATE_PHYSICAL_COUNT') ||
-        perms.has('CREATE_STOCK_ADJUSTMENT');
+        perms.has('*') ||
+        requiredPerms.some((p) => perms.has(p));
       if (!canAccess) {
         return {
           allowed: false,
@@ -247,16 +257,23 @@ export function resolveRouteAccess(
     }
 
     if (rawTab === 'purchases' && subRoute) {
+      const requiredPurchasePerms: string[] =
+        subRoute === 'new'
+          ? ['CREATE_PURCHASE', 'MANAGE_PURCHASES']
+          : subRoute === 'return'
+            ? ['CREATE_PURCHASE_RETURN', 'MANAGE_PURCHASES']
+            : subRoute === 'pay-supplier'
+              ? ['PAY_SUPPLIER', 'MANAGE_PURCHASES']
+              : subRoute === 'supplier' && (subAction === 'new' || subAction === 'edit')
+                ? ['MANAGE_SUPPLIERS', 'MANAGE_PURCHASES']
+                : subRoute === 'suppliers' && subAction
+                  ? ['VIEW_SUPPLIER_LEDGER', 'VIEW_SUPPLIERS', 'MANAGE_SUPPLIERS', 'MANAGE_PURCHASES']
+                  : ['VIEW_PURCHASES', 'CREATE_PURCHASE', 'MANAGE_PURCHASES', 'PAY_SUPPLIER', 'CREATE_PURCHASE_RETURN'];
       const canPurchase =
+        isSuperAdmin ||
         perms.size === 0 ||
-        perms.has('MANAGE_PURCHASES') ||
-        perms.has('VIEW_PURCHASES') ||
-        perms.has('CREATE_PURCHASE') ||
-        perms.has('CREATE_PURCHASE_RETURN') ||
-        perms.has('PAY_SUPPLIER') ||
-        perms.has('VIEW_SUPPLIERS') ||
-        perms.has('MANAGE_SUPPLIERS') ||
-        perms.has('VIEW_SUPPLIER_LEDGER');
+        perms.has('*') ||
+        requiredPurchasePerms.some((p) => perms.has(p));
       if (!canPurchase) {
         return {
           allowed: false,

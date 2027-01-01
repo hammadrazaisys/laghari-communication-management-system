@@ -26,6 +26,7 @@ import {
 import { cn } from '../../utils/cn';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
+import { hasPermission } from '../../utils/permissions';
 import { DateRangeFilter } from '../../types/reports';
 import { reportDateRangeService } from '../../services/reports/reportDateRangeService';
 import { salesApiService } from '../../services/sales/salesApiService';
@@ -42,12 +43,36 @@ import { Badge } from '../../components/ui/badge';
 function inDateRange(iso: string | undefined, range: DateRangeFilter): boolean {
   if (!iso) return false;
   const t = new Date(iso).getTime();
-  const start = new Date(range.startDate).getTime();
-  const end = new Date(range.endDate).getTime();
-  if (Number.isNaN(t)) return true;
+  if (Number.isNaN(t)) return false;
+
+  let start = NaN;
+  let end = NaN;
+
+  if (range.startDate) {
+    const [y, m, d] = range.startDate.split('-').map(Number);
+    start = y && m && d ? new Date(y, m - 1, d, 0, 0, 0, 0).getTime() : new Date(range.startDate).getTime();
+  }
+  if (range.endDate) {
+    const [y, m, d] = range.endDate.split('-').map(Number);
+    end = y && m && d ? new Date(y, m - 1, d, 23, 59, 59, 999).getTime() : new Date(range.endDate).getTime();
+  }
+
   if (!Number.isNaN(start) && t < start) return false;
   if (!Number.isNaN(end) && t > end) return false;
   return true;
+}
+
+function formatReportTs(iso?: string): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('en-PK', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
 function isUserMatch(recordUser?: string, targetUser?: string): boolean {
@@ -69,12 +94,30 @@ export interface SalesReportsScreenProps {
   onBackToHome?: () => void;
 }
 
+function formatPaymentLabel(payments: any[], fallbackMethod?: string): string {
+  const legs = Array.isArray(payments)
+    ? payments.filter((p) => p && (p.paymentMethod || p.method))
+    : [];
+  if (legs.length > 1) {
+    const methods = Array.from(
+      new Set(legs.map((p) => String(p.paymentMethod || p.method).toUpperCase()))
+    );
+    return methods.length > 1 ? `SPLIT (${methods.join(' + ')})` : `SPLIT (${methods[0]})`;
+  }
+  if (legs.length === 1) {
+    return String(legs[0].paymentMethod || legs[0].method).toUpperCase();
+  }
+  return fallbackMethod ? String(fallbackMethod).toUpperCase() : 'UNPAID';
+}
+
 export const SalesReportsScreen: React.FC<SalesReportsScreenProps> = () => {
   const { session } = useAuth();
   const { currentBranchId, branches } = useBranch();
-  const userId = session?.user.id || 'usr-sales-001';
+  const userId = session?.user.id || '';
   const branchId = session?.assignedBranch || currentBranchId || '';
   const branchName = branches.find((b) => b.id === branchId)?.name || 'Selected Branch';
+  const canViewExpenses =
+    hasPermission(session, 'VIEW_EXPENSES') || hasPermission(session, 'CREATE_EXPENSE');
 
   const [dateRange, setDateRange] = useState<DateRangeFilter>(() =>
     reportDateRangeService.getDateRange('TODAY')
@@ -92,14 +135,16 @@ export const SalesReportsScreen: React.FC<SalesReportsScreenProps> = () => {
   const [isLoading, setIsLoading] = useState(false);
 
   useEffect(() => {
-    if (!session?.token || !branchId) return;
+    if (!session?.token || !userId || !branchId) return;
     let active = true;
     setIsLoading(true);
     Promise.all([
       salesApiService.listSales(branchId).catch(() => ({ sales: [] })),
       moneyServicesApiService.listTransactions(branchId).catch(() => ({ transactions: [] })),
       moneyServicesApiService.listEasyLoadTransactions({ branchId }).catch(() => ({ transactions: [] })),
-      expenseApiService.listExpenses(branchId).catch(() => ({ expenses: [] })),
+      canViewExpenses
+        ? expenseApiService.listExpenses(branchId).catch(() => ({ expenses: [] }))
+        : Promise.resolve({ expenses: [] }),
       shiftApiService.listShifts({ branchId }).catch(() => ({ shifts: [] })),
       shiftApiService.listSettlements({ branchId }).catch(() => ({ settlements: [] })),
     ]).then(([salesRes, msRes, loadRes, expRes, shiftRes, setRes]) => {
@@ -115,7 +160,7 @@ export const SalesReportsScreen: React.FC<SalesReportsScreenProps> = () => {
     return () => {
       active = false;
     };
-  }, [session?.token, branchId]);
+  }, [session?.token, branchId, canViewExpenses]);
 
   const myInvoices = useMemo(
     () =>
@@ -131,7 +176,11 @@ export const SalesReportsScreen: React.FC<SalesReportsScreenProps> = () => {
           itemsCount: Array.isArray(s.lines || s.items)
             ? (s.lines || s.items).reduce((sum: number, i: any) => sum + Number(i.quantity || 1), 0)
             : 0,
-          payments: Array.isArray(s.payments) ? s.payments : [{ paymentMethod: s.paymentMethod || 'CASH' }],
+          payments: Array.isArray(s.payments) ? s.payments : [],
+          paymentLabel: formatPaymentLabel(
+            Array.isArray(s.payments) ? s.payments : [],
+            s.paymentMethod
+          ),
         })),
     [rawSales, userId, dateRange]
   );
@@ -178,9 +227,10 @@ export const SalesReportsScreen: React.FC<SalesReportsScreenProps> = () => {
         .filter((s) => isUserMatch(s.userId || s.openedBy, userId) && inDateRange(s.openedAt || s.startedAt || s.createdAt, dateRange))
         .map((s) => ({
           id: s.id,
+          shiftNumber: s.shiftNo || s.shiftNumber || s.id,
           status: s.status,
           openingBalances: { cash: Number(s.openingCash ?? 0) },
-          expectedCash: Number(s.expectedCash ?? s.openingCash ?? 0),
+          expectedCash: Number(s.closingSnapshot?.expectedCash ?? s.expectedCash ?? s.openingCash ?? 0),
           variances: { totalVariance: Number(s.variance ?? 0) },
           startedAt: s.openedAt || s.startedAt || s.createdAt,
           closedAt: s.closedAt,
@@ -191,7 +241,11 @@ export const SalesReportsScreen: React.FC<SalesReportsScreenProps> = () => {
   const mySettlements = useMemo(
     () =>
       rawSettlements
-        .filter((s) => isUserMatch(s.userId || s.submittedById || s.submittedByUserId, userId))
+        .filter(
+          (s) =>
+            isUserMatch(s.userId || s.submittedById || s.submittedByUserId, userId) &&
+            inDateRange(s.createdAt || s.submittedAt, dateRange)
+        )
         .map((s) => ({
           id: s.id,
           settlementNo: s.settlementNo || s.id,
@@ -200,8 +254,13 @@ export const SalesReportsScreen: React.FC<SalesReportsScreenProps> = () => {
           handoverAmount: Number(s.submittedAmount ?? s.amount ?? s.handoverAmount ?? 0),
           submittedAt: s.createdAt || s.submittedAt || '',
         })),
-    [rawSettlements, userId]
+    [rawSettlements, userId, dateRange]
   );
+
+  const activeCounterName = useMemo(() => {
+    const active = rawShifts.find((s) => s.status === 'ACTIVE' && isUserMatch(s.userId || s.openedBy, userId));
+    return active?.counterName || '';
+  }, [rawShifts, userId]);
 
   const activeExportData =
     activeTab === 'sales'
@@ -243,7 +302,7 @@ export const SalesReportsScreen: React.FC<SalesReportsScreenProps> = () => {
           <div>
             <span className="font-semibold block">{session?.user.fullName || 'Counter Sales Operator'}</span>
             <span className="text-[10px] text-orange-700 font-mono">
-              Branch: {branchName} · Terminal Counter 1
+              Branch: {branchName}{activeCounterName ? ` · ${activeCounterName}` : ''}
             </span>
           </div>
         </div>
@@ -320,9 +379,9 @@ export const SalesReportsScreen: React.FC<SalesReportsScreenProps> = () => {
               icon={<ShoppingCart className="h-4 w-4" />}
             />
             <ReportKpiCard
-              title="Cash Collected"
+              title="Total Collected"
               amount={myRetail.grandCustomerCollection}
-              subtitle="Total counter collection"
+              subtitle="All payment methods"
               icon={<Receipt className="h-4 w-4" />}
               variant="blue"
             />
@@ -351,7 +410,7 @@ export const SalesReportsScreen: React.FC<SalesReportsScreenProps> = () => {
                   <div className="text-right flex items-center gap-2">
                     <div>
                       <CurrencyText amount={inv.grandTotal} size="sm" className="font-semibold text-slate-900 block" />
-                      <span className="text-[10px] text-slate-400 block">{inv.payments[0]?.paymentMethod || 'CASH'}</span>
+                      <span className="text-[10px] text-slate-500 font-medium block">{inv.paymentLabel}</span>
                     </div>
                     <ChevronRight className="h-4 w-4 text-slate-300" />
                   </div>
@@ -402,13 +461,23 @@ export const SalesReportsScreen: React.FC<SalesReportsScreenProps> = () => {
       {/* 4. MY EXPENSES */}
       {activeTab === 'expenses' && (
         <div className="space-y-2.5 animate-in fade-in">
-          <ReportKpiCard
-            title="My Counter Expenses"
-            amount={myExpenses.totalOperatingExpenses}
-            subtitle={`${myExpenses.expensesCount} operating expenses posted`}
-            icon={<CreditCard className="h-4 w-4" />}
-            variant="rose"
-          />
+          {canViewExpenses ? (
+            <ReportKpiCard
+              title="My Counter Expenses"
+              amount={myExpenses.totalOperatingExpenses}
+              subtitle={`${myExpenses.expensesCount} operating expenses posted`}
+              icon={<CreditCard className="h-4 w-4" />}
+              variant="rose"
+            />
+          ) : (
+            <div className="bg-white rounded-xl border border-slate-200 p-6 text-center space-y-1.5">
+              <CreditCard className="h-5 w-5 text-slate-400 mx-auto" />
+              <p className="text-xs font-semibold text-slate-700">Expense reporting unavailable</p>
+              <p className="text-[11px] text-slate-500">
+                Your account does not have permission to view counter expenses.
+              </p>
+            </div>
+          )}
         </div>
       )}
 
@@ -433,7 +502,7 @@ export const SalesReportsScreen: React.FC<SalesReportsScreenProps> = () => {
                     <CurrencyText amount={s.handoverAmount} size="sm" className="font-semibold text-slate-900" />
                   </div>
                   <span className="text-[10px] text-slate-400 font-mono block">
-                    Submitted: {s.submittedAt}
+                    Submitted: {formatReportTs(s.submittedAt)}
                   </span>
                 </div>
               ))
@@ -455,7 +524,7 @@ export const SalesReportsScreen: React.FC<SalesReportsScreenProps> = () => {
               myShifts.map((sh) => (
                 <div key={sh.id} className="p-3.5 space-y-1.5 text-xs hover:bg-slate-50">
                   <div className="flex items-center justify-between">
-                    <span className="font-mono font-semibold text-slate-900">{sh.id}</span>
+                    <span className="font-mono font-semibold text-slate-900">{sh.shiftNumber}</span>
                     <Badge variant={sh.status === 'ACTIVE' ? 'success' : 'default'}>
                       {sh.status}
                     </Badge>
@@ -466,7 +535,7 @@ export const SalesReportsScreen: React.FC<SalesReportsScreenProps> = () => {
                     <span>Variance: Rs {sh.variances?.totalVariance || 0}</span>
                   </div>
                   <span className="text-[10px] text-slate-400 font-mono block">
-                    Started: {sh.startedAt} {sh.closedAt ? `· Closed: ${sh.closedAt}` : ''}
+                    Started: {formatReportTs(sh.startedAt)} {sh.closedAt ? `· Closed: ${formatReportTs(sh.closedAt)}` : ''}
                   </span>
                 </div>
               ))

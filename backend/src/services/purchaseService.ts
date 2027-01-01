@@ -565,6 +565,7 @@ export const purchaseService = {
           }
         }
 
+        const seenReturnDeviceIds = new Set<string>();
         for (const reqLine of data.lines) {
           const origLine = purchase.lines.find((l) => l.productId === reqLine.productId)!;
           const product = await tx.product.findUnique({ where: { id: reqLine.productId } });
@@ -597,6 +598,16 @@ export const purchaseService = {
                 'IMEI_COUNT_MISMATCH'
               );
             }
+            for (const dId of devIds) {
+              if (seenReturnDeviceIds.has(dId)) {
+                throw new AppError(
+                  400,
+                  `Duplicate device ID "${dId}" specified across purchase return lines.`,
+                  'DUPLICATE_IMEI'
+                );
+              }
+              seenReturnDeviceIds.add(dId);
+            }
             const purchDevIds = new Set(
               purchase.lines.filter((l) => l.productId === reqLine.productId).flatMap((l) => l.deviceIds || [])
             );
@@ -620,12 +631,30 @@ export const purchaseService = {
                 );
               }
             }
-            await tx.inventoryDevice.updateMany({
-              where: { id: { in: devIds } },
+            const updDevs = await tx.inventoryDevice.updateMany({
+              where: {
+                id: { in: devIds },
+                productId: product.id,
+                branchId,
+                stockStatus: 'AVAILABLE',
+              },
               data: { stockStatus: 'RETURNED_TO_SUPPLIER' },
             });
+            if (updDevs.count !== reqLine.quantity) {
+              throw new AppError(
+                409,
+                'One or more selected devices are no longer AVAILABLE for return.',
+                'DEVICE_UNAVAILABLE'
+              );
+            }
             selectedDeviceIds = devIds;
             lineTotal = roundMoney(devs.reduce((s, d) => s + Number(d.acquisitionCost || 0), 0));
+          } else if (reqLine.deviceIds && reqLine.deviceIds.length > 0) {
+            throw new AppError(
+              400,
+              `Non-serialized product "${product.name}" must not include deviceIds.`,
+              'INVALID_IMEI_FOR_NON_SERIALIZED'
+            );
           }
 
           // BUG-REP-03: Consume originating PURCHASE_IN FIFO layer first instead of oldest unrelated layer

@@ -90,8 +90,30 @@ export const PhysicalCountModal: React.FC<PhysicalCountModalProps> = ({
 
   const currentProd = products.find((p) => p.id === productId);
   const systemQty = productId ? stockMap[productId] || 0 : 0;
-  const parsedCounted = Math.max(0, parseInt(countedQty, 10) || 0);
-  const variance = parsedCounted - systemQty;
+
+  const trimmedCounted = countedQty.trim();
+  let countedQtyError: string | null = null;
+  let parsedCounted: number | null = null;
+
+  if (trimmedCounted === '') {
+    countedQtyError = 'Enter a counted quantity (0 or greater).';
+  } else if (!/^-?\d+(\.\d+)?$/.test(trimmedCounted)) {
+    countedQtyError = 'Counted quantity must be a valid whole number (0 or greater).';
+  } else {
+    const numericVal = Number(trimmedCounted);
+    if (!Number.isFinite(numericVal)) {
+      countedQtyError = 'Counted quantity must be a valid whole number (0 or greater).';
+    } else if (!Number.isInteger(numericVal)) {
+      countedQtyError = 'Counted quantity must be a whole number (no decimals).';
+    } else if (numericVal < 0) {
+      countedQtyError = 'Counted quantity cannot be negative.';
+    } else {
+      parsedCounted = numericVal;
+    }
+  }
+
+  const isCountedValid = parsedCounted !== null;
+  const variance = parsedCounted !== null ? parsedCounted - systemQty : null;
   const isImei = Boolean(currentProd?.imeiTracked);
   const availDevs = isImei
     ? devices.filter((d) => d.productId === productId && d.branchId === selectedBranchId && d.stockStatus === 'AVAILABLE')
@@ -107,6 +129,10 @@ export const PhysicalCountModal: React.FC<PhysicalCountModalProps> = ({
     }
     if (!currentProd) {
       setErrorMsg('Select an active product.');
+      return;
+    }
+    if (!isCountedValid || parsedCounted === null || variance === null) {
+      setErrorMsg(countedQtyError || 'Enter a valid non-negative whole number for Counted Qty.');
       return;
     }
     if (reason.trim().length < 3) {
@@ -224,30 +250,51 @@ export const PhysicalCountModal: React.FC<PhysicalCountModalProps> = ({
             </select>
           </FormField>
 
-          <div className="grid grid-cols-3 gap-2 text-center bg-slate-50 rounded-xl p-2.5 border border-slate-200 text-xs">
-            <div>
-              <span className="text-[10px] text-slate-500 block">System Qty</span>
-              <span className="font-semibold text-slate-900">{systemQty}</span>
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-3 gap-2 text-center bg-slate-50 rounded-xl p-2.5 border border-slate-200 text-xs">
+              <div>
+                <span className="text-[10px] text-slate-500 block">System Qty</span>
+                <span className="font-semibold text-slate-900">{systemQty}</span>
+              </div>
+              <div>
+                <span className="text-[10px] text-slate-500 block">Counted</span>
+                <Input
+                  type="number"
+                  min="0"
+                  step="1"
+                  aria-label="Counted Qty"
+                  aria-invalid={Boolean(countedQtyError)}
+                  value={countedQty}
+                  onChange={(e) => {
+                    setCountedQty(e.target.value);
+                    setErrorMsg(null);
+                  }}
+                  className={`h-7 text-center text-xs mt-0.5 ${countedQtyError ? 'border-rose-500 ring-1 ring-rose-500/30 focus:border-rose-600' : ''}`}
+                />
+              </div>
+              <div>
+                <span className="text-[10px] text-slate-500 block">Variance</span>
+                {variance === null ? (
+                  <span className="font-semibold text-slate-400">—</span>
+                ) : (
+                  <span className={`font-semibold ${variance === 0 ? 'text-emerald-700' : variance > 0 ? 'text-blue-700' : 'text-rose-700'}`}>
+                    {variance > 0 ? `+${variance}` : variance}
+                  </span>
+                )}
+              </div>
             </div>
-            <div>
-              <span className="text-[10px] text-slate-500 block">Counted</span>
-              <Input
-                type="number"
-                min="0"
-                value={countedQty}
-                onChange={(e) => setCountedQty(e.target.value)}
-                className="h-7 text-center text-xs mt-0.5"
-              />
-            </div>
-            <div>
-              <span className="text-[10px] text-slate-500 block">Variance</span>
-              <span className={`font-semibold ${variance === 0 ? 'text-emerald-700' : variance > 0 ? 'text-blue-700' : 'text-rose-700'}`}>
-                {variance > 0 ? `+${variance}` : variance}
-              </span>
-            </div>
+            {countedQtyError && (
+              <div
+                role="alert"
+                className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-semibold flex items-center gap-1.5"
+              >
+                <AlertTriangle className="h-3.5 w-3.5 text-rose-600 shrink-0" />
+                <span>{countedQtyError}</span>
+              </div>
+            )}
           </div>
 
-          {isImei && variance < 0 && (
+          {isImei && variance !== null && variance < 0 && (
             <div className="space-y-1.5">
               <span className="text-[11px] font-semibold text-slate-700 block">
                 Select {Math.abs(variance)} missing IMEI device(s):
@@ -269,7 +316,7 @@ export const PhysicalCountModal: React.FC<PhysicalCountModalProps> = ({
             </div>
           )}
 
-          {isImei && variance > 0 && (
+          {isImei && variance !== null && variance > 0 && (
             <FormField label="Surplus Device IMEI 1" required>
               <Input placeholder="Enter IMEI 1" value={newImei1} onChange={(e) => setNewImei1(e.target.value)} />
             </FormField>
@@ -283,7 +330,12 @@ export const PhysicalCountModal: React.FC<PhysicalCountModalProps> = ({
             />
           </FormField>
 
-          <Button type="submit" variant="primary" className="w-full h-10" disabled={isSubmitting || isLoading}>
+          <Button
+            type="submit"
+            variant="primary"
+            className="w-full h-10"
+            disabled={isSubmitting || isLoading || !isCountedValid}
+          >
             {isSubmitting ? 'Posting Count...' : 'Post & Reconcile Count'}
           </Button>
         </form>
