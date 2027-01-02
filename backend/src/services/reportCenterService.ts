@@ -116,6 +116,9 @@ export const reportCenterService = {
       elPkgOpenMovs,
       elPurchasesAll,
       bsAdjMovements,
+      bsPostAsOfStockMovs,
+      bsPostAsOfElPkgMovs,
+      bsTransferMovements,
       latestShiftSnapshots,
     ] = await Promise.all([
       prisma.branch.findMany({ select: { id: true, name: true, code: true } }),
@@ -146,7 +149,7 @@ export const reportCenterService = {
         orderBy: { createdAt: 'desc' },
       }),
       prisma.customer.findMany({ select: { id: true, name: true, mobile: true, branchId: true } }),
-      prisma.customerLedgerEntry.findMany({ where: branchWhere }),
+      prisma.customerLedgerEntry.findMany({ where: bsAsOfWhere }),
       prisma.supplier.findMany({ select: { id: true, name: true, phone: true, supplierCode: true } }),
       prisma.purchase.findMany({
         where: { ...rangeWhere, ...(userFilter ? { actorUserId: userFilter } : {}) },
@@ -182,7 +185,7 @@ export const reportCenterService = {
         orderBy: { createdAt: 'desc' },
       }),
       prisma.easyLoadVendor.findMany({ orderBy: { name: 'asc' } }),
-      prisma.easyLoadVendorLedgerEntry.findMany({ where: branchWhere, orderBy: { createdAt: 'desc' } }),
+      prisma.easyLoadVendorLedgerEntry.findMany({ where: bsAsOfWhere, orderBy: { createdAt: 'desc' } }),
       prisma.expense.findMany({
         where: { ...rangeWhere, ...(userFilter ? { userId: userFilter } : {}) },
         include: { category: true },
@@ -238,6 +241,22 @@ export const reportCenterService = {
         where: { ...bsAsOfWhere, movementType: { in: ['ADJUSTMENT_IN', 'ADJUSTMENT_OUT'] } },
         select: { movementType: true, totalCost: true },
       }),
+      asOfEndDate
+        ? prisma.stockMovement.findMany({
+            where: { ...branchWhere, createdAt: { gt: asOfEndDate } },
+            select: { movementType: true, totalCost: true },
+          })
+        : Promise.resolve([]),
+      asOfEndDate
+        ? prisma.easyLoadPackageStockMovement.findMany({
+            where: { ...branchWhere, createdAt: { gt: asOfEndDate } },
+            select: { quantityDelta: true, totalCost: true },
+          })
+        : Promise.resolve([]),
+      prisma.stockMovement.findMany({
+        where: { ...bsAsOfWhere, movementType: { in: ['TRANSFER_IN', 'TRANSFER_OUT'] } },
+        select: { movementType: true, totalCost: true },
+      }),
       prisma.shiftClosingSnapshot.findMany({
         where: branchWhere,
         orderBy: { closedAt: 'desc' },
@@ -260,9 +279,19 @@ export const reportCenterService = {
     const postedExpenses = expenses.filter((e) => e.status === 'POSTED');
 
     // ================= 1. FINANCIAL FAMILY =================
-    const grossRetailSales = roundMoney(postedSales.reduce((s, x) => s + x.grandTotal, 0));
+    const grossRetailSales = roundMoney(
+      postedSales.reduce((s, x) => s + Number(x.grossSales ?? x.grandTotal ?? 0), 0)
+    );
+    const discountsTotal = roundMoney(
+      postedSales.reduce((s, x) => s + Number(x.discountAmount || 0), 0)
+    );
+    const taxCollected = roundMoney(
+      postedSales.reduce((s, x) => s + Number(x.taxAmount || 0), 0)
+    );
     const salesReturnsTotal = roundMoney(saleReturns.reduce((s, r) => s + r.totalReturnVal, 0));
-    const netRetailSales = roundMoney(grossRetailSales - salesReturnsTotal);
+    const netRetailSales = roundMoney(
+      postedSales.reduce((s, x) => s + x.grandTotal, 0) - salesReturnsTotal
+    );
     const retailCOGS = roundMoney(
       postedSales.reduce((s, x) => s + x.totalCogs, 0) -
         saleReturns.reduce((s, r) => s + r.totalCogsRev, 0)
@@ -315,7 +344,8 @@ export const reportCenterService = {
       branchId: branchId ?? 'ALL',
       dateRangeLabel: dateLabel,
       grossRetailSales,
-      discounts: roundMoney(postedSales.reduce((s, x) => s + Number(x.discountAmount || 0), 0)),
+      discounts: discountsTotal,
+      taxCollected,
       salesReturns: salesReturnsTotal,
       totalReturnsAndReversalsNet: salesReturnsTotal,
       netRetailSales,
@@ -422,24 +452,56 @@ export const reportCenterService = {
       ledgerByAcc.set(entry.accountId, cur);
     }
 
+    const bsAccountLedgers = asOfEndDate
+      ? accountLedgersAll.filter((entry) => entry.createdAt <= asOfEndDate)
+      : accountLedgersAll;
+    const bsLedgerByAcc = new Map<string, { open: number; net: number }>();
+    for (const entry of bsAccountLedgers) {
+      const cur = bsLedgerByAcc.get(entry.accountId) || { open: 0, net: 0 };
+      if (entry.entryType === 'OPENING_BALANCE') {
+        cur.open = roundMoney(cur.open + entry.credit - entry.debit);
+      }
+      cur.net = roundMoney(cur.net + entry.credit - entry.debit);
+      bsLedgerByAcc.set(entry.accountId, cur);
+    }
+    const bsAccounts = asOfEndDate
+      ? accounts.filter((a) => a.createdAt <= asOfEndDate)
+      : accounts;
+    const getAccountAsOfBalance = (a: (typeof accounts)[number]) => {
+      const agg = bsLedgerByAcc.get(a.id);
+      const hasOpeningLedger = (agg?.open ?? 0) !== 0;
+      const headerOpenFallback = !hasOpeningLedger && a.openingBalance > 0 ? a.openingBalance : 0;
+      return roundMoney(headerOpenFallback + (agg?.net ?? 0));
+    };
+
     const physicalCash = roundMoney(
-      accounts.filter((a) => a.type === 'PHYSICAL_CASH').reduce((s, a) => s + a.currentBalance, 0)
+      bsAccounts.filter((a) => a.type === 'PHYSICAL_CASH').reduce((s, a) => s + getAccountAsOfBalance(a), 0)
     );
     const bankOnline = roundMoney(
-      accounts
+      bsAccounts
         .filter((a) => a.type === 'BANK' || a.type === 'ONLINE_ACCOUNT')
-        .reduce((s, a) => s + a.currentBalance, 0)
+        .reduce((s, a) => s + getAccountAsOfBalance(a), 0)
     );
     const digitalWallets = roundMoney(
-      accounts
+      bsAccounts
         .filter((a) => a.type === 'JAZZCASH' || a.type === 'EASYPAISA' || a.type === 'OTHER')
-        .reduce((s, a) => s + a.currentBalance, 0)
+        .reduce((s, a) => s + getAccountAsOfBalance(a), 0)
     );
     const easyLoadWalletBal = roundMoney(
-      accounts.filter((a) => a.type === 'LOAD_WALLET').reduce((s, a) => s + a.currentBalance, 0)
+      bsAccounts.filter((a) => a.type === 'LOAD_WALLET').reduce((s, a) => s + getAccountAsOfBalance(a), 0)
+    );
+    const postAsOfStockDelta = roundMoney(
+      bsPostAsOfStockMovs.reduce((s, m) => {
+        const c = Number(m.totalCost || 0);
+        const isIn = ['OPENING_IN', 'PURCHASE_IN', 'SALES_RETURN_IN', 'TRANSFER_IN', 'ADJUSTMENT_IN'].includes(
+          m.movementType
+        );
+        return s + (isIn ? c : -c);
+      }, 0)
     );
     const inventoryCostValue = roundMoney(
-      fifoLayers.filter((l) => l.remainingQty > 0).reduce((s, l) => s + l.remainingQty * l.unitCost, 0)
+      fifoLayers.filter((l) => l.remainingQty > 0).reduce((s, l) => s + l.remainingQty * l.unitCost, 0) -
+        postAsOfStockDelta
     );
 
     // Easy Load Package Inventory valued at ACTUAL remaining FIFO purchase cost (never defaultCost)
@@ -465,6 +527,13 @@ export const reportCenterService = {
         }
       }
     }
+    const postAsOfElPkgDelta = roundMoney(
+      bsPostAsOfElPkgMovs.reduce((s, m) => {
+        const c = Math.abs(Number(m.totalCost || 0));
+        return s + (m.quantityDelta >= 0 ? c : -c);
+      }, 0)
+    );
+    easyLoadPackageStockValue = roundMoney(easyLoadPackageStockValue - postAsOfElPkgDelta);
 
     // Per-entity Receivable/Payable vs Advance split so advances are never silently dropped
     const custNetById = new Map<string, number>();
@@ -503,15 +572,32 @@ export const reportCenterService = {
     // Documented Opening Equity formula (NO plugs, NO fabricated entries):
     // Opening Accounts + Opening Retail Inventory + Opening Package Stock
     // + Opening Customer Receivables - Opening Supplier Payables - Opening Load Vendor Payables
-    const openingAccountBalances = roundMoney(accounts.reduce((s, a) => s + a.openingBalance, 0));
-    const accountsMissingOpeningLedger = accounts.filter(
-      (a) => a.openingBalance > 0 && (ledgerByAcc.get(a.id)?.open ?? 0) === 0
+    const openingAccountBalances = roundMoney(bsAccounts.reduce((s, a) => s + a.openingBalance, 0));
+    const accountsMissingOpeningLedger = bsAccounts.filter(
+      (a) => a.openingBalance > 0 && (bsLedgerByAcc.get(a.id)?.open ?? 0) === 0
     );
     const openingRetailInventory = roundMoney(
       fifoLayers
-        .filter((l) => l.sourceType === 'OPENING' || l.sourceType === 'OPENING_IN')
+        .filter(
+          (l) =>
+            (l.sourceType === 'OPENING' || l.sourceType === 'OPENING_IN') &&
+            (!asOfEndDate || l.createdAt <= asOfEndDate)
+        )
         .reduce((s, l) => s + l.initialQty * l.unitCost, 0)
     );
+    const transferOutTotal = roundMoney(
+      bsTransferMovements
+        .filter((m) => m.movementType === 'TRANSFER_OUT')
+        .reduce((s, m) => s + Number(m.totalCost || 0), 0)
+    );
+    const transferInTotal = roundMoney(
+      bsTransferMovements
+        .filter((m) => m.movementType === 'TRANSFER_IN')
+        .reduce((s, m) => s + Number(m.totalCost || 0), 0)
+    );
+    const netInterBranchTransfer = roundMoney(transferOutTotal - transferInTotal);
+    const interBranchStockReceivable = netInterBranchTransfer > 0 ? netInterBranchTransfer : 0;
+    const interBranchStockPayable = netInterBranchTransfer < 0 ? Math.abs(netInterBranchTransfer) : 0;
     const inventoryAndVarianceAdjustments = roundMoney(
       bsAdjMovements.reduce(
         (s, m) => s + (m.movementType === 'ADJUSTMENT_IN' ? Number(m.totalCost || 0) : -Number(m.totalCost || 0)),
@@ -622,12 +708,16 @@ export const reportCenterService = {
         easyLoadWalletBal +
         inventoryCostValue +
         easyLoadPackageStockValue +
+        interBranchStockReceivable +
         customerReceivablesTotal +
         supplierAdvancesTotal +
         loadVendorAdvancesTotal
     );
     const totalLiabilities = roundMoney(
-      supplierPayablesTotal + loadVendorPayablesTotal + customerAdvancesTotal
+      supplierPayablesTotal +
+        loadVendorPayablesTotal +
+        customerAdvancesTotal +
+        interBranchStockPayable
     );
     const totalEquity = roundMoney(openingEquity + cumulativeOperatingProfit + inventoryAndVarianceAdjustments);
     const bsDiff = roundMoney(totalAssets - (totalLiabilities + totalEquity));
@@ -660,6 +750,18 @@ export const reportCenterService = {
             }
           : {}),
       },
+      ...(interBranchStockReceivable > 0
+        ? [
+            {
+              accountCode: '1220',
+              label:
+                branchId === undefined
+                  ? 'Inter-Branch Stock In-Transit / Unmatched Transfers'
+                  : 'Inter-Branch Stock Receivable / In-Transit',
+              amount: interBranchStockReceivable,
+            },
+          ]
+        : []),
       { accountCode: '1300', label: 'Customer Receivables', amount: customerReceivablesTotal },
       ...(supplierAdvancesTotal > 0
         ? [{ accountCode: '1310', label: 'Supplier Advances', amount: supplierAdvancesTotal }]
@@ -674,6 +776,9 @@ export const reportCenterService = {
       { accountCode: '2020', label: 'Easy Load Vendor Payables', amount: loadVendorPayablesTotal },
       ...(customerAdvancesTotal > 0
         ? [{ accountCode: '2030', label: 'Customer Advances', amount: customerAdvancesTotal }]
+        : []),
+      ...(interBranchStockPayable > 0
+        ? [{ accountCode: '2040', label: 'Inter-Branch Stock Payable', amount: interBranchStockPayable }]
         : []),
     ];
 
@@ -765,6 +870,21 @@ export const reportCenterService = {
       { code: '1040', name: 'Easy Load Wallet Float', cat: 'ASSETS', nb: 'DEBIT', dr: easyLoadWalletBal, cr: 0 },
       { code: '1200', name: 'Inventory (FIFO Cost)', cat: 'ASSETS', nb: 'DEBIT', dr: inventoryCostValue, cr: 0 },
       { code: '1210', name: 'Easy Load Package Inventory (FIFO Cost)', cat: 'ASSETS', nb: 'DEBIT', dr: easyLoadPackageStockValue, cr: 0 },
+      ...(interBranchStockReceivable > 0
+        ? [
+            {
+              code: '1220',
+              name:
+                branchId === undefined
+                  ? 'Inter-Branch Stock In-Transit'
+                  : 'Inter-Branch Stock Receivable',
+              cat: 'ASSETS',
+              nb: 'DEBIT',
+              dr: interBranchStockReceivable,
+              cr: 0,
+            },
+          ]
+        : []),
       { code: '1300', name: 'Customer Receivables', cat: 'ASSETS', nb: 'DEBIT', dr: customerReceivablesTotal, cr: 0 },
       ...(supplierAdvancesTotal > 0
         ? [{ code: '1310', name: 'Supplier Advances', cat: 'ASSETS', nb: 'DEBIT', dr: supplierAdvancesTotal, cr: 0 }]
@@ -776,6 +896,9 @@ export const reportCenterService = {
       { code: '2020', name: 'Easy Load Vendor Payables', cat: 'LIABILITIES', nb: 'CREDIT', dr: 0, cr: loadVendorPayablesTotal },
       ...(customerAdvancesTotal > 0
         ? [{ code: '2030', name: 'Customer Advances', cat: 'LIABILITIES', nb: 'CREDIT', dr: 0, cr: customerAdvancesTotal }]
+        : []),
+      ...(interBranchStockPayable > 0
+        ? [{ code: '2040', name: 'Inter-Branch Stock Payable', cat: 'LIABILITIES', nb: 'CREDIT', dr: 0, cr: interBranchStockPayable }]
         : []),
       {
         code: '3010',

@@ -839,7 +839,7 @@ export const AppRouter: React.FC = () => {
                             else if (base === 'pos' || base === 'money-services' || base === 'easy-load') {
                                 navigateManagement('pos');
                             } else {
-                                navigateManagement(base);
+                                navigateManagement(tab);
                             }
                         }}
                     />

@@ -68,6 +68,70 @@ async function buildAccountMap(ids: Array<string | null | undefined>) {
   return new Map(accs.map((a) => [a.id, a.name]));
 }
 
+async function attachReturnFifoLayers<
+  T extends {
+    branchId: string;
+    purchaseNo: string;
+    lines: Array<{ productId: string; unitCost: number }>;
+  }
+>(rows: T[]) {
+  if (rows.length === 0) return rows;
+  const branchIds = Array.from(new Set(rows.map((r) => r.branchId)));
+  const productIds = Array.from(new Set(rows.flatMap((r) => r.lines.map((l) => l.productId))));
+  const layers =
+    branchIds.length > 0 && productIds.length > 0
+      ? await prisma.fifoCostLayer.findMany({
+          where: {
+            branchId: { in: branchIds },
+            productId: { in: productIds },
+            remainingQty: { gt: 0 },
+          },
+          select: {
+            branchId: true,
+            productId: true,
+            sourceType: true,
+            sourceReference: true,
+            remainingQty: true,
+            unitCost: true,
+            createdAt: true,
+          },
+          orderBy: { createdAt: 'asc' },
+        })
+      : [];
+
+  const layersByKey = new Map<string, typeof layers>();
+  for (const l of layers) {
+    const key = `${l.branchId}::${l.productId}`;
+    const arr = layersByKey.get(key) || [];
+    arr.push(l);
+    layersByKey.set(key, arr);
+  }
+
+  return rows.map((r) => ({
+    ...r,
+    lines: r.lines.map((line) => {
+      const pool = layersByKey.get(`${r.branchId}::${line.productId}`) || [];
+      const origin = pool.filter(
+        (l) => l.sourceType === 'PURCHASE_IN' && l.sourceReference === r.purchaseNo
+      );
+      const others = pool.filter(
+        (l) => !(l.sourceType === 'PURCHASE_IN' && l.sourceReference === r.purchaseNo)
+      );
+      const ordered = [...origin, ...others];
+      return {
+        ...line,
+        returnFifoLayers: ordered.map((l) => ({
+          qty: l.remainingQty,
+          unitCost: roundMoney(l.unitCost),
+          sourceType: l.sourceType,
+          isOriginating: l.sourceType === 'PURCHASE_IN' && l.sourceReference === r.purchaseNo,
+        })),
+        landedUnitCost: ordered.length > 0 ? roundMoney(ordered[0].unitCost) : roundMoney(line.unitCost),
+      };
+    }),
+  }));
+}
+
 async function validatePaymentAccount(
   tx: any,
   accountId: string,
@@ -916,11 +980,12 @@ export const purchaseService = {
       },
       orderBy: { createdAt: 'desc' },
     });
-    const [userMap, accMap] = await Promise.all([
+    const [userMap, accMap, withFifo] = await Promise.all([
       buildUserMap(rows.map((r) => r.enteredById)),
       buildAccountMap(rows.map((r) => r.paymentAccountId)),
+      attachReturnFifoLayers(rows),
     ]);
-    return rows.map((r) => ({
+    return withFifo.map((r) => ({
       ...r,
       enteredByName: userMap.get(r.enteredById) || 'Authorized User',
       paymentAccountName: r.paymentAccountId ? accMap.get(r.paymentAccountId) || undefined : undefined,
@@ -942,12 +1007,13 @@ export const purchaseService = {
     // BUG-PUR-04: Cross-branch purchase detail read isolation
     resolveOperationalBranch(auth, purchase.branchId, false);
 
-    const [userMap, accMap] = await Promise.all([
+    const [userMap, accMap, [withFifo]] = await Promise.all([
       buildUserMap([purchase.enteredById]),
       buildAccountMap([purchase.paymentAccountId]),
+      attachReturnFifoLayers([purchase]),
     ]);
     return {
-      ...purchase,
+      ...withFifo,
       enteredByName: userMap.get(purchase.enteredById) || 'Authorized User',
       paymentAccountName: purchase.paymentAccountId ? accMap.get(purchase.paymentAccountId) || undefined : undefined,
     };

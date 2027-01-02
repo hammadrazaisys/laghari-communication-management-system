@@ -166,6 +166,27 @@ export const PurchaseReturnModal: React.FC<PurchaseReturnModalProps> = ({
       return { ...prev, [key]: { ...(prev[key] || { selected: true }), selectedDeviceIds: next, quantity: Math.max(1, next.length) } };
     });
 
+  const estimateNonImeiReturnCost = (it: any, qty: number): number => {
+    const layers: Array<{ qty: number; unitCost: number }> = Array.isArray(it.returnFifoLayers)
+      ? it.returnFifoLayers
+      : [];
+    if (layers.length === 0) {
+      return Math.round(qty * Number(it.landedUnitCost ?? it.unitCost ?? 0) * 100) / 100;
+    }
+    let remaining = qty;
+    let total = 0;
+    for (const layer of layers) {
+      if (remaining <= 0) break;
+      const take = Math.min(remaining, Math.max(0, Number(layer.qty || 0)));
+      total += take * Number(layer.unitCost || 0);
+      remaining -= take;
+    }
+    if (remaining > 0) {
+      total += remaining * Number(it.landedUnitCost ?? it.unitCost ?? 0);
+    }
+    return Math.round(total * 100) / 100;
+  };
+
   let totalReturnValue = 0;
   const itemsToReturn: Array<{ productId: string; quantity: number; deviceIds?: string[] }> = [];
 
@@ -181,9 +202,9 @@ export const PurchaseReturnModal: React.FC<PurchaseReturnModalProps> = ({
       const lineVal = isImei
         ? row.selectedDeviceIds.reduce((s, dId) => {
             const d = devices.find((x) => x.id === dId);
-            return s + Number(d?.acquisitionCost ?? it.unitCost ?? 0);
+            return s + Number(d?.acquisitionCost ?? it.landedUnitCost ?? it.unitCost ?? 0);
           }, 0)
-        : qty * Number(it.unitCost || 0);
+        : estimateNonImeiReturnCost(it, qty);
       totalReturnValue += lineVal;
       itemsToReturn.push({
         productId: it.productId,
@@ -383,7 +404,16 @@ export const PurchaseReturnModal: React.FC<PurchaseReturnModalProps> = ({
                         </span>
                       </div>
                     </label>
-                    <span className="font-semibold text-slate-900 shrink-0">Rs {Number(it.unitCost || 0).toLocaleString()}</span>
+                    <div className="text-right shrink-0">
+                      <span className="font-semibold text-slate-900 block">
+                        Rs {Number(it.landedUnitCost ?? it.unitCost ?? 0).toLocaleString()}
+                      </span>
+                      {Math.abs(Number(it.landedUnitCost ?? it.unitCost ?? 0) - Number(it.unitCost ?? 0)) >= 0.01 && (
+                        <span className="text-[10px] text-slate-400 block">
+                          Bill: Rs {Number(it.unitCost || 0).toLocaleString()}
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   {row.selected && !isImei && (

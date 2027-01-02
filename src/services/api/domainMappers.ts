@@ -245,6 +245,15 @@ export function mapApiPurchase(p: RawApiRecord): Purchase & { branchName?: strin
         sku: str(prod?.sku),
         quantity: num(l.quantity),
         unitCost: num(l.unitCost),
+        landedUnitCost: l.landedUnitCost !== undefined ? num(l.landedUnitCost) : num(l.unitCost),
+        returnFifoLayers: Array.isArray(l.returnFifoLayers)
+          ? (l.returnFifoLayers as RawApiRecord[]).map((fl) => ({
+              qty: num(fl.qty),
+              unitCost: num(fl.unitCost),
+              sourceType: str(fl.sourceType),
+              isOriginating: Boolean(fl.isOriginating),
+            }))
+          : [],
         lineTotal: num(l.lineTotal),
         imeiTracked: Boolean(prod?.imeiTracked),
         deviceIds: Array.isArray(l.deviceIds) ? l.deviceIds.map((d) => str(d)) : [],
