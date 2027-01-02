@@ -163,7 +163,7 @@ export const reportCenterService = {
         include: { supplier: { select: { name: true } }, lines: true },
         orderBy: { createdAt: 'desc' },
       }),
-      prisma.supplierLedgerEntry.findMany({ where: branchWhere }),
+      prisma.supplierLedgerEntry.findMany({ where: bsAsOfWhere }),
       prisma.moneyServiceTransaction.findMany({
         where: { ...rangeWhere, ...(userFilter ? { userId: userFilter } : {}) },
         orderBy: { createdAt: 'desc' },

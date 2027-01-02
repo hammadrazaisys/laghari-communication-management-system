@@ -261,6 +261,9 @@ export const FinancialFamilyViews: React.FC<FinancialFamilyViewsProps> = ({
                 {[
                   { label: 'Gross Retail Sales', val: incomeStatement.grossRetailSales },
                   { label: 'Less: Discounts & Returns / Reversals', val: -(Number(incomeStatement.discounts ?? 0) + Number(incomeStatement.totalReturnsAndReversalsNet ?? (incomeStatement as any).salesReturns ?? 0)), cls: 'text-rose-700' },
+                  ...(Number((incomeStatement as any).taxCollected ?? 0) > 0
+                    ? [{ label: 'Plus: Sales Tax Collected', val: Number((incomeStatement as any).taxCollected ?? 0) }]
+                    : []),
                   { label: 'Net Retail Sales', val: incomeStatement.netRetailSales, bold: true },
                   { label: 'Less: Retail COGS (FIFO / Exact IMEI)', val: -incomeStatement.retailCOGS, cls: 'text-rose-700' },
                   { label: 'Retail Gross Profit', val: incomeStatement.retailGrossProfit, bold: true, cls: 'text-emerald-700' },

@@ -1375,6 +1375,21 @@ export const salesService = {
           );
         }
 
+        // Walk-in sales have no CustomerLedgerEntry / payable account.
+        // Require the full server-calculated refund due to be paid out immediately.
+        const outstandingReduction = Math.min(roundMoney(sale.outstandingAmount), totalReturnVal);
+        const serverRefundDue = Math.min(
+          Math.max(0, roundMoney(totalReturnVal - outstandingReduction)),
+          maxRefundableCash
+        );
+        if (!sale.customerId && roundMoney(refundAmount) + 0.005 < serverRefundDue) {
+          throw new AppError(
+            400,
+            `Walk-in sale returns cannot leave an unrefunded balance because there is no customer ledger account. Full server-calculated refund due (Rs ${serverRefundDue.toLocaleString()}) is required (received: Rs ${refundAmount.toLocaleString()}).`,
+            'WALKIN_FULL_REFUND_REQUIRED'
+          );
+        }
+
         const ret = await tx.saleReturn.create({
           data: {
             returnNo,

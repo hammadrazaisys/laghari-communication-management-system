@@ -25,6 +25,7 @@ import {
   CreditCard,
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
+import { formatPaymentLabel } from '../../utils/paymentAccountUtils';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
 import { SalesInvoice, Customer, SalesReturn, SalesReversalRequest } from '../../types/sales';
@@ -546,7 +547,7 @@ export const SalesManagementScreen: React.FC<SalesManagementScreenProps> = ({
                           </span>
                         ) : (
                           <span className="text-[10px] text-slate-400 block font-medium">
-                            {inv.payments[0]?.paymentMethod || 'CASH'}
+                            {formatPaymentLabel(inv.payments, 'CASH')}
                           </span>
                         )}
                       </div>

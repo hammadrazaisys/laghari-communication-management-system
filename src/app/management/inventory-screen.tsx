@@ -314,34 +314,38 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   return (
     <div className="space-y-4 pb-24 overflow-x-hidden select-none">
       {/* 1. TOP HEADER & CONTEXT */}
-      <div className="flex items-center justify-between gap-2.5">
-        <div className="min-w-0 flex-1">
+      <div className="flex flex-col gap-2.5">
+        {/* Row 1: Title & Selected Branch */}
+        <div className="flex flex-col gap-1.5 min-w-0">
           <h1 className="text-xl font-semibold text-slate-900 tracking-tight leading-tight">Inventory</h1>
-          <div className="flex items-center gap-1.5 text-xs text-slate-500 font-medium mt-0.5 min-w-0">
-            <Building2 className="h-3.5 w-3.5 text-orange-600 shrink-0" />
-            {canSwitchBranch ? (
-              <select
-                value={currentBranchId}
-                onChange={(e) => setCurrentBranch(e.target.value)}
-                className="bg-transparent font-semibold text-slate-800 border-none p-0 cursor-pointer focus:outline-none truncate max-w-full"
-              >
-                <option value="ALL">Company-Wide (All Branches)</option>
-                {branches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}{b.code ? ` (${b.code})` : ''}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <span className="font-semibold text-slate-800 truncate">
-                {branches.find((b) => b.id === currentBranchId)?.name || 'Selected Branch'}
-              </span>
-            )}
+          <div className="flex items-center gap-1.5 text-xs text-slate-500 font-medium min-w-0">
+            <div className="inline-flex items-center gap-1.5 min-w-0 max-w-full rounded-lg border border-slate-200 bg-white px-2.5 h-9 shadow-2xs">
+              <Building2 className="h-3.5 w-3.5 text-orange-600 shrink-0" />
+              {canSwitchBranch ? (
+                <select
+                  value={currentBranchId}
+                  onChange={(e) => setCurrentBranch(e.target.value)}
+                  aria-label="Select Branch"
+                  className="bg-transparent font-semibold text-slate-800 border-none py-0 pl-0 pr-5 h-full text-xs leading-none cursor-pointer focus:outline-none min-w-0 max-w-full"
+                >
+                  <option value="ALL">Company-Wide (All Branches)</option>
+                  {branches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}{b.code ? ` (${b.code})` : ''}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="font-semibold text-slate-800 truncate">
+                  {branches.find((b) => b.id === currentBranchId)?.name || 'Selected Branch'}
+                </span>
+              )}
+            </div>
           </div>
         </div>
 
-        {/* COMPACT TOP HEADER ACTIONS */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Row 2: Action Buttons */}
+        <div className="flex items-center gap-2 flex-wrap">
           {canManageMasters && (
             <Button
               size="md"
@@ -350,7 +354,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               aria-label="Categories & Masters"
               title="Manage Categories, Brands & Units"
               data-testid="inventory-categories-button"
-              className="h-10 px-3 rounded-lg border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer flex items-center gap-1.5 text-xs font-semibold"
+              className="h-9 px-3 rounded-lg border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer flex items-center gap-1.5 text-xs font-semibold shrink-0"
             >
               <Layers className="h-[15px] w-[15px] text-orange-600 shrink-0" />
               <span>Categories</span>
@@ -364,9 +368,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             aria-label="Inventory Actions"
             title="Inventory Actions"
             data-testid="inventory-actions-button"
-            className="h-10 w-10 p-0 rounded-lg border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer flex items-center justify-center"
+            className="h-9 px-3 rounded-lg border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer flex items-center gap-1.5 text-xs font-semibold shrink-0"
           >
-            <SlidersHorizontal className="h-[17px] w-[17px] text-slate-700" />
+            <SlidersHorizontal className="h-[15px] w-[15px] text-slate-700 shrink-0" />
+            <span>Filter</span>
           </Button>
 
           {hasAnyPerm('MANAGE_PRODUCTS', 'MANAGE_INVENTORY') && (
@@ -380,9 +385,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               aria-label="Add Product"
               title="Add Product & Opening Stock"
               data-testid="inventory-add-button"
-              className="h-10 px-3 rounded-lg text-xs font-semibold cursor-pointer shadow-sm shadow-orange-500/20"
+              className="h-9 px-3 rounded-lg text-xs font-semibold cursor-pointer shadow-sm shadow-orange-500/20 flex items-center gap-1 shrink-0"
             >
-              <Plus className="h-4 w-4 mr-1" />
+              <Plus className="h-4 w-4 shrink-0" />
               <span>Add</span>
             </Button>
           )}

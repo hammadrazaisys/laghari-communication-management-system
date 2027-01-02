@@ -27,6 +27,7 @@ import { cn } from '../../utils/cn';
 import { useAuth } from '../../store/authContext';
 import { useBranch } from '../../store/branchContext';
 import { hasPermission } from '../../utils/permissions';
+import { formatPaymentLabel } from '../../utils/paymentAccountUtils';
 import { DateRangeFilter } from '../../types/reports';
 import { reportDateRangeService } from '../../services/reports/reportDateRangeService';
 import { salesApiService } from '../../services/sales/salesApiService';
@@ -92,22 +93,6 @@ function isUserMatch(recordUser?: string, targetUser?: string): boolean {
 
 export interface SalesReportsScreenProps {
   onBackToHome?: () => void;
-}
-
-function formatPaymentLabel(payments: any[], fallbackMethod?: string): string {
-  const legs = Array.isArray(payments)
-    ? payments.filter((p) => p && (p.paymentMethod || p.method))
-    : [];
-  if (legs.length > 1) {
-    const methods = Array.from(
-      new Set(legs.map((p) => String(p.paymentMethod || p.method).toUpperCase()))
-    );
-    return methods.length > 1 ? `SPLIT (${methods.join(' + ')})` : `SPLIT (${methods[0]})`;
-  }
-  if (legs.length === 1) {
-    return String(legs[0].paymentMethod || legs[0].method).toUpperCase();
-  }
-  return fallbackMethod ? String(fallbackMethod).toUpperCase() : 'UNPAID';
 }
 
 export const SalesReportsScreen: React.FC<SalesReportsScreenProps> = () => {

@@ -150,9 +150,12 @@ export const reportService = {
       }),
     ]);
 
-    const grossProductSales = roundMoney(sales.reduce((s, x) => s + x.grandTotal, 0));
+    const grossProductSales = roundMoney(sales.reduce((s, x) => s + Number(x.grossSales || 0), 0));
+    const discountsTotal = roundMoney(sales.reduce((s, x) => s + Number(x.discountAmount || 0), 0));
     const salesReturnsTotal = roundMoney(saleReturns.reduce((s, r) => s + r.totalReturnVal, 0));
-    const netProductSales = roundMoney(grossProductSales - salesReturnsTotal);
+    const netProductSales = roundMoney(
+      sales.reduce((s, x) => s + Number(x.grandTotal || 0), 0) - salesReturnsTotal
+    );
 
     const grossCogs = roundMoney(sales.reduce((s, x) => s + x.totalCogs, 0));
     const returnedCogs = roundMoney(saleReturns.reduce((s, r) => s + r.totalCogsRev, 0));
@@ -191,6 +194,7 @@ export const reportService = {
     return {
       branchId: branchId ?? 'ALL',
       grossProductSales,
+      discountsTotal,
       salesReturnsTotal,
       netProductSales,
       netCogs,
@@ -478,14 +482,16 @@ export const reportService = {
       prisma.saleReturn.findMany({ where: whereBase, orderBy: { createdAt: 'desc' }, take: 200 }),
     ]);
 
-    const grossSales = roundMoney(sales.reduce((s, x) => s + x.grandTotal, 0));
+    const grossSales = roundMoney(sales.reduce((s, x) => s + Number(x.grossSales || 0), 0));
+    const discountsTotal = roundMoney(sales.reduce((s, x) => s + Number(x.discountAmount || 0), 0));
     const totalReturns = roundMoney(returns.reduce((s, r) => s + r.totalReturnVal, 0));
     return {
       branchId: branchId ?? 'ALL',
       invoiceCount: sales.length,
       grossSales,
+      discountsTotal,
       totalReturns,
-      netSales: roundMoney(grossSales - totalReturns),
+      netSales: roundMoney(sales.reduce((s, x) => s + Number(x.grandTotal || 0), 0) - totalReturns),
       sales,
     };
   },

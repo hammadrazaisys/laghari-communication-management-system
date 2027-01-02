@@ -6,6 +6,54 @@ import { roundMoney, throwMappedPurchasePrismaError } from './supplierService.js
 import { stockMovementService } from './stockMovementService.js';
 import { accountService } from './accountService.js';
 
+/**
+ * Allocate a monetary total across weighted items in exact integer paisa so
+ * sum(result) === roundMoney(total) with zero cumulative rounding drift.
+ */
+function allocateAcrossAmounts(total: number, weights: number[]): number[] {
+  const count = weights.length;
+  if (count === 0) return [];
+  const totalPaisa = Math.round(total * 100);
+  const weightSum = weights.reduce((s, w) => s + Math.max(0, Number(w) || 0), 0);
+  let cumWeight = 0;
+  let cumAllocatedPaisa = 0;
+  return weights.map((w, idx) => {
+    cumWeight += Math.max(0, Number(w) || 0);
+    const targetCumPaisa =
+      idx === count - 1
+        ? totalPaisa
+        : weightSum > 0
+          ? Math.round((totalPaisa * cumWeight) / weightSum)
+          : Math.round((totalPaisa * (idx + 1)) / count);
+    const sharePaisa = targetCumPaisa - cumAllocatedPaisa;
+    cumAllocatedPaisa = targetCumPaisa;
+    return sharePaisa / 100;
+  });
+}
+
+/**
+ * Split a line's exact landed cost across 2-decimal FIFO cost-layer chunks so
+ * sum(chunk.qty * chunk.unitCost) === roundMoney(totalCost) with zero drift.
+ */
+function splitExactPaisaFifoChunks(
+  quantity: number,
+  totalCost: number
+): Array<{ qty: number; unitCost: number }> {
+  const q = Math.floor(quantity);
+  if (q <= 0) return [];
+  const totalPaisa = Math.round(totalCost * 100);
+  const basePaisa = Math.floor(totalPaisa / q);
+  const remPaisa = totalPaisa - basePaisa * q;
+  const chunks: Array<{ qty: number; unitCost: number }> = [];
+  if (q - remPaisa > 0) {
+    chunks.push({ qty: q - remPaisa, unitCost: basePaisa / 100 });
+  }
+  if (remPaisa > 0) {
+    chunks.push({ qty: remPaisa, unitCost: (basePaisa + 1) / 100 });
+  }
+  return chunks;
+}
+
 async function buildUserMap(ids: Array<string | null | undefined>) {
   const unique = Array.from(new Set(ids.filter((id): id is string => Boolean(id))));
   if (unique.length === 0) return new Map<string, string>();
@@ -147,7 +195,16 @@ export const purchaseService = {
           deviceIds: string[];
         }> = [];
 
-        for (const l of data.lines) {
+        // Option A (Net Landed Cost): allocate purchase grandTotal (subtotal - discount + tax + additionalCharges)
+        // proportionally across lines in exact integer paisa so sum(FIFO) === sum(PURCHASE_IN) === grandTotal.
+        const lineWeights = data.lines.map((l) => roundMoney(l.quantity * l.unitCost));
+        const lineLandedTotals = allocateAcrossAmounts(grandTotal, lineWeights);
+
+        for (let lineIdx = 0; lineIdx < data.lines.length; lineIdx++) {
+          const l = data.lines[lineIdx];
+          const lineLandedTotal = lineLandedTotals[lineIdx];
+          const landedUnitCost = l.quantity > 0 ? roundMoney(lineLandedTotal / l.quantity) : 0;
+
           const product = await tx.product.findUnique({ where: { id: l.productId } });
           if (!product) {
             throw new AppError(404, `Product "${l.productId}" not found.`, 'PRODUCT_NOT_FOUND');
@@ -157,6 +214,8 @@ export const purchaseService = {
           }
 
           let deviceIds: string[] = [];
+          let fifoChunks: Array<{ qty: number; unitCost: number }>;
+
           if (product.imeiTracked) {
             if (!l.devices || l.devices.length !== l.quantity) {
               throw new AppError(
@@ -165,28 +224,49 @@ export const purchaseService = {
                 'IMEI_COUNT_MISMATCH'
               );
             }
+            const devWeights = l.devices.map((d) => {
+              const maybeCost = (d as { unitCost?: number | null }).unitCost;
+              return maybeCost !== undefined && maybeCost !== null && !Number.isNaN(Number(maybeCost))
+                ? Number(maybeCost)
+                : l.unitCost;
+            });
+            const allocatedDevCosts = allocateAcrossAmounts(lineLandedTotal, devWeights);
+            const allocatedDevices = l.devices.map((d, idx) => ({
+              ...d,
+              unitCost: allocatedDevCosts[idx],
+            }));
             const createdDevs = await stockMovementService.createDevicesTx(
               tx,
               product,
               branchId,
               purchaseNo,
-              l.unitCost,
-              l.devices
+              landedUnitCost,
+              allocatedDevices
             );
             deviceIds = createdDevs.map((d: any) => d.id);
+
+            const qtyByCost = new Map<number, number>();
+            for (const c of allocatedDevCosts) {
+              qtyByCost.set(c, (qtyByCost.get(c) || 0) + 1);
+            }
+            fifoChunks = Array.from(qtyByCost.entries()).map(([unitCost, qty]) => ({ qty, unitCost }));
+          } else {
+            fifoChunks = splitExactPaisaFifoChunks(l.quantity, lineLandedTotal);
           }
 
-          await tx.fifoCostLayer.create({
-            data: {
-              branchId,
-              productId: product.id,
-              initialQty: l.quantity,
-              remainingQty: l.quantity,
-              unitCost: l.unitCost,
-              sourceType: 'PURCHASE_IN',
-              sourceReference: purchaseNo,
-            },
-          });
+          for (const chunk of fifoChunks) {
+            await tx.fifoCostLayer.create({
+              data: {
+                branchId,
+                productId: product.id,
+                initialQty: chunk.qty,
+                remainingQty: chunk.qty,
+                unitCost: chunk.unitCost,
+                sourceType: 'PURCHASE_IN',
+                sourceReference: purchaseNo,
+              },
+            });
+          }
 
           await tx.branchStock.upsert({
             where: { branchId_productId: { branchId, productId: product.id } },
@@ -200,8 +280,8 @@ export const purchaseService = {
               productId: product.id,
               movementType: 'PURCHASE_IN',
               quantity: l.quantity,
-              unitCost: l.unitCost,
-              totalCost: roundMoney(l.quantity * l.unitCost),
+              unitCost: landedUnitCost,
+              totalCost: lineLandedTotal,
               sourceReference: purchaseNo,
               actorUserId: auth.userId,
             },
@@ -672,7 +752,7 @@ export const purchaseService = {
             data: { quantity: { decrement: reqLine.quantity } },
           });
 
-          const effectiveLineCost = lineTotal > 0 ? lineTotal : consumedFifoCost;
+          const effectiveLineCost = product.imeiTracked ? lineTotal : consumedFifoCost;
           const effectiveUnitCost = reqLine.quantity > 0 ? roundMoney(effectiveLineCost / reqLine.quantity) : origLine.unitCost;
           totalReturnVal = roundMoney(totalReturnVal + effectiveLineCost);
 
