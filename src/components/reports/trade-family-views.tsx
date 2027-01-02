@@ -516,7 +516,10 @@ export const PurchasesSuppliersFamilyView: React.FC<PurchasesSuppliersFamilyProp
   returns,
   onNavigateHash,
 }) => {
-  const totalPayables = suppliers.reduce((s, r) => s + r.currentPayable, 0);
+  const totalPayables = suppliers.reduce(
+    (s, r: any) => s + Number(r.payableBalance ?? r.currentPayable ?? 0),
+    0
+  );
 
   return (
     <div className="space-y-3">
@@ -563,7 +566,7 @@ export const PurchasesSuppliersFamilyView: React.FC<PurchasesSuppliersFamilyProp
                     {v.purchaseNo} · {v.supplierName}
                   </span>
                   <span className="text-[10.5px] text-slate-500">
-                    {v.paymentMode} · {v.branchName}{v.userName ? ` · ${v.userName}` : ''}
+                    {(v as any).paymentMode || (v as any).status || 'POSTED'} · {v.branchName}{v.userName ? ` · ${v.userName}` : ''}
                   </span>
                 </div>
                 <div className="text-right shrink-0 flex items-center gap-1.5">
@@ -585,7 +588,10 @@ export const PurchasesSuppliersFamilyView: React.FC<PurchasesSuppliersFamilyProp
 
       {subTab === 'suppliers' && (
         <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 shadow-2xs overflow-hidden">
-          {suppliers.map((s) => (
+          {suppliers.map((s: any) => {
+            const payableAmt = Number(s.payableBalance ?? s.currentPayable ?? 0);
+            const advanceAmt = Number(s.advanceBalance ?? s.supplierAdvance ?? 0);
+            return (
             <button
               key={s.supplierId}
               type="button"
@@ -600,22 +606,23 @@ export const PurchasesSuppliersFamilyView: React.FC<PurchasesSuppliersFamilyProp
               </div>
               <div className="text-right shrink-0 flex items-center gap-1.5">
                 <div>
-                  {s.currentPayable > 0 && (
-                    <CurrencyText amount={s.currentPayable} size="sm" className="font-semibold text-rose-700 block" />
+                  {payableAmt > 0 && (
+                    <CurrencyText amount={payableAmt} size="sm" className="font-semibold text-rose-700 block" />
                   )}
-                  {s.supplierAdvance > 0 && (
+                  {advanceAmt > 0 && (
                     <span className="text-[10px] text-emerald-700 font-semibold">
-                      Advance Rs {s.supplierAdvance.toLocaleString()}
+                      Advance Rs {advanceAmt.toLocaleString()}
                     </span>
                   )}
-                  {s.currentPayable === 0 && s.supplierAdvance === 0 && (
+                  {payableAmt === 0 && advanceAmt === 0 && (
                     <span className="text-slate-400">Rs 0</span>
                   )}
                 </div>
                 <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
               </div>
             </button>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -644,20 +651,26 @@ export const PurchasesSuppliersFamilyView: React.FC<PurchasesSuppliersFamilyProp
       {subTab === 'returns' && (
         <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 shadow-2xs overflow-hidden">
           {returns.length > 0 ? (
-            returns.map((r) => (
+            returns.map((r: any) => {
+              const hasBreakdown =
+                r.payableReduction !== undefined || r.cashRefundReceived !== undefined;
+              return (
               <div key={r.returnId} className="p-3 flex items-center justify-between gap-2 text-xs">
                 <div>
                   <span className="font-semibold text-slate-900 block">
                     {r.returnNo} · {r.supplierName}
                   </span>
                   <span className="text-[10.5px] text-slate-500">
-                    {r.resolutionMode} · Payable -Rs {r.payableReduction.toLocaleString()} · Cash Refund Rs {r.cashRefundReceived.toLocaleString()}
+                    {hasBreakdown
+                      ? `${r.resolutionMode || 'RETURN'} · Payable -Rs ${Number(r.payableReduction ?? 0).toLocaleString()} · Cash Refund Rs ${Number(r.cashRefundReceived ?? 0).toLocaleString()}`
+                      : r.reason || 'Supplier Return'}
                   </span>
                   <span className="text-[10px] text-slate-400 block">{r.userName}</span>
                 </div>
                 <CurrencyText amount={r.totalReturnValue} size="sm" className="font-semibold shrink-0" />
               </div>
-            ))
+              );
+            })
           ) : (
             <div className="p-6 text-center text-xs text-slate-400">No purchase returns in selected range.</div>
           )}
